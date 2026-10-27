@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "offline-sample",
+  "revision": 1,
+  "title": "Consultare una guida offline",
+  "tags": ["esempio", "offline"],
+  "authors": ["autore-campione"],
+  "maintainer": "manutentore-campione",
+  "verification": {
+    "revision": 1,
+    "verifier": "verificatore-campione",
+    "date": "2026-06-01"
+  },
+  "steps": [
+    {
+      "id": "leggi",
+      "title": "Leggere prima di agire",
+      "blocks": [
+        {
+          "type": "text",
+          "document": {
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [
+              {"type": "text", "text": "Esempio didattico: nessuna operazione su sistemi aziendali. ", "marks": [{"type": "bold"}]},
+              {"type": "text", "text": "Aprire l’immagine e riprodurre il video locale. Se una risorsa manca, fermarsi e richiedere la cartella completa."}
+            ]}]
+          }
+        },
+        {"type": "image", "path": "risorse/schermata.png", "alt": "Riquadro blu di esempio: cartella disponibile offline"},
+        {"type": "video", "path": "risorse/esempio.mp4", "alt": "Video didattico di due secondi; non contiene istruzioni aggiuntive"},
+        {"type": "command", "text": "echo Esempio offline", "label": "Comando dimostrativo: copiare soltanto"}
+      ],
+      "expected": "L’immagine è visibile e il filmato è riproducibile. Il comando resta testo: non viene eseguito.",
+      "alternative": "arresto"
+    },
+    {
+      "id": "arresto",
+      "title": "Se la cartella è incompleta",
+      "blocks": [{"type": "text", "document": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Non procedere. Chiedere una copia completa, poi riaprire la guida."}]}]}}],
+      "expected": "Tutte le risorse sono presenti prima di proseguire."
+    }
+  ]
+}

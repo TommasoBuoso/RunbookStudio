@@ -1,0 +1,11 @@
+body { font: 1.05rem/1.6 system-ui, sans-serif; color: #172b4d; background: #fff; max-width: 60rem; margin: auto; padding: 1.5rem; }
+a { color: #064aaf; }
+section { border-top: 1px solid #bbc; padding: 1rem 0; }
+img, video { max-width: 100%; height: auto; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f0f3f8; padding: 1rem; }
+code { user-select: text; }
+button, input { font: inherit; }
+button { padding: .6rem 1rem; cursor: pointer; }
+:focus-visible { outline: 3px solid #a44b00; outline-offset: 3px; }
+figure { margin: 1rem 0; }
+figcaption { font-size: .95rem; }

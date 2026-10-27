@@ -15,6 +15,37 @@ Editor desktop Windows per creare guide operative interattive e pubblicarle come
 
 ## Stato
 
-Perimetro confermato tramite intervista; documentazione inizializzata. Stack scelto: Rust + Tauri + UI web. Ricerca documentale di fattibilità completata. Nessun codice applicativo o test empirico eseguito. Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
+Implementato il solo [ticket #2](https://github.com/TommasoBuoso/RunbookStudio/issues/2): base Rust/Tauri/Svelte/TypeScript/Vite e pubblicazione di una fixture JSON in HTML indipendente dall’app. Nessun editor, catalogo, aggiornamento delle pubblicazioni o registratore. Windows 11 x64 ed Edge offline **non ancora verificati**: #2 resta parziale, #3/#5 bloccati. [Comandi eseguiti, limiti e checklist Windows](docs/VERIFICA-MILESTONE-1.md).
+
+Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
 
 Vincoli principali: meno di 10 utenti, nessun costo aggiuntivo o server da gestire, cattura e annotazioni integrate, progetto modificabile separato dalla pubblicazione, verifica indipendente prima della pubblicazione.
+
+## Sviluppo del campione
+
+Tooling usato: Bun 1.4.4, Rust stable 1.99.1; dipendenze dirette esatte e risoluzioni in `bun.lock`/`Cargo.lock`. Bun è solo tooling, non viene distribuito. Prerequisiti Linux: GTK3 e WebKitGTK 4.1; Windows: toolchain Rust MSVC e strumenti di compilazione C++, runtime WebView2 già presente per avviare l’app.
+
+```sh
+bun install --frozen-lockfile
+cargo test --locked -p runbook-publisher
+bun run build
+bun run tauri dev
+bun run tauri build --debug --no-bundle
+```
+
+In questo workspace i tool non sono nel PATH: anteporre `mise exec bun@1.4.4 rust@stable --` ai comandi. Per il solo smoke Linux su questo host: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
+
+Il pulsante **Pubblica guida campione** non accetta percorsi o comandi: usa solo la fixture inclusa e crea una cartella distinta sotto la directory dati locali dell’app, `pubblicazioni/campione-*/guida/`. Mostra il percorso soltanto dopo il successo; aprire `index.html` nel browser e trasferire sempre tutta `guida/`. Attribuzioni della fixture fittizie e dichiarative: [schema e generazione degli allegati](fixtures/sample/README.md).
+
+Smoke del solo publisher, senza desktop (stampa il file in una nuova cartella temporanea conservata):
+
+```sh
+cargo run --locked -p runbook-publisher --example publish_sample
+```
+
+### Limiti di sicurezza e distribuzione di #2
+
+- Il publisher rifiuta destinazioni esistenti, sorgenti sovrapposti, traversal, symlink e reparse point; niente sovrascritture o cancellazioni. Richiede accesso esclusivo alle cartelle: non protegge da sostituzioni ostili concorrenti del filesystem da altri processi dello stesso utente.
+- Valida prima di creare la destinazione, prepara in una directory temporanea locale e confronta byte per byte la copia finale; `index.html` è copiato per ultimo. Usare una directory temporanea di sistema non sincronizzata. Un errore I/O successivo alla creazione può lasciare una cartella incompleta, ma non viene dichiarato successo. Nessun recupero transazionale o pulizia automatica in questo ticket.
+- Media limitati ai due allegati campione inclusi: confronto completo dei byte con PNG/MP4 incorporati nella build, non solo delle intestazioni. Altri media, anche PNG/MP4 validi, sono rifiutati esplicitamente: nessuna importazione generale o decoder di playback implementato. Script/CSS locali, nessun fetch JSON, dipendenza Internet, esecuzione di comandi o accesso filesystem/shell generico dall’interfaccia. Copia negli appunti con testo selezionabile e Ctrl+C come fallback; immagine ingrandibile con collegamento al file originale.
+- La build portabile comprende **eseguibile e cartella `fixtures/` adiacente**, non soltanto l’eseguibile. Nessun installer generato; configurazione WebView2 `skip`, con controllo e messaggio nativo prima della creazione della finestra su Windows. Non è stato eseguito alcun installer/runtime download dell’app. Distribuzione Windows, policy, licenze transitive e codec restano da verificare prima del rilascio.
