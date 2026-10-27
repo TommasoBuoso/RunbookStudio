@@ -43,6 +43,14 @@ Smoke del solo publisher, senza desktop (stampa il file in una nuova cartella te
 cargo run --locked -p runbook-publisher --example publish_sample
 ```
 
+### Build Windows senza toolchain locale
+
+Il workflow manuale GitHub Actions **Windows sample** (`.github/workflows/windows-sample.yml`) esegue i test publisher e la build debug MSVC su Windows Server 2022, con Bun 1.4.4, Rust 1.99.1 e lockfile congelati. Non richiede segreti; usa il runner GitHub e consuma la quota Actions del repository.
+
+Da GitHub: **Actions → Windows sample → Run workflow**. Al termine scaricare l’artefatto `runbook-studio-windows-x64-debug` ed estrarre tutto lo ZIP in una nuova cartella locale: `runbook-studio.exe` deve restare accanto a `fixtures/`. Avviare senza Bun/Cargo, con WebView2 già presente. È una build debug non firmata, non un installer o un rilascio certificato; non aggirare eventuali blocchi aziendali o SmartScreen.
+
+Il runner non dimostra l’avvio su Windows 11 né la lettura della guida in Edge offline: completare la [checklist Windows](docs/VERIFICA-MILESTONE-1.md) sul PC reale. Gli artefatti vengono conservati per 7 giorni.
+
 ### Limiti di sicurezza e distribuzione di #2
 
 - Il publisher rifiuta destinazioni esistenti, sorgenti sovrapposti, traversal, symlink e reparse point; niente sovrascritture o cancellazioni. Richiede accesso esclusivo alle cartelle: non protegge da sostituzioni ostili concorrenti del filesystem da altri processi dello stesso utente.

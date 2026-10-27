@@ -1,0 +1,53 @@
+name: Windows sample
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install Rust MSVC
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          rustup default 1.99.1
+          rustc -vV
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+      - name: Test publisher
+        run: cargo test --locked -p runbook-publisher
+      - name: Build desktop sample
+        run: bun run tauri build --debug --no-bundle -- --locked
+      - name: Check and prepare portable sample
+        run: |
+          git diff --exit-code -- Cargo.lock bun.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
+          if (!(Test-Path target/debug/runbook-studio.exe)) { throw 'Executable missing' }
+          Get-ChildItem fixtures/sample -File -Recurse | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName)
+            $copy = Join-Path target/debug $relative
+            if (!(Test-Path $copy)) { throw "Resource missing: $relative" }
+            if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $copy).Hash) {
+              throw "Resource changed: $relative"
+            }
+          }
+          New-Item -ItemType Directory windows-sample | Out-Null
+          Copy-Item target/debug/runbook-studio.exe windows-sample/
+          Copy-Item target/debug/fixtures windows-sample/fixtures -Recurse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runbook-studio-windows-x64-debug
+          path: windows-sample/
+          if-no-files-found: error
+          retention-days: 7
