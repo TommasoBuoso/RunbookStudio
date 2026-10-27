@@ -15,7 +15,7 @@ Editor desktop Windows per creare guide operative interattive e pubblicarle come
 
 ## Stato
 
-Base [#2](https://github.com/TommasoBuoso/RunbookStudio/issues/2) e catalogo campione [#3](https://github.com/TommasoBuoso/RunbookStudio/issues/3): due guide HTML indipendenti dall’app, ricerca offline per titolo/tag e collegamenti all’ultima pubblicazione della destinazione. Nessun editor o registratore. **#2 chiuso su richiesta dell’utente**: [evidenze storiche Windows/Edge](docs/VERIFICA-MILESTONE-1.md). Per #3: [verifiche e limiti attuali](docs/VERIFICA-CATALOGO.md); test Rust/build desktop bloccati dai prerequisiti locali, collaudo Edge offline del catalogo non eseguito. Nessuna chiusura automatica della issue.
+Base [#2](https://github.com/TommasoBuoso/RunbookStudio/issues/2) e catalogo campione [#3](https://github.com/TommasoBuoso/RunbookStudio/issues/3): due guide HTML indipendenti dall’app, ricerca offline per titolo/tag e collegamenti all’ultima pubblicazione della destinazione. Nessun editor o registratore. **#2 chiuso su richiesta dell’utente**: [evidenze storiche Windows/Edge](docs/VERIFICA-MILESTONE-1.md). Per #3: [verifiche e limiti attuali](docs/VERIFICA-CATALOGO.md); CI Windows superata (17 test, build desktop e fixture distribuite), collaudo Edge offline del catalogo non eseguito. Nessuna chiusura automatica della issue.
 
 Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
 

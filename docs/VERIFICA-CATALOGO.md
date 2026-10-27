@@ -21,7 +21,7 @@ Windows 11, Bun 1.4.4, Rust stable/MSVC presente; cache Cargo senza `serde`. Nes
 | `bun build publisher/src/catalog.js --target browser …` e `bun build publisher/tests/catalog-search.mjs --target bun …` | PASS: parsing/bundling degli script, non esecuzione dei test sugli artefatti generati. |
 | Edge `file://`, rete assente, navigazione reale del nuovo catalogo | NON ESEGUITO. Nessuna equivalenza implicita con la conferma utente per #2. |
 
-Il test iniziale è stato scritto prima dell’implementazione. RED/GREEN non dimostrabile: la risoluzione delle dipendenze blocca anche il test iniziale. I test aggiunti non si dichiarano superati senza esecuzione Rust.
+Il test iniziale è stato scritto prima dell’implementazione; RED/GREEN locale non dimostrabile perché la risoluzione delle dipendenze bloccava anche il test iniziale. Le esecuzioni CI successive, documentate sotto, compilano Rust e dimostrano il passaggio dei test su Windows Server 2022; il blocco Cargo locale resta invariato.
 
 ## Copertura predisposta al seam pubblico
 
@@ -39,11 +39,21 @@ Restano applicabili i test della pubblicazione singola in `publisher/tests/publi
 
 ## Review della modifica
 
-Review indipendente sui due assi Standards e Spec, includendo diff staged/unstaged e file nuovi. Corretti: iterazione su doppio riferimento dopo estrazione del codice comune (errore di compilazione), controllo della regolarità degli artefatti pubblicati, copertura della ricerca eseguita sullo script e rollback limitato alle sostituzioni effettivamente completate. Corretta anche la proprietà delle cartelle: la copia può ripulire solo una nuova directory riservata con successo, mai una versione già presente; suffisso progressivo sulle versioni conservate invece di nomi casuali. Aggiunte regressioni; la verifica statica non sostituisce la compilazione/esecuzione ancora bloccata.
+Review indipendente sui due assi Standards e Spec, includendo diff staged/unstaged e file nuovi. Corretti: iterazione su doppio riferimento dopo estrazione del codice comune (errore di compilazione), controllo della regolarità degli artefatti pubblicati, copertura della ricerca eseguita sullo script e rollback limitato alle sostituzioni effettivamente completate. Corretta anche la proprietà delle cartelle: la copia può ripulire solo una nuova directory riservata con successo, mai una versione già presente; suffisso progressivo sulle versioni conservate invece di nomi casuali. Aggiunte regressioni; la verifica statica non sostituiva la compilazione/esecuzione locale allora bloccata, successivamente eseguita in CI come sotto.
+
+## CI Windows — 2026-10-27
+
+Su autorizzazione dell’utente, commit/push delle sole modifiche #3 (`0f999bf`) e avvio del workflow manuale **Windows sample**, runner Windows Server 2022, Bun 1.4.4 / Rust 1.99.1 MSVC. Nessun aggiramento del TLS locale o modifica di policy. Il workflow verifica test publisher, build desktop e integrità delle fixture distribuite; non prova Edge offline o l’avvio sul PC reale.
+
+Prima esecuzione [40534377575](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40534377575): **FAIL**, compilazione publisher riuscita, 9/10 test catalogo passati. Fallisce il test ricerca perché `HTMLRewriter.getAttribute` restituisce gli attributi ancora codificati (`&lt;`, `&amp;`), diversamente dal `dataset` del browser. Causa riprodotta localmente con Bun; corretto esclusivamente l’adattatore del test, decodificando in un solo passaggio le cinque entità emesse dal publisher. Assert aggiunto contro la doppia decodifica. Nessuna modifica a escaping o codice distribuito. Smoke locale dell’adattatore su HTML sintetico e script lettore/catalogo riuscito; non equivale ai test sugli artefatti generati da Rust. Commit/push `12e46fa`, seconda esecuzione descritta sotto.
+
+Seconda esecuzione [40534764886](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40534764886), commit `12e46fa79b7c9d87997ac166eae14c9d1ce2586f`: **PASS**, job 5m12s. **17/17 test publisher Windows** (10 catalogo, 7 pubblicazione singola), nessun test ignorato; i due test Unix/Linux non sono applicabili al runner Windows. Build debug desktop MSVC con lockfile congelati riuscita, incluso frontend; controllo lockfile e hash di tutte le fixture copiate riuscito. Artefatto portabile [runbook-studio-windows-x64-debug](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40534764886/artifacts/12747966825), ID `12747966825`, 4.444.376 byte, disponibile fino al 3 novembre 2026 (7 giorni). Comprende eseguibile e `fixtures/` adiacente, necessari entrambi. Nessun avvio dell’app, prova Edge o modifica OneDrive effettuati in questa fase.
+
+Review della correzione del test: Standards, nessun rilievo statico; Spec, conserva le asserzioni sugli stessi titoli/tag e allinea l’adattatore al comportamento DOM, nessun rilievo statico.
 
 ## Collaudo manuale ancora necessario
 
-1. Compilare/testare Rust in un ambiente autorizzato con dipendenze disponibili, quindi creare il catalogo dal pulsante desktop o dall’esempio `publish_sample`.
+1. Build/test Rust superati in CI. Scaricare ed estrarre tutto l’artefatto portabile in una nuova cartella; avviare l’eseguibile con `fixtures/` adiacente e WebView2 già presente, quindi creare il catalogo dal pulsante **Pubblica catalogo campione**.
 2. In Edge aprire `catalogo/index.html` come file locale, con app chiusa e rete assente. Cercare per titolo, maiuscole/minuscole, tag e testo inesistente; cancellare la ricerca e verificare entrambe le guide operative, nessuna vecchia versione.
 3. Seguire indice, riferimento esplicito al passaggio e percorso alternativo nella seconda guida. Seguire il riferimento alla guida offline e verificarne l’inizio. Verificare tastiera e lettura completa senza istruzioni nascoste.
 4. Usare la checklist, ricaricare e navigare avanti/indietro: nessuno stato persistente. Verificare immagine, video e copia/fallback del campione precedente.
