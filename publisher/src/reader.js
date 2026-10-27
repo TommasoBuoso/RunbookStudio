@@ -1,4 +1,7 @@
 "use strict";
+window.addEventListener("pageshow", () => {
+  for (const checkbox of document.querySelectorAll('input[type="checkbox"]')) checkbox.checked = false;
+});
 for (const button of document.querySelectorAll("button[data-copy]")) {
   button.addEventListener("click", async () => {
     const command = document.getElementById(button.dataset.copy);

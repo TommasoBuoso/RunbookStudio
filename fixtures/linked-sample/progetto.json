@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "cartella-completa",
+  "revision": 1,
+  "title": "Verificare la cartella del catalogo",
+  "tags": ["esempio", "cartella", "assistenza"],
+  "authors": ["autore-campione"],
+  "maintainer": "manutentore-campione",
+  "verification": {
+    "revision": 1,
+    "verifier": "verificatore-campione",
+    "date": "2026-06-01"
+  },
+  "steps": [
+    {
+      "id": "controlla",
+      "title": "Controllare la disponibilità locale",
+      "blocks": [
+        {"type": "text", "document": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Esempio didattico: verificare che l’intera cartella del catalogo sia disponibile offline. Il catalogo è l’unità di trasferimento: una sola guida rimane leggibile, ma non include automaticamente le altre guide."}]}]}},
+        {"type": "stepref", "step": "consulta", "label": "Se la cartella è completa, proseguire alla consultazione"}
+      ],
+      "expected": "La cartella è interamente disponibile sul PC prima della consultazione.",
+      "alternative": "fermati"
+    },
+    {
+      "id": "consulta",
+      "title": "Aprire la guida collegata",
+      "blocks": [
+        {"type": "guideref", "guide": "offline-sample", "label": "Consultare una guida offline — apri l’ultima pubblicazione dall’inizio"}
+      ],
+      "expected": "Si apre l’inizio dell’ultima pubblicazione della guida offline, non un suo passaggio specifico."
+    },
+    {
+      "id": "fermati",
+      "title": "Se mancano file",
+      "blocks": [{"type": "text", "document": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Non proseguire: chiedere una copia completa del catalogo. Nessuna istruzione viene nascosta automaticamente e nessun comando viene eseguito."}]}]}}],
+      "expected": "La consultazione riprende soltanto quando la copia locale è completa."
+    }
+  ]
+}

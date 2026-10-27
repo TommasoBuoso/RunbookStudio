@@ -5,13 +5,15 @@ fn main() -> Result<(), String> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
-        .join("fixtures/sample");
+        .join("fixtures");
     let directory = tempfile::Builder::new()
         .prefix("runbook-sample-")
         .tempdir()
         .map_err(|error| error.to_string())?
         .keep();
-    let html = runbook_publisher::publish(&project, &directory.join("guida"))?;
+    let catalog = directory.join("catalogo");
+    runbook_publisher::publish_to_catalog(&project.join("sample"), &catalog)?;
+    let html = runbook_publisher::publish_to_catalog(&project.join("linked-sample"), &catalog)?;
     println!("{}", html.display());
     Ok(())
 }

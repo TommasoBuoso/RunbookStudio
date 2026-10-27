@@ -15,7 +15,7 @@ Editor desktop Windows per creare guide operative interattive e pubblicarle come
 
 ## Stato
 
-Implementato il solo [ticket #2](https://github.com/TommasoBuoso/RunbookStudio/issues/2): base Rust/Tauri/Svelte/TypeScript/Vite e pubblicazione di una fixture JSON in HTML indipendente dall’app. Nessun editor, catalogo, aggiornamento delle pubblicazioni o registratore. **#2 chiuso su richiesta dell’utente**: build/test Windows CI e avvio/pubblicazione su Windows 11 verificati dall’agente; prove manuali residue, inclusa lettura Edge offline, dichiarate superate dall’utente. #3/#5 non più bloccati da #2, non ancora implementati. [Comandi eseguiti, limiti e checklist Windows](docs/VERIFICA-MILESTONE-1.md).
+Base [#2](https://github.com/TommasoBuoso/RunbookStudio/issues/2) e catalogo campione [#3](https://github.com/TommasoBuoso/RunbookStudio/issues/3): due guide HTML indipendenti dall’app, ricerca offline per titolo/tag e collegamenti all’ultima pubblicazione della destinazione. Nessun editor o registratore. **#2 chiuso su richiesta dell’utente**: [evidenze storiche Windows/Edge](docs/VERIFICA-MILESTONE-1.md). Per #3: [verifiche e limiti attuali](docs/VERIFICA-CATALOGO.md); test Rust/build desktop bloccati dai prerequisiti locali, collaudo Edge offline del catalogo non eseguito. Nessuna chiusura automatica della issue.
 
 Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
 
@@ -35,7 +35,9 @@ bun run tauri build --debug --no-bundle
 
 Nell’ambiente Linux originario i tool richiedevano il prefisso `mise exec bun@1.4.4 rust@stable --`; sul PC Windows sono ora nel PATH. Per il solo smoke Linux nell’ambiente originario: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
 
-Il pulsante **Pubblica guida campione** non accetta percorsi o comandi: usa solo la fixture inclusa e crea una cartella distinta sotto la directory dati locali dell’app, `pubblicazioni/campione-*/guida/`. Mostra il percorso soltanto dopo il successo; aprire `index.html` nel browser e trasferire sempre tutta `guida/`. Attribuzioni della fixture fittizie e dichiarative: [schema e generazione degli allegati](fixtures/sample/README.md).
+Il pulsante **Pubblica catalogo campione** non accetta percorsi o comandi: pubblica prima `fixtures/sample`, poi `fixtures/linked-sample` in una nuova cartella nei dati locali dell’app, `pubblicazioni/campione-*/catalogo/`. Mostra il percorso soltanto dopo il successo di entrambe; aprire `catalogo/index.html` nel browser e trasferire sempre tutta `catalogo/`. Una guida isolata con i propri allegati resta leggibile, ma i riferimenti interguida richiedono il catalogo completo. Attribuzioni delle fixture fittizie e dichiarative: [media e schema](fixtures/sample/README.md), [seconda guida e riferimenti](fixtures/linked-sample/README.md).
+
+I test Rust del catalogo richiedono Bun nel PATH per eseguire gli script degli artefatti generati; Bun non serve ai lettori distribuiti.
 
 Smoke del solo publisher, senza desktop (stampa il file in una nuova cartella temporanea conservata):
 
@@ -51,7 +53,15 @@ Da GitHub: **Actions → Windows sample → Run workflow**. Al termine scaricare
 
 Il runner non dimostra l’avvio su Windows 11 né la lettura della guida in Edge offline: completare la [checklist Windows](docs/VERIFICA-MILESTONE-1.md) sul PC reale. Gli artefatti vengono conservati per 7 giorni.
 
-### Limiti di sicurezza e distribuzione di #2
+### Catalogo e destinazioni stabili · #3
+
+`runbook_publisher::publish_to_catalog(progetto, catalogo)` aggiorna un catalogo riconosciuto dal publisher oppure ne crea uno nuovo. I collegamenti pubblici usano `guides/<id>/index.html`, che porta all’inizio della versione corrente in `versions/`. Pubblicare nuovamente la destinazione aggiorna il percorso senza riscrivere la guida chiamante; i titoli non cambiano gli ID. Le versioni precedenti restano conservate, ma non compaiono come guide operative nel catalogo.
+
+Il catalogo incorpora titolo/tag in HTML, con ricerca JavaScript classica locale: nessun server, fetch JSON o caricamento modulare. I blocchi `stepref` e `guideref` ammettono soltanto ID validi, non URL arbitrari. Indice, percorsi alternativi e checklist non nascondono istruzioni; la checklist è temporanea, senza storico salvato. La validità dei riferimenti non certifica la coerenza delle istruzioni tra guide.
+
+L’API `publish` resta disponibile per la pubblicazione singola in una cartella nuova; i riferimenti interguida richiedono `publish_to_catalog`. Non modificare manualmente i file del catalogo gestito. Accesso esclusivo richiesto, nessuna garanzia di atomicità multi-file/OneDrive o recupero completo dopo crash. Nessun ritiro o eliminazione automatica delle versioni; conservazione/pulizia completa restano fuori da #3.
+
+### Limiti di sicurezza e distribuzione della pubblicazione singola · #2
 
 - Il publisher rifiuta destinazioni esistenti, sorgenti sovrapposti, traversal, symlink e reparse point; niente sovrascritture o cancellazioni. Richiede accesso esclusivo alle cartelle: non protegge da sostituzioni ostili concorrenti del filesystem da altri processi dello stesso utente.
 - Valida prima di creare la destinazione, prepara in una directory temporanea locale e confronta byte per byte la copia finale; `index.html` è copiato per ultimo. Usare una directory temporanea di sistema non sincronizzata. Un errore I/O successivo alla creazione può lasciare una cartella incompleta, ma non viene dichiarato successo. Nessun recupero transazionale o pulizia automatica in questo ticket.

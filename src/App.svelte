@@ -21,11 +21,11 @@
 
 <main>
   <h1>RunbookStudio</h1>
-  <h2>Pubblicazione campione · ticket #2</h2>
-  <p>Pubblica una fixture verificata in una nuova cartella locale. Nessun editor, nessuna operazione su sistemi aziendali.</p>
+  <h2>Catalogo campione · ticket #3</h2>
+  <p>Pubblica due fixture verificate in un nuovo catalogo locale, ricercabile per titolo e tag. Nessun editor, nessuna operazione su sistemi aziendali.</p>
   <p>Autore, verificatore e responsabile della manutenzione sono attribuzioni dichiarative di esempio, non attestazioni di prove hardware.</p>
   <button disabled={busy} onclick={publishSample}>
-    {busy ? 'Pubblicazione in corso…' : 'Pubblica guida campione'}
+    {busy ? 'Pubblicazione in corso…' : 'Pubblica catalogo campione'}
   </button>
   {#if error}
     <p role="alert">Pubblicazione non riuscita: {error}</p>
@@ -34,7 +34,7 @@
     <div role="status">
       <p>Pubblicazione completata e verificata localmente. Apri questo file nel browser:</p>
       <pre>{published}</pre>
-      <p>Copia l’intera cartella per trasferirla. Successo locale non significa sincronizzazione OneDrive completata.</p>
+      <p>Copia l’intera cartella catalogo per trasferirla: i collegamenti tra guide ne richiedono la struttura completa. Successo locale non significa sincronizzazione OneDrive completata.</p>
     </div>
   {/if}
   <p>Ogni clic conserva una nuova copia, senza sovrascritture o pulizia automatica.</p>

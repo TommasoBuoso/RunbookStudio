@@ -9,7 +9,7 @@ async fn publish_sample(app: tauri::AppHandle) -> Result<String, String> {
             .path()
             .resource_dir()
             .map_err(|e| e.to_string())?
-            .join("fixtures/sample");
+            .join("fixtures");
         let base = app
             .path()
             .app_local_data_dir()
@@ -21,9 +21,12 @@ async fn publish_sample(app: tauri::AppHandle) -> Result<String, String> {
             .tempdir_in(base)
             .map_err(|e| e.to_string())?
             .keep();
-        runbook_publisher::publish(&source, &publication.join("guida"))
-            .map(|path| path.display().to_string())
-            .map_err(|error| format!("{error}. Cartella riservata: {}", publication.display()))
+        let catalog = publication.join("catalogo");
+        for fixture in ["sample", "linked-sample"] {
+            runbook_publisher::publish_to_catalog(&source.join(fixture), &catalog)
+                .map_err(|error| format!("{error}. Cartella riservata: {}", publication.display()))?;
+        }
+        Ok(catalog.join("index.html").display().to_string())
     })
     .await
     .map_err(|error| error.to_string())?

@@ -34,7 +34,7 @@ jobs:
           git diff --exit-code -- Cargo.lock bun.lock
           if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
           if (!(Test-Path target/debug/runbook-studio.exe)) { throw 'Executable missing' }
-          Get-ChildItem fixtures/sample -File -Recurse | ForEach-Object {
+          Get-ChildItem fixtures -File -Recurse | ForEach-Object {
             $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName)
             $copy = Join-Path target/debug $relative
             if (!(Test-Path $copy)) { throw "Resource missing: $relative" }
