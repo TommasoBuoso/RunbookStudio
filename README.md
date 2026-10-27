@@ -15,7 +15,7 @@ Editor desktop Windows per creare guide operative interattive e pubblicarle come
 
 ## Stato
 
-Implementato il solo [ticket #2](https://github.com/TommasoBuoso/RunbookStudio/issues/2): base Rust/Tauri/Svelte/TypeScript/Vite e pubblicazione di una fixture JSON in HTML indipendente dall’app. Nessun editor, catalogo, aggiornamento delle pubblicazioni o registratore. Windows 11 x64 ed Edge offline **non ancora verificati**: #2 resta parziale, #3/#5 bloccati. [Comandi eseguiti, limiti e checklist Windows](docs/VERIFICA-MILESTONE-1.md).
+Implementato il solo [ticket #2](https://github.com/TommasoBuoso/RunbookStudio/issues/2): base Rust/Tauri/Svelte/TypeScript/Vite e pubblicazione di una fixture JSON in HTML indipendente dall’app. Nessun editor, catalogo, aggiornamento delle pubblicazioni o registratore. **#2 chiuso su richiesta dell’utente**: build/test Windows CI e avvio/pubblicazione su Windows 11 verificati dall’agente; prove manuali residue, inclusa lettura Edge offline, dichiarate superate dall’utente. #3/#5 non più bloccati da #2, non ancora implementati. [Comandi eseguiti, limiti e checklist Windows](docs/VERIFICA-MILESTONE-1.md).
 
 Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
 
@@ -33,7 +33,7 @@ bun run tauri dev
 bun run tauri build --debug --no-bundle
 ```
 
-In questo workspace i tool non sono nel PATH: anteporre `mise exec bun@1.4.4 rust@stable --` ai comandi. Per il solo smoke Linux su questo host: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
+Nell’ambiente Linux originario i tool richiedevano il prefisso `mise exec bun@1.4.4 rust@stable --`; sul PC Windows sono ora nel PATH. Per il solo smoke Linux nell’ambiente originario: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
 
 Il pulsante **Pubblica guida campione** non accetta percorsi o comandi: usa solo la fixture inclusa e crea una cartella distinta sotto la directory dati locali dell’app, `pubblicazioni/campione-*/guida/`. Mostra il percorso soltanto dopo il successo; aprire `index.html` nel browser e trasferire sempre tutta `guida/`. Attribuzioni della fixture fittizie e dichiarative: [schema e generazione degli allegati](fixtures/sample/README.md).
 
