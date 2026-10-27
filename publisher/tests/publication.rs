@@ -305,7 +305,10 @@ fn verified_project_becomes_an_offline_guide_without_changing_sources() {
     ]
     .map(|name| (name, fs::read(project.join(name)).unwrap()));
     let html_path = publish(&project, &destination).unwrap();
-    assert_eq!(html_path, destination.join("index.html"));
+    assert_eq!(
+        html_path,
+        fs::canonicalize(destination.join("index.html")).unwrap()
+    );
     let html = fs::read_to_string(html_path).unwrap();
     for text in [
         "Consultare una guida offline",
