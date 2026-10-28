@@ -1,5 +1,11 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
+  import Recording from './Recording.svelte';
+  import Overlay from './Overlay.svelte';
+  import Toolbar from './Toolbar.svelte';
+  import AreaSelection from './AreaSelection.svelte';
+
+  const view = new URLSearchParams(location.search).get('view');
 
   let busy = $state(false);
   let published = $state('');
@@ -40,8 +46,19 @@
   }
 </script>
 
+{#if view === 'area-selection'}
+  <AreaSelection />
+{:else if view === 'overlay'}
+  <Overlay />
+{:else if view === 'toolbar'}
+  <Toolbar />
+{:else if view === 'monitor-number'}
+  <div class="monitor-number" aria-label="Numero del monitor">{new URLSearchParams(location.search).get('number')}</div>
+{:else}
+<div class="application">
 <main>
   <h1>RunbookStudio</h1>
+  <Recording />
   <h2>Ripubblicazione sicura · ticket #4</h2>
   <p>Pubblica o aggiorna due fixture verificate nello stesso catalogo locale, ricercabile per titolo e tag. Nessun editor, nessuna operazione su sistemi aziendali.</p>
   <p>Autore, verificatore e responsabile della manutenzione sono attribuzioni dichiarative di esempio, non attestazioni di prove hardware.</p>
@@ -72,9 +89,13 @@
   {/if}
   <p>Ogni pubblicazione conserva una nuova copia con allegati propri. Nessuna pulizia automatica; chiudere questa finestra conserva le precedenti versioni.</p>
 </main>
+</div>
+{/if}
 
 <style>
-  :global(body) { font-family: system-ui, sans-serif; margin: 0; color: #172b4d; background: #f4f6f9; }
+  :global(body) { font-family: system-ui, sans-serif; margin: 0; color: #172b4d; }
+  .application { min-height: 100vh; background: #f4f6f9; }
+  .monitor-number { height: 100vh; display: grid; place-items: center; background: #172b4d; color: white; font-size: 96px; font-weight: 700; box-shadow: inset 0 0 0 4px white; }
   main { max-width: 52rem; padding: 2rem; margin: auto; }
   button { font: inherit; padding: .8rem 1.2rem; cursor: pointer; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; background: white; padding: 1rem; }

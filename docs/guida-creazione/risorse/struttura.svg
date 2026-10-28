@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" role="img" aria-labelledby="title desc">
+  <title id="title">Struttura di un passaggio completo</title>
+  <desc id="desc">Un passaggio contiene istruzione testuale, immagine di supporto, video facoltativo, risultato atteso e percorso in caso di errore.</desc>
+  <rect width="960" height="330" rx="16" fill="#f0f3f8"/>
+  <g font-family="system-ui, sans-serif" fill="#172b4d">
+    <text x="32" y="48" font-size="26" font-weight="700">Passaggio: aprire il catalogo offline</text>
+    <g fill="white" stroke="#bbc">
+      <rect x="32" y="76" width="280" height="136" rx="10"/>
+      <rect x="340" y="76" width="280" height="136" rx="10"/>
+      <rect x="648" y="76" width="280" height="136" rx="10"/>
+    </g>
+    <g font-size="23" font-weight="700">
+      <text x="52" y="113">1. Testo</text><text x="360" y="113">2. Immagine</text><text x="668" y="113">3. Video</text>
+    </g>
+    <g font-size="18">
+      <text x="52" y="151">Apri catalogo/index.html</text><text x="52" y="181">nel browser.</text>
+      <text x="360" y="151">Mostra il file da aprire.</text><text x="360" y="181">Aggiungi una didascalia.</text>
+      <text x="668" y="151">Mostra la sequenza.</text><text x="668" y="181">Non sostituisce il testo.</text>
+      <text x="32" y="259" font-weight="700">Risultato atteso: compare l’elenco delle guide.</text>
+      <text x="32" y="298">Se mancano risorse: fermati e richiedi la cartella completa.</text>
+    </g>
+  </g>
+</svg>

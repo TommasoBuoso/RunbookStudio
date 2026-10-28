@@ -25,10 +25,14 @@ jobs:
           rustc -vV
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
-      - name: Test publisher
-        run: cargo test --locked -p runbook-publisher
+      - name: Test annotation behavior
+        run: bun test src/annotations.test.ts
+      - name: Test publisher and recorder
+        run: cargo test --locked -p runbook-publisher -p runbook-recorder
       - name: Build desktop sample
         run: bun run tauri build --debug --no-bundle -- --locked
+      - name: Test native focus safety
+        run: cargo test --locked -p runbook-studio
       - name: Check and prepare portable sample
         run: |
           git diff --exit-code -- Cargo.lock bun.lock

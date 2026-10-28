@@ -13,7 +13,12 @@
     "windows": [{"title": "RunbookStudio · campione offline", "width": 900, "height": 680}],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'",
-      "capabilities": []
+      "capabilities": [{
+        "identifier": "recording-events",
+        "description": "Ricezione degli eventi delle sole finestre annotazioni e barra.",
+        "windows": ["annotation-overlay", "recording-toolbar"],
+        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+      }]
     }
   },
   "bundle": {

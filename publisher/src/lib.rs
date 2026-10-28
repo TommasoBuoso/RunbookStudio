@@ -495,6 +495,19 @@ fn pointer(version: &str) -> String {
     format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url={url}\"><title>Guida</title></head><body><a href=\"{url}\">Apri la guida</a></body></html>")
 }
 
+fn generated_text_matches(actual: &[u8], expected: &[u8]) -> bool {
+    let Ok(actual) = std::str::from_utf8(actual) else { return false; };
+    let Ok(expected) = std::str::from_utf8(expected) else { return false; };
+    // Git checkouts may change line endings without changing trusted JS/CSS content.
+    actual.replace("\r\n", "\n") == expected.replace("\r\n", "\n")
+}
+
+fn generated_text_prefix_matches(actual: &[u8], expected: &[u8]) -> bool {
+    let Ok(expected) = std::str::from_utf8(expected) else { return false; };
+    let lf = expected.replace("\r\n", "\n");
+    lf.as_bytes().starts_with(actual) || lf.replace('\n', "\r\n").as_bytes().starts_with(actual)
+}
+
 fn only_entries(path: &Path, expected: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let actual: HashSet<_> = fs::read_dir(path)?.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned())).collect::<Result<_, _>>()?;
     if actual != expected.iter().map(|s| s.to_string()).collect::<HashSet<_>>() {
@@ -544,7 +557,7 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
         checked_existing(&catalog)?;
         if !fs::metadata(&catalog)?.is_dir() { return Err("Catalogo non regolare".into()); }
         only_entries(&catalog, &["catalog-state.json", "catalog.js", "index.html", "guides"])?;
-        if read_source(&catalog.join("catalog.js"), 1024 * 1024)? != include_bytes!("catalog.js") { return Err("Catalogo non riconosciuto".into()); }
+        if !generated_text_matches(&read_source(&catalog.join("catalog.js"), 1024 * 1024)?, include_bytes!("catalog.js")) { return Err("Catalogo non riconosciuto".into()); }
         let state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
         if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() { return Err("Stato del catalogo incoerente".into()); }
         if state.guides.values().flat_map(|guide| &guide.references).any(|id| !state.guides.contains_key(id)) {
@@ -897,7 +910,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
             let script = catalog.join("catalog.js");
             if fs::symlink_metadata(&script).is_ok() {
-                if !include_bytes!("catalog.js").starts_with(&fs::read(&script)?) { return Err("Script catalogo non riconosciuto".into()); }
+                if !generated_text_prefix_matches(&fs::read(&script)?, include_bytes!("catalog.js")) { return Err("Script catalogo non riconosciuto".into()); }
                 fs::remove_file(script)?;
             }
             let guides = catalog.join("guides");
@@ -1024,8 +1037,8 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
     only_entries(&current_dir.join("risorse"), &media)?;
     let html = read_source(&current_dir.join("index.html"), 8 * 1024 * 1024)?;
     if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>")
-        || read_source(&current_dir.join("reader.js"), 1024 * 1024)? != include_bytes!("reader.js")
-        || read_source(&current_dir.join("reader.css"), 1024 * 1024)? != include_bytes!("reader.css") {
+        || !generated_text_matches(&read_source(&current_dir.join("reader.js"), 1024 * 1024)?, include_bytes!("reader.js"))
+        || !generated_text_matches(&read_source(&current_dir.join("reader.css"), 1024 * 1024)?, include_bytes!("reader.css")) {
         return Err("Pubblicazione corrente incompleta".into());
     }
     for name in &names {

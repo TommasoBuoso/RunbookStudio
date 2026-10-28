@@ -2,11 +2,19 @@
 
 use tauri::Manager;
 
+mod area_selection;
+mod overlay;
+mod recording;
+
 static SAMPLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn sample_catalog(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?
-        .join("pubblicazioni").join("catalogo"))
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("pubblicazioni")
+        .join("catalogo"))
 }
 
 #[tauri::command]
@@ -68,10 +76,50 @@ fn require_webview2() {
 }
 
 fn main() {
+    overlay::remember_foreground_application();
     #[cfg(windows)]
     require_webview2();
     if let Err(error) = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![publish_sample, cleanup_sample])
+        .manage(recording::Recording::default())
+        .manage(area_selection::AreaSelection::default())
+        .setup(|_| {
+            if let Err(error) = overlay::install_focus_tracking() {
+                eprintln!("{error}");
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "area-selection" {
+                    api.prevent_close();
+                    let state = window.state::<area_selection::AreaSelection>();
+                    area_selection::cancel_on_close(window.app_handle(), &state);
+                } else {
+                    let state = window.state::<recording::Recording>();
+                    if window.label() == "recording-toolbar" || recording::protect_close(&state) {
+                        // Finalizzare con «Termina e salva», non distruggere i controlli durante la cattura.
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            publish_sample,
+            cleanup_sample,
+            area_selection::select_recording_area,
+            area_selection::finish_area_selection,
+            recording::list_monitors,
+            recording::identify_monitors,
+            recording::start_recording,
+            recording::recording_status,
+            recording::pause_recording,
+            recording::resume_recording,
+            recording::stop_recording,
+            recording::trim_recording,
+            overlay::set_annotation_input,
+            overlay::annotation_action,
+            overlay::annotation_overlay_ready,
+        ])
         .run(tauri::generate_context!())
     {
         eprintln!("RunbookStudio non avviato: {error}");

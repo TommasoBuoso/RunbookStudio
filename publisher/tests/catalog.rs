@@ -88,6 +88,31 @@ fn published_catalog_script_filters_title_tags_and_clears_search_offline() {
 }
 
 #[test]
+fn catalogs_from_lf_and_crlf_builds_can_be_republished_and_cleaned() {
+    for ending in ["\n", "\r\n"] {
+        let root = TempDir::new().unwrap();
+        let source = project(root.path(), "guida-a", "Guida portabile");
+        let before = snapshot(&source);
+        let catalog = root.path().join("catalogo");
+        publish_to_catalog(&source, &catalog).unwrap();
+        let current = current_guide(&catalog, "guida-a");
+        for file in [catalog.join("catalog.js"), current.with_file_name("reader.js"), current.with_file_name("reader.css")] {
+            let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n").replace('\n', ending);
+            fs::write(file, text).unwrap();
+        }
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        publish_to_catalog(&source, &catalog).unwrap();
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        assert!(current_guide(&catalog, "guida-a").is_file());
+        assert_eq!(snapshot(&source), before);
+        fs::write(catalog.join("catalog.js"), "alert('foreign script')").unwrap();
+        let unrecognized = snapshot(&catalog);
+        assert!(publish_to_catalog(&source, &catalog).is_err());
+        assert_eq!(snapshot(&catalog), unrecognized);
+    }
+}
+
+#[test]
 fn stable_cross_guide_reference_reaches_new_publication_without_republishing_caller() {
     let root = TempDir::new().unwrap();
     let b = project(root.path(), "guida-b", "Destinazione originale");
@@ -316,6 +341,18 @@ fn interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_gui
                 .env("RUNBOOK_PUBLISHER_TEST_ABORT", point)
                 .status().unwrap();
             assert!(!child.success());
+            if initial && matches!(point, "script" | "copy" | "truncated-copy") {
+                let script = catalog.join("catalog.js");
+                let text = fs::read_to_string(&script).unwrap();
+                let mut opposite = if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text.replace('\n', "\r\n") };
+                if point == "script" {
+                    if let Some(crlf) = opposite.find("\r\n") { opposite.truncate(crlf + 1); }
+                    fs::write(&script, "foreign work").unwrap();
+                    assert!(recover_catalog(&catalog).is_err());
+                    assert_eq!(fs::read_to_string(&script).unwrap(), "foreign work");
+                }
+                fs::write(script, opposite).unwrap();
+            }
             if let Some(original) = &original {
                 assert!(fs::read_to_string(original).unwrap().contains("Originale"));
             }

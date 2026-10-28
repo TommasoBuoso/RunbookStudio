@@ -1,5 +1,5 @@
 [workspace]
-members = ["publisher", "src-tauri"]
+members = ["publisher", "recorder", "src-tauri"]
 default-members = ["publisher"]
 resolver = "2"
 

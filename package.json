@@ -9,7 +9,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "build": "bun run check && vite build",
     "tauri": "tauri",
-    "test": "cargo test -p runbook-publisher"
+    "test": "bun test src/annotations.test.ts src/area-selection.test.ts && cargo test --locked --workspace"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

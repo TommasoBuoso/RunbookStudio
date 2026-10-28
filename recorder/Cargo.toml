@@ -1,0 +1,13 @@
+[package]
+name = "runbook-recorder"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-capture = "=2.0.1"
+cpal = "=0.16.0"
+windows = { version = "=0.62.2", features = ["Media_Editing", "Media_MediaProperties", "Media_Transcoding", "Storage", "Storage_Search", "Win32_System_WinRT", "Win32_System_Performance", "Win32_Graphics_Gdi"] }

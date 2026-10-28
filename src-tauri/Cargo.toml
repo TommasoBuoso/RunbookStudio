@@ -9,8 +9,10 @@ tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
 runbook-publisher = { path = "../publisher" }
+runbook-recorder = { path = "../recorder" }
+serde = { version = "=1.0.229", features = ["derive"] }
 tauri = { version = "=2.12.5", features = [] }
 tempfile = "=3.27.0"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_System_Threading"] }
