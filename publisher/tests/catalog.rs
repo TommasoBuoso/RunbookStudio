@@ -1,4 +1,4 @@
-use runbook_publisher::publish_to_catalog;
+use runbook_publisher::{cleanup_previous, publish_to_catalog, recover_catalog};
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}};
 use tempfile::TempDir;
@@ -232,6 +232,242 @@ fn locked_control_files_preserve_catalog_and_allow_retry_after_unlock() {
         publish_to_catalog(&a, &catalog).unwrap();
         assert!(fs::read_to_string(current_guide(&catalog, "guida-a")).unwrap().contains("Guida aggiornata"));
     }
+}
+
+#[test]
+fn cleanup_requires_consent_and_keeps_current_sources_and_foreign_files() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    publish_to_catalog(&source, &catalog).unwrap();
+    let prior = current_guide(&catalog, "guida-a");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let current = current_guide(&catalog, "guida-a");
+    let before = snapshot(&source);
+    cleanup_previous(&catalog, "guida-a", false).unwrap();
+    assert!(prior.exists());
+    let foreign = root.path().join("foreign");
+    fs::write(&foreign, "private").unwrap();
+    cleanup_previous(&catalog, "guida-a", true).unwrap();
+    assert!(!prior.exists());
+    assert!(current.exists());
+    assert_eq!(fs::read_to_string(foreign).unwrap(), "private");
+    assert_eq!(snapshot(&source), before);
+    cleanup_previous(&catalog, "guida-a", true).unwrap();
+    recover_catalog(&catalog).unwrap();
+    publish_to_catalog(&source, &catalog).unwrap();
+}
+
+#[test]
+fn recovery_preserves_unrecognized_control_temporary_file() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let foreign = catalog.join(".runbook-catalog-state.json.pending");
+    fs::write(&foreign, "foreign work").unwrap();
+    assert!(recover_catalog(&catalog).is_err());
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "foreign work");
+    assert!(current_guide(&catalog, "guida-a").exists());
+}
+
+#[test]
+fn cleanup_refuses_to_remove_last_valid_prior_when_current_is_incomplete() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let prior = current_guide(&catalog, "guida-a");
+    publish_to_catalog(&source, &catalog).unwrap();
+    fs::write(current_guide(&catalog, "guida-a"), "truncated").unwrap();
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    assert!(prior.exists());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_guide() {
+    if let (Some(source), Some(catalog)) = (std::env::var_os("RUNBOOK_TEST_SOURCE"), std::env::var_os("RUNBOOK_TEST_CATALOG")) {
+        let _ = publish_to_catalog(Path::new(&source), Path::new(&catalog));
+        panic!("child publish should have been aborted");
+    }
+    for initial in [true, false] {
+        for point in ["script", "copy", "truncated-copy", "pending", "controls"] {
+            if point == "script" && !initial { continue; }
+            let root = TempDir::new().unwrap();
+            let source = project(root.path(), "guida-a", "Originale");
+            let catalog = root.path().join("catalogo");
+            let original = if initial { None } else {
+                publish_to_catalog(&source, &catalog).unwrap();
+                Some(current_guide(&catalog, "guida-a"))
+            };
+            update(&source, |data| {
+                data["title"] = json!("Aggiornata");
+                data["revision"] = json!(2);
+                data["verification"]["revision"] = json!(2);
+            });
+            let updated = snapshot(&source);
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_guide")
+                .env("RUNBOOK_TEST_SOURCE", &source)
+                .env("RUNBOOK_TEST_CATALOG", &catalog)
+                .env("RUNBOOK_PUBLISHER_TEST_ABORT", point)
+                .status().unwrap();
+            assert!(!child.success());
+            if let Some(original) = &original {
+                assert!(fs::read_to_string(original).unwrap().contains("Originale"));
+            }
+            recover_catalog(&catalog).unwrap();
+            if point == "controls" || point == "pending" {
+                assert!(fs::read_to_string(current_guide(&catalog, "guida-a")).unwrap().contains("Aggiornata"));
+            } else {
+                assert_eq!(catalog.exists(), !initial);
+                if let Some(original) = original { assert_eq!(current_guide(&catalog, "guida-a"), original); }
+                publish_to_catalog(&source, &catalog).unwrap();
+                assert!(fs::read_to_string(current_guide(&catalog, "guida-a")).unwrap().contains("Aggiornata"));
+            }
+            assert_eq!(snapshot(&source), updated);
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn failed_first_publication_leaves_no_catalog_skeleton() {
+    if let (Some(source), Some(catalog)) = (std::env::var_os("RUNBOOK_TEST_SOURCE"), std::env::var_os("RUNBOOK_TEST_CATALOG")) {
+        assert!(publish_to_catalog(Path::new(&source), Path::new(&catalog)).is_err());
+        return;
+    }
+    for boundary in ["copy", "controls"] {
+        let root = TempDir::new().unwrap();
+        let source = project(root.path(), "guida-a", "Guida");
+        let catalog = root.path().join("catalogo");
+        let before = snapshot(&source);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact").arg("failed_first_publication_leaves_no_catalog_skeleton")
+            .env("RUNBOOK_TEST_SOURCE", &source)
+            .env("RUNBOOK_TEST_CATALOG", &catalog)
+            .env("RUNBOOK_PUBLISHER_TEST_FAIL", boundary)
+            .status().unwrap();
+        assert!(child.success(), "failure boundary {boundary}");
+        assert!(!catalog.exists(), "skeleton remained after {boundary}");
+        recover_catalog(&catalog).unwrap();
+        publish_to_catalog(&source, &catalog).unwrap();
+        assert!(current_guide(&catalog, "guida-a").exists());
+        assert_eq!(snapshot(&source), before);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn interrupted_cleanup_keeps_current_publishable_and_requires_new_consent() {
+    if let Some(catalog) = std::env::var_os("RUNBOOK_TEST_CLEANUP") {
+        let _ = cleanup_previous(Path::new(&catalog), "guida-a", true);
+        panic!("child cleanup should have been aborted");
+    }
+    for point in ["cleanup", "cleanup-pending"] {
+        let root = TempDir::new().unwrap();
+        let source = project(root.path(), "guida-a", "Originale");
+        let catalog = root.path().join("catalogo");
+        publish_to_catalog(&source, &catalog).unwrap();
+        let prior = current_guide(&catalog, "guida-a").parent().unwrap().to_owned();
+        publish_to_catalog(&source, &catalog).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("interrupted_cleanup_keeps_current_publishable_and_requires_new_consent")
+            .env("RUNBOOK_TEST_CLEANUP", &catalog)
+            .env("RUNBOOK_PUBLISHER_TEST_ABORT", point)
+            .status().unwrap();
+        assert!(!child.success());
+        recover_catalog(&catalog).unwrap();
+        let current = current_guide(&catalog, "guida-a");
+        publish_to_catalog(&source, &catalog).unwrap();
+        assert!(current.exists());
+        assert_eq!(prior.exists(), point == "cleanup");
+        cleanup_previous(&catalog, "guida-a", false).unwrap();
+        assert_eq!(prior.exists(), point == "cleanup");
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        assert!(!prior.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn partial_cleanup_reports_failure_and_can_be_retried_after_unlock() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let prior = current_guide(&catalog, "guida-a").parent().unwrap().to_owned();
+    publish_to_catalog(&source, &catalog).unwrap();
+    let current = current_guide(&catalog, "guida-a");
+    let lock = fs::OpenOptions::new().read(true).share_mode(1)
+        .open(prior.join("reader.js")).unwrap();
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    assert!(current.exists());
+    drop(lock);
+    // Simulate restart: a new publish still works with a recognized partial OLD version.
+    publish_to_catalog(&source, &catalog).unwrap();
+    let latest = current_guide(&catalog, "guida-a");
+    cleanup_previous(&catalog, "guida-a", true).unwrap();
+    assert!(!prior.exists());
+    assert!(!current.exists());
+    assert!(latest.exists());
+}
+
+#[test]
+fn cleanup_rejects_malicious_paths_and_links_without_deletion() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    publish_to_catalog(&source, &catalog).unwrap();
+    assert!(cleanup_previous(&catalog, "../guida-a", true).is_err());
+    let state = catalog.join("catalog-state.json");
+    let original = fs::read(&state).unwrap();
+    let mut tampered: Value = serde_json::from_slice(&original).unwrap();
+    tampered["guides"]["guida-a"]["versions"][0] = json!("../../foreign");
+    fs::write(&state, serde_json::to_vec(&tampered).unwrap()).unwrap();
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    fs::write(&state, original).unwrap();
+    #[cfg(unix)] {
+        use std::os::unix::fs::symlink;
+        let old = catalog.join("guides/guida-a/versions/r1-v1/reader.js");
+        fs::remove_file(&old).unwrap();
+        symlink(source.join("progetto.json"), &old).unwrap();
+        assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+        assert!(source.join("progetto.json").exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cleanup_rejects_junctions_and_preserves_foreign_files() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let prior = current_guide(&catalog, "guida-a").parent().unwrap().to_owned();
+    publish_to_catalog(&source, &catalog).unwrap();
+    let foreign = root.path().join("foreign");
+    fs::create_dir(&foreign).unwrap();
+    fs::write(foreign.join("private.txt"), "do not delete").unwrap();
+    let resources = prior.join("risorse");
+    fs::remove_dir(&resources).unwrap();
+    // Directory junctions exercise Windows reparse-point protection without symlink privileges.
+    let output = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&resources).arg(&foreign).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let before = snapshot(&catalog);
+    let sources = snapshot(&source);
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    assert_eq!(snapshot(&catalog), before);
+    assert_eq!(snapshot(&source), sources);
+    assert_eq!(fs::read_to_string(foreign.join("private.txt")).unwrap(), "do not delete");
 }
 
 #[test]

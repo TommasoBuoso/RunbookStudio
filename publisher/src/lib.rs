@@ -437,23 +437,41 @@ fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> 
             .write(true)
             .create_new(true)
             .open(&path)?;
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("truncated-copy"))
+            && destination.components().any(|part| part.as_os_str() == "versions") {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            file.sync_all()?;
+            std::process::abort();
+        }
         file.write_all(&bytes)?;
         file.sync_all()?;
         if fs::read(&path)? != bytes {
             return Err("Copia finale non valida".into());
         }
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("copy"))
+            && destination.components().any(|part| part.as_os_str() == "versions") {
+            return Err("Errore di copia simulato".into());
+        }
+        // Debug-only subprocess interruption test: abort after a verified copy reached the destination.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("copy"))
+            && destination.components().any(|part| part.as_os_str() == "versions") {
+            std::process::abort();
+        }
     }
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogState {
     schema_version: u32,
     guides: BTreeMap<String, CatalogGuide>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogGuide {
     title: String,
@@ -488,6 +506,18 @@ fn only_entries(path: &Path, expected: &[&str]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn known_entries(path: &Path, allowed: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    checked_existing(path)?;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if !allowed.iter().any(|name| entry.file_name() == *name) {
+            return Err("File estraneo nella pubblicazione".into());
+        }
+        checked_existing(&entry.path())?;
+    }
+    Ok(())
+}
+
 /// Publish to an owned offline catalog; source and previous revisions remain untouched.
 /// Requires exclusive access to the catalog (no concurrent local writers).
 pub fn publish_to_catalog(project: &Path, catalog: &Path) -> Result<PathBuf, String> {
@@ -502,6 +532,7 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     if project.starts_with(&catalog) || catalog.starts_with(&project) {
         return Err("Sorgenti e catalogo devono essere separati".into());
     }
+    recover_inner(&catalog)?;
     let (p, artifacts) = prepare(&project, true)?;
     let references: Vec<String> = p.steps.iter().flat_map(|step| &step.blocks).filter_map(|block| match block { Block::Guideref { guide, .. } => Some(guide.clone()), _ => None }).collect();
     let existing = match fs::symlink_metadata(&catalog) {
@@ -528,19 +559,37 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
             if read_source(&dir.join("index.html"), 4096)? != pointer(&guide.current).as_bytes() { return Err("Destinazione stabile incoerente".into()); }
             let versions: Vec<_> = guide.versions.iter().map(String::as_str).collect();
             if versions.iter().any(|v| !identity(v)) || versions.iter().collect::<HashSet<_>>().len() != versions.len() { return Err("Versioni non valide".into()); }
-            only_entries(&dir.join("versions"), &versions)?;
+            known_entries(&dir.join("versions"), &versions)?;
             for version in &guide.versions {
                 let revision = dir.join("versions").join(version);
+                if version != &guide.current {
+                    match fs::symlink_metadata(&revision) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(error.into()),
+                        Ok(_) => {}
+                    }
+                    checked_existing(&revision)?;
+                    if fs::symlink_metadata(revision.join("manifest.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        && fs::read_dir(&revision)?.next().is_none() { continue; }
+                }
                 let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
                 if manifest["schema_version"] != 1 || manifest["guide_id"] != id.as_str() || !manifest["revision"].is_u64() { return Err("Manifest non valido".into()); }
                 let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
                 let names: Vec<_> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
                 if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") { return Err("File del manifest non validi".into()); }
                 let media: Vec<_> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
-                only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
-                only_entries(&revision.join("risorse"), &media)?;
+                if version == &guide.current {
+                    only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+                    only_entries(&revision.join("risorse"), &media)?;
+                } else {
+                    known_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+                    let resources = revision.join("risorse");
+                    if fs::symlink_metadata(&resources).is_ok() { known_entries(&resources, &media)?; }
+                }
                 for name in &names {
-                    if !fs::File::open(revision.join(name))?.metadata()?.is_file() {
+                    let path = revision.join(name);
+                    if version != &guide.current && fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
+                    if !fs::File::open(path)?.metadata()?.is_file() {
                         return Err("Artefatto pubblicato non regolare".into());
                     }
                 }
@@ -555,7 +604,8 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
         if !state.guides.contains_key(target) { return Err(format!("Guida destinazione non pubblicata: {target}").into()); }
     }
     let mut versions = state.guides.get(&p.id).map(|g| g.versions.clone()).unwrap_or_default();
-    let version = format!("r{}-v{}", p.revision, versions.len() + 1);
+    let next = versions.iter().filter_map(|v| v.rsplit_once("-v")?.1.parse::<usize>().ok()).max().unwrap_or(0).checked_add(1).ok_or("Numero versione oltre limite")?;
+    let version = format!("r{}-v{}", p.revision, next);
     versions.push(version.clone());
     state.guides.insert(p.id.clone(), CatalogGuide { title: p.title.clone(), tags: p.tags.clone(), current: version.clone(), versions, references });
     let html = catalog_html(&state);
@@ -567,37 +617,69 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     let staging = tempfile::tempdir()?;
     fs::write(staging.path().join("index.html"), &html)?;
     fs::write(staging.path().join("catalog-state.json"), &state_bytes)?;
-    if !existing {
-        fs::create_dir(&catalog)?;
-        fs::create_dir(catalog.join("guides"))?;
-        fs::write(catalog.join("catalog.js"), include_bytes!("catalog.js"))?;
-    }
     let guide = catalog.join("guides").join(&p.id);
     let new_guide = !guide.exists();
     let stable = guide.join("index.html");
     let previous_pointer = if new_guide { None } else { Some(fs::read(&stable)?) };
     let previous_index = if existing { Some(fs::read(catalog.join("index.html"))?) } else { None };
     let previous_state = if existing { Some(fs::read(catalog.join("catalog-state.json"))?) } else { None };
-    if new_guide {
-        fs::create_dir(&guide)?;
-        fs::create_dir(guide.join("versions"))?;
-    }
     let revision_dir = guide.join("versions").join(&version);
-    fs::create_dir(&revision_dir)?; // Cleanup below may touch only the directory we successfully claimed.
-    if let Err(error) = copy_artifacts(&revision_dir, &artifacts) {
-        discard_revision(&revision_dir, &guide, new_guide)?;
-        return Err(error);
-    }
     let updates = [
         (stable, pointer(&version).into_bytes(), previous_pointer),
         (catalog.join("index.html"), html.into_bytes(), previous_index),
         (catalog.join("catalog-state.json"), state_bytes, previous_state),
     ];
+    let journal = journal_path(&catalog)?;
+    let record = Operation {
+        catalog: catalog.clone(), guide: p.id.clone(), version: version.clone(),
+        old: updates.iter().map(|(_, _, old)| old.clone()).collect(),
+        new: updates.iter().map(|(_, new, _)| new.clone()).collect(),
+        artifacts: artifacts.clone(),
+    };
+    let record_bytes = serde_json::to_vec(&record)?;
+    if record_bytes.len() > 1024 * 1024 * 1024 {
+        return Err("Operazione locale oltre il limite supportato (1 GiB)".into());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(journal.parent().ok_or("Cartella locale mancante")?)?;
+    file.write_all(&record_bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&journal)?;
+    if !existing {
+        fs::create_dir(&catalog)?;
+        fs::create_dir(catalog.join("guides"))?;
+        let mut script = fs::OpenOptions::new().write(true).create_new(true).open(catalog.join("catalog.js"))?;
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("script")) {
+            script.write_all(&include_bytes!("catalog.js")[..include_bytes!("catalog.js").len() / 2])?;
+            script.sync_all()?;
+            std::process::abort();
+        }
+        script.write_all(include_bytes!("catalog.js"))?;
+        script.sync_all()?;
+    }
+    if new_guide {
+        fs::create_dir(&guide)?;
+        fs::create_dir(guide.join("versions"))?;
+    }
+    fs::create_dir(&revision_dir)?; // Claimed only after the durable local recovery record.
+    if let Err(error) = copy_artifacts(&revision_dir, &artifacts) {
+        discard_revision(&revision_dir, &guide, new_guide)?;
+        recover_inner(&catalog)?;
+        return Err(error);
+    }
     let mut applied = 0;
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         for (path, bytes, _) in &updates {
             replace_file(path, bytes)?;
             applied += 1;
+            #[cfg(debug_assertions)]
+            if applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("controls")) {
+                return Err("Errore operativo simulato".into());
+            }
+            #[cfg(debug_assertions)]
+            if applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("controls")) {
+                std::process::abort();
+            }
         }
         Ok(())
     })();
@@ -607,9 +689,420 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
             if let Some(bytes) = previous { replace_file(path, bytes)?; } else { fs::remove_file(path)?; }
         }
         discard_revision(&revision_dir, &guide, new_guide)?;
+        recover_inner(&catalog)?;
         return Err(error);
     }
+    fs::remove_file(&journal)?;
     Ok(catalog.join("index.html"))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Operation {
+    catalog: PathBuf,
+    guide: String,
+    version: String,
+    old: Vec<Option<Vec<u8>>>,
+    new: Vec<Vec<u8>>,
+    artifacts: BTreeMap<String, Vec<u8>>,
+}
+
+// Journal contract: OS-local app data/runbook-publisher/<hash>.json, never inside the synced catalog.
+// Keep local app data persistent until recover_catalog succeeds; moving the catalog abandons its journal.
+fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    // Stable FNV-1a: a release must be able to locate a previous release's journal.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in catalog.to_string_lossy().as_bytes() {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA non disponibile")?;
+    #[cfg(not(windows))]
+    let home = std::env::var_os("XDG_STATE_HOME")
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state").into_os_string()))
+        .ok_or("Cartella locale persistente non disponibile")?;
+    let dir = PathBuf::from(home).join("runbook-publisher");
+    fs::create_dir_all(&dir)?;
+    checked_existing(&dir)?;
+    Ok(dir.join(format!("{hash:016x}.json")))
+}
+
+/// Finish a locally interrupted catalog update. Call on startup and before retrying publication.
+/// Requires exclusive catalog access and the same OS-local app-data directory as the original publish.
+pub fn recover_catalog(catalog: &Path) -> Result<(), String> {
+    recover_inner(catalog).map_err(|error| error.to_string())
+}
+
+fn before_version_count(old: &Option<Vec<u8>>, guide: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    match old {
+        Some(bytes) => Ok(serde_json::from_slice::<CatalogState>(bytes)?.guides.get(guide).map_or(0, |g| g.versions.iter().filter_map(|v| v.rsplit_once("-v")?.1.parse::<usize>().ok()).max().unwrap_or(0))),
+        None => Ok(0),
+    }
+}
+
+fn clear_pending(path: &Path, old: Option<&[u8]>, new: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let pending = pending_file(path)?;
+    match fs::symlink_metadata(&pending) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let bytes = read_source(&pending, 8 * 1024 * 1024)?;
+    if !new.starts_with(&bytes) && !old.is_some_and(|old| old.starts_with(&bytes)) {
+        return Err("File temporaneo operativo non riconosciuto".into());
+    }
+    fs::remove_file(pending)?;
+    Ok(())
+}
+
+fn clear_cleanup_pending(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let state_path = catalog.join("catalog-state.json");
+    let pending = pending_file(&state_path)?;
+    match fs::symlink_metadata(&pending) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    checked_existing(catalog)?;
+    known_entries(catalog, &["catalog.js", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
+    let mut state: CatalogState = serde_json::from_slice(&read_source(&state_path, 1024 * 1024)?)?;
+    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() {
+        return Err("Catalogo non riconosciuto".into());
+    }
+    let bytes = read_source(&pending, 1024 * 1024)?;
+    let mut candidates = Vec::new();
+    for (id, guide) in &state.guides {
+        if !identity(id) || !identity(&guide.current) || !guide.versions.contains(&guide.current) {
+            return Err("Guida non riconosciuta".into());
+        }
+        for version in &guide.versions {
+            if !identity(version) { return Err("Versione non riconosciuta".into()); }
+            if version != &guide.current && fs::symlink_metadata(catalog.join("guides").join(id).join("versions").join(version)).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+                candidates.push((id.clone(), version.clone()));
+            }
+        }
+    }
+    for (id, version) in candidates {
+        state.guides.get_mut(&id).unwrap().versions.retain(|v| v != &version);
+    }
+    if !serde_json::to_vec_pretty(&state)?.starts_with(&bytes) {
+        return Err("Temporaneo di pulizia non riconosciuto".into());
+    }
+    fs::remove_file(pending)?;
+    Ok(())
+}
+
+fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let catalog = absolute(catalog)?;
+    let parent = checked_existing(catalog.parent().ok_or("Catalogo senza cartella padre")?)?;
+    let catalog = parent.join(catalog.file_name().ok_or("Catalogo non valido")?);
+    let journal = journal_path(&catalog)?;
+    match fs::symlink_metadata(&journal) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return clear_cleanup_pending(&catalog),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    // The record contains exact expected output bytes so an interrupted final write cannot be mistaken for a complete copy.
+    let operation: Operation = serde_json::from_slice(&read_source(&journal, 1024 * 1024 * 1024)?)?;
+    if operation.catalog != catalog || !identity(&operation.guide) || !identity(&operation.version)
+        || operation.old.len() != 3 || operation.new.len() != 3 {
+        return Err("Operazione locale non valida".into());
+    }
+    let base = catalog.join("guides").join(&operation.guide);
+    let revision = base.join("versions").join(&operation.version);
+    let valid_files = operation.artifacts.keys().all(|name| name == "index.html" || name == "reader.css" || name == "reader.js" || name == "manifest.json" || valid_asset(name, ".png") || valid_asset(name, ".mp4"));
+    if !valid_files || ["index.html", "reader.css", "reader.js", "manifest.json"].iter().any(|required| !operation.artifacts.contains_key(*required)) {
+        return Err("File locali non validi".into());
+    }
+    let ordinal = before_version_count(&operation.old[2], &operation.guide)?.checked_add(1).ok_or("Numero versione oltre limite")?;
+    let (revision_number, suffix) = operation.version.strip_prefix('r').and_then(|v| v.split_once("-v")).ok_or("Nome versione non valido")?;
+    if revision_number.parse::<u32>().ok().filter(|n| *n > 0).is_none() || suffix != ordinal.to_string() {
+        return Err("Numero versione non valido".into());
+    }
+    let controls = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    for (i, path) in controls.iter().enumerate() {
+        clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
+    }
+    let complete = operation.artifacts.iter().all(|(name, bytes)| read_source(&revision.join(name), 64 * 1024 * 1024).is_ok_and(|actual| actual == *bytes));
+    if !complete {
+        let state: CatalogState = serde_json::from_slice(&operation.new[2])?;
+        let guide = state.guides.get(&operation.guide).ok_or("Guida non presente")?;
+        let before: CatalogState = match operation.old[2].as_deref() {
+            Some(bytes) => serde_json::from_slice(bytes)?,
+            None => CatalogState { schema_version: 1, guides: BTreeMap::new() },
+        };
+        let mut expected = before.guides.clone();
+        if state.schema_version != 1 || before.schema_version != 1 || guide.current != operation.version
+            || operation.old[2].is_some() != operation.old[1].is_some()
+            || operation.old[2].is_some() != operation.old[0].is_some() && before.guides.contains_key(&operation.guide)
+            || operation.new[0] != pointer(&operation.version).as_bytes()
+            || operation.new[1] != catalog_html(&state).as_bytes()
+            || operation.old[1].as_ref().is_some_and(|html| html != catalog_html(&before).as_bytes())
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != pointer(&old.current).as_bytes())) {
+            return Err("Operazione parziale incoerente".into());
+        }
+        expected.insert(operation.guide.clone(), guide.clone());
+        if expected != state.guides || before.guides.get(&operation.guide).is_some_and(|old| old.versions.contains(&operation.version) || guide.versions != [old.versions.clone(), vec![operation.version.clone()]].concat())
+            || before.guides.get(&operation.guide).is_none() && guide.versions != [operation.version.clone()] {
+            return Err("Versioni parziali incoerenti".into());
+        }
+        let paths = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+        for (i, path) in paths.iter().enumerate() {
+            let actual = match fs::symlink_metadata(path) {
+                Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if actual != operation.old[i] { return Err("File operativi modificati durante la copia".into()); }
+        }
+        if fs::symlink_metadata(&revision).is_ok() {
+            checked_existing(&revision)?;
+            for entry in fs::read_dir(&revision)? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name != "risorse" && !operation.artifacts.contains_key(&name) { return Err("File estraneo nella copia".into()); }
+                checked_existing(&entry.path())?;
+            }
+            let resources = revision.join("risorse");
+            if fs::symlink_metadata(&resources).is_ok() {
+                checked_existing(&resources)?;
+                for entry in fs::read_dir(&resources)? {
+                    let entry = entry?;
+                    if !operation.artifacts.contains_key(&format!("risorse/{}", entry.file_name().to_string_lossy())) {
+                        return Err("Allegato estraneo nella copia".into());
+                    }
+                    checked_existing(&entry.path())?;
+                }
+            }
+            for name in operation.artifacts.keys() {
+                let path = revision.join(name);
+                if fs::symlink_metadata(&path).is_ok() { fs::remove_file(path)?; }
+            }
+            if fs::symlink_metadata(&resources).is_ok() { fs::remove_dir(resources)?; }
+            fs::remove_dir(&revision)?;
+        }
+        if before.guides.get(&operation.guide).is_none() && fs::symlink_metadata(&base).is_ok() {
+            checked_existing(&base)?;
+            if fs::symlink_metadata(base.join("versions")).is_ok() { fs::remove_dir(base.join("versions"))?; }
+            fs::remove_dir(&base)?;
+        }
+        if operation.old[2].is_none() && fs::symlink_metadata(&catalog).is_ok() {
+            checked_existing(&catalog)?;
+            for entry in fs::read_dir(&catalog)? {
+                let entry = entry?;
+                if entry.file_name() != "catalog.js" && entry.file_name() != "guides" {
+                    return Err("File estraneo nel nuovo catalogo".into());
+                }
+                checked_existing(&entry.path())?;
+            }
+            let script = catalog.join("catalog.js");
+            if fs::symlink_metadata(&script).is_ok() {
+                if !include_bytes!("catalog.js").starts_with(&fs::read(&script)?) { return Err("Script catalogo non riconosciuto".into()); }
+                fs::remove_file(script)?;
+            }
+            let guides = catalog.join("guides");
+            if fs::symlink_metadata(&guides).is_ok() { fs::remove_dir(guides)?; }
+            fs::remove_dir(&catalog)?;
+        }
+        fs::remove_file(journal)?;
+        return Ok(());
+    }
+    checked_existing(&catalog)?;
+    checked_existing(&revision)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
+    if manifest["schema_version"] != 1 || manifest["guide_id"] != operation.guide || !manifest["revision"].is_u64() {
+        return Err("Versione da recuperare non riconosciuta".into());
+    }
+    let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
+    let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
+    if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
+        || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css")
+        || operation.artifacts.len() != names.len() + 1 || names.iter().any(|name| !operation.artifacts.contains_key(*name)) {
+        return Err("Manifest non valido".into());
+    }
+    only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+    let media: Vec<_> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
+    only_entries(&revision.join("risorse"), &media)?;
+    for name in &names { checked_existing(&revision.join(name))?; }
+    let state: CatalogState = serde_json::from_slice(&operation.new[2])?;
+    let guide = state.guides.get(&operation.guide).ok_or("Guida non presente")?;
+    if state.schema_version != 1 || guide.current != operation.version
+        || !guide.versions.contains(&operation.version)
+        || operation.new[0] != pointer(&operation.version).as_bytes()
+        || operation.new[1] != catalog_html(&state).as_bytes() {
+        return Err("Operazione locale incoerente".into());
+    }
+    let before = if let Some(old_state) = &operation.old[2] {
+        let before: CatalogState = serde_json::from_slice(old_state)?;
+        if before.schema_version != 1 || operation.old[1].as_ref().is_none_or(|html| html != catalog_html(&before).as_bytes())
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|pointer_bytes| pointer_bytes != pointer(&old.current).as_bytes())) {
+            return Err("Stato precedente incoerente".into());
+        }
+        before
+    } else {
+        if operation.old[0].is_some() || operation.old[1].is_some() {
+            return Err("Operazione iniziale incoerente".into());
+        }
+        CatalogState { schema_version: 1, guides: BTreeMap::new() }
+    };
+    let mut expected = before.guides.clone();
+    if let Some(old) = expected.get_mut(&operation.guide) {
+        if guide.versions.len() != old.versions.len() + 1 || guide.versions[..old.versions.len()] != old.versions
+            || old.versions.contains(&operation.version) || operation.old[0].is_none() {
+            return Err("Versione locale non riconosciuta".into());
+        }
+    } else if operation.old[0].is_some() || guide.versions != [operation.version.clone()] {
+        return Err("Nuova guida non riconosciuta".into());
+    }
+    expected.insert(operation.guide.clone(), guide.clone());
+    if expected != state.guides || manifest["references"] != serde_json::json!(guide.references) {
+        return Err("Aggiornamento locale incoerente".into());
+    }
+    let paths = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    // Never overwrite controls changed by someone else since the interrupted operation.
+    for (index, path) in paths.iter().enumerate() {
+        let actual = match fs::symlink_metadata(path) {
+            Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if actual.as_deref() != operation.old[index].as_deref() && actual.as_deref() != Some(operation.new[index].as_slice()) {
+            return Err("File operativo modificato: recupero sospeso".into());
+        }
+    }
+    for (index, path) in paths.iter().enumerate() {
+        if fs::read(path).ok().as_deref() != Some(operation.new[index].as_slice()) {
+            replace_file(path, &operation.new[index])?;
+        }
+    }
+    fs::remove_file(journal)?;
+    Ok(())
+}
+
+/// Delete only recognized older publications after explicit consent. A refusal leaves all files intact.
+/// OneDrive may propagate deletions before new files; local success is not remote availability or backup.
+/// Requires exclusive catalog access; retry after a partial I/O failure is safe.
+pub fn cleanup_previous(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), String> {
+    cleanup_inner(catalog, guide_id, confirmed).map_err(|error| error.to_string())
+}
+
+fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if !identity(guide_id) { return Err("ID guida non valido".into()); }
+    if !confirmed { return Ok(()); }
+    recover_inner(catalog)?;
+    let catalog = checked_existing(catalog)?;
+    let mut state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
+    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() {
+        return Err("Catalogo incoerente".into());
+    }
+    let guide = state.guides.get(guide_id).ok_or("Guida non pubblicata")?;
+    if !identity(&guide.current) || guide.versions.is_empty() || !guide.versions.contains(&guide.current)
+        || guide.versions.iter().any(|v| !identity(v))
+        || guide.versions.iter().collect::<HashSet<_>>().len() != guide.versions.len() {
+        return Err("Versioni non valide".into());
+    }
+    let base = catalog.join("guides").join(guide_id);
+    if read_source(&base.join("index.html"), 4096)? != pointer(&guide.current).as_bytes() {
+        return Err("Destinazione stabile incoerente".into());
+    }
+    let versions = base.join("versions");
+    checked_existing(&versions)?;
+    let current_dir = versions.join(&guide.current);
+    let current_manifest: serde_json::Value = serde_json::from_slice(&read_source(&current_dir.join("manifest.json"), 1024 * 1024)?)?;
+    if current_manifest["schema_version"] != 1 || current_manifest["guide_id"] != guide_id
+        || !current_manifest["revision"].is_u64() || current_manifest["references"] != serde_json::json!(guide.references) {
+        return Err("Versione corrente non valida".into());
+    }
+    let files = current_manifest["files"].as_array().ok_or("Manifest corrente incompleto")?;
+    let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
+    if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
+        || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") {
+        return Err("File correnti non validi".into());
+    }
+    only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+    let media: Vec<_> = names.iter().filter_map(|name| name.strip_prefix("risorse/")).collect();
+    only_entries(&current_dir.join("risorse"), &media)?;
+    let html = read_source(&current_dir.join("index.html"), 8 * 1024 * 1024)?;
+    if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>")
+        || read_source(&current_dir.join("reader.js"), 1024 * 1024)? != include_bytes!("reader.js")
+        || read_source(&current_dir.join("reader.css"), 1024 * 1024)? != include_bytes!("reader.css") {
+        return Err("Pubblicazione corrente incompleta".into());
+    }
+    for name in &names {
+        if name.starts_with("risorse/") {
+            let actual = read_source(&current_dir.join(name), 64 * 1024 * 1024)?;
+            let expected: &[u8] = if name.ends_with(".png") {
+                include_bytes!("../../fixtures/sample/risorse/schermata.png")
+            } else {
+                include_bytes!("../../fixtures/sample/risorse/esempio.mp4")
+            };
+            if actual != expected { return Err("Allegato corrente incompleto".into()); }
+        }
+    }
+    let previous = guide.versions.clone();
+    let current = guide.current.clone();
+    for version in &previous {
+        if version == &current { continue; }
+        let revision = versions.join(version);
+        if fs::symlink_metadata(&revision).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            // A previous cleanup may have deleted this version before its catalog-state swap.
+            state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
+            replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+            continue;
+        }
+        checked_existing(&revision)?;
+        if fs::symlink_metadata(revision.join("manifest.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && fs::read_dir(&revision)?.next().is_none() {
+            fs::remove_dir(&revision)?;
+            state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
+            replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+            continue;
+        }
+        let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
+        if manifest["schema_version"] != 1 || manifest["guide_id"] != guide_id || !manifest["revision"].is_u64() {
+            return Err("Manifest precedente non riconosciuto".into());
+        }
+        let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
+        let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
+        if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
+            || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") {
+            return Err("File del manifest non validi".into());
+        }
+        let media: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
+        // Validate the entire target before removing anything, including reparse points and unknown files.
+        let allowed = ["index.html", "reader.css", "reader.js", "manifest.json", "risorse"];
+        for entry in fs::read_dir(&revision)? {
+            let entry = entry?;
+            if !allowed.iter().any(|name| entry.file_name() == *name) { return Err("File estraneo nella versione".into()); }
+            checked_existing(&entry.path())?;
+        }
+        let resources = revision.join("risorse");
+        if fs::symlink_metadata(&resources).is_ok() {
+            checked_existing(&resources)?;
+            for entry in fs::read_dir(&resources)? {
+                let entry = entry?;
+                if !media.iter().any(|name| entry.file_name() == *name) { return Err("Allegato estraneo".into()); }
+                checked_existing(&entry.path())?;
+            }
+        }
+        for name in &names {
+            let path = revision.join(name);
+            if fs::symlink_metadata(&path).is_ok() {
+                checked_existing(&path)?;
+                fs::remove_file(path)?;
+                #[cfg(debug_assertions)]
+                if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("cleanup")) {
+                    std::process::abort();
+                }
+            }
+        }
+        if fs::symlink_metadata(&resources).is_ok() { fs::remove_dir(resources)?; }
+        fs::remove_file(revision.join("manifest.json"))?;
+        fs::remove_dir(&revision)?;
+        state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
+        replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+    }
+    Ok(())
 }
 
 fn discard_revision(revision: &Path, guide: &Path, new_guide: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -624,10 +1117,34 @@ fn discard_revision(revision: &Path, guide: &Path, new_guide: bool) -> Result<()
     Ok(())
 }
 
+fn pending_file(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    Ok(path.with_file_name(format!(".runbook-{}.pending", path.file_name().ok_or("File mancante")?.to_string_lossy())))
+}
+
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Cartella mancante")?)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    Ok(())
+    let pending = pending_file(path)?;
+    let mut claimed = false;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&pending)?;
+        claimed = true;
+        #[cfg(debug_assertions)]
+        if (std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("pending"))
+            && path.file_name() == Some(std::ffi::OsStr::new("index.html")))
+            || (std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("cleanup-pending"))
+            && path.file_name() == Some(std::ffi::OsStr::new("catalog-state.json"))) {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            file.sync_all()?;
+            std::process::abort();
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&pending, path)?;
+        Ok(())
+    })();
+    if claimed && result.is_err() && fs::symlink_metadata(&pending).is_ok() {
+        checked_existing(&pending)?;
+        fs::remove_file(pending)?;
+    }
+    result
 }

@@ -17,6 +17,8 @@ Editor desktop Windows per creare guide operative interattive e pubblicarle come
 
 Base [#2](https://github.com/TommasoBuoso/RunbookStudio/issues/2) e catalogo campione [#3](https://github.com/TommasoBuoso/RunbookStudio/issues/3): due guide HTML indipendenti dall’app, ricerca offline per titolo/tag e collegamenti all’ultima pubblicazione della destinazione. Nessun editor o registratore. **#2 chiuso su richiesta dell’utente**: [evidenze storiche Windows/Edge](docs/VERIFICA-MILESTONE-1.md). Per #3: [verifiche e limiti attuali](docs/VERIFICA-CATALOGO.md); CI Windows superata (17 test, build desktop e fixture distribuite), collaudo Edge offline del catalogo non eseguito. Nessuna chiusura automatica della issue.
 
+Ripubblicazione e pulizia #4: [comportamento, verifiche e limiti](docs/VERIFICA-RIPUBBLICAZIONE.md). Aggiornamento recuperabile localmente e pulizia solo con conferma; verifica Rust locale attualmente bloccata dalle dipendenze/TLS aziendale.
+
 Il nome RunbookStudio è un nome di lavoro, non una verifica di disponibilità commerciale.
 
 Vincoli principali: meno di 10 utenti, nessun costo aggiuntivo o server da gestire, cattura e annotazioni integrate, progetto modificabile separato dalla pubblicazione, verifica indipendente prima della pubblicazione.
@@ -35,7 +37,7 @@ bun run tauri build --debug --no-bundle
 
 Nell’ambiente Linux originario i tool richiedevano il prefisso `mise exec bun@1.4.4 rust@stable --`; sul PC Windows sono ora nel PATH. Per il solo smoke Linux nell’ambiente originario: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
 
-Il pulsante **Pubblica catalogo campione** non accetta percorsi o comandi: pubblica prima `fixtures/sample`, poi `fixtures/linked-sample` in una nuova cartella nei dati locali dell’app, `pubblicazioni/campione-*/catalogo/`. Mostra il percorso soltanto dopo il successo di entrambe; aprire `catalogo/index.html` nel browser e trasferire sempre tutta `catalogo/`. Una guida isolata con i propri allegati resta leggibile, ma i riferimenti interguida richiedono il catalogo completo. Attribuzioni delle fixture fittizie e dichiarative: [media e schema](fixtures/sample/README.md), [seconda guida e riferimenti](fixtures/linked-sample/README.md).
+Il pulsante **Pubblica catalogo campione** non accetta percorsi o comandi: pubblica prima `fixtures/sample`, poi `fixtures/linked-sample` nello stesso catalogo nei dati locali dell’app, `pubblicazioni/catalogo/`, recuperando prima eventuali aggiornamenti interrotti. Mostra il percorso soltanto dopo il successo di entrambe; le due pubblicazioni non sono una transazione unica. Solo dopo il successo propone di conservare o eliminare esplicitamente le precedenti versioni. Senza conferma non cancella nulla; i vecchi cataloghi `campione-*` restano intatti. Aprire `catalogo/index.html` nel browser e trasferire sempre tutta `catalogo/`. Una guida isolata con i propri allegati resta leggibile, ma i riferimenti interguida richiedono il catalogo completo. Attribuzioni delle fixture fittizie e dichiarative: [media e schema](fixtures/sample/README.md), [seconda guida e riferimenti](fixtures/linked-sample/README.md).
 
 I test Rust del catalogo richiedono Bun nel PATH per eseguire gli script degli artefatti generati; Bun non serve ai lettori distribuiti.
 
@@ -59,7 +61,7 @@ Il runner non dimostra l’avvio su Windows 11 né la lettura della guida in Edg
 
 Il catalogo incorpora titolo/tag in HTML, con ricerca JavaScript classica locale: nessun server, fetch JSON o caricamento modulare. I blocchi `stepref` e `guideref` ammettono soltanto ID validi, non URL arbitrari. Indice, percorsi alternativi e checklist non nascondono istruzioni; la checklist è temporanea, senza storico salvato. La validità dei riferimenti non certifica la coerenza delle istruzioni tra guide.
 
-L’API `publish` resta disponibile per la pubblicazione singola in una cartella nuova; i riferimenti interguida richiedono `publish_to_catalog`. Non modificare manualmente i file del catalogo gestito. Accesso esclusivo richiesto, nessuna garanzia di atomicità multi-file/OneDrive o recupero completo dopo crash. Nessun ritiro o eliminazione automatica delle versioni; conservazione/pulizia completa restano fuori da #3.
+L’API `publish` resta disponibile per la pubblicazione singola in una cartella nuova; i riferimenti interguida richiedono `publish_to_catalog`. Non modificare manualmente i file del catalogo gestito. Accesso esclusivo richiesto, nessuna garanzia di atomicità multi-file/OneDrive. Per #4, `recover_catalog(catalogo)` recupera gli aggiornamenti interrotti tramite informazioni locali e `cleanup_previous(catalogo, id_guida, confirmed)` richiede consenso esplicito per eliminare le precedenti pubblicazioni riconosciute. Il rifiuto le conserva fuori dall’elenco operativo. Un errore di pulizia viene segnalato senza invalidare la corrente. Nessun ritiro o eliminazione automatica delle versioni. Dettagli e prove residue nel [resoconto #4](docs/VERIFICA-RIPUBBLICAZIONE.md).
 
 ### Limiti di sicurezza e distribuzione della pubblicazione singola · #2
 
