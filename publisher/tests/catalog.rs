@@ -460,7 +460,9 @@ fn cleanup_rejects_junctions_and_preserves_foreign_files() {
     // Directory junctions exercise Windows reparse-point protection without symlink privileges.
     let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(&resources).arg(&foreign).output().unwrap();
+        .arg(resources.to_str().unwrap().replace('/', "\\"))
+        .arg(foreign.to_str().unwrap().replace('/', "\\"))
+        .output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let before = snapshot(&catalog);
     let sources = snapshot(&source);

@@ -52,6 +52,14 @@ Ambito: diff staged (vuoto), unstaged e nuovo resoconto; `README.md`, `publisher
 
 I revisori indipendenti si sono fermati per limite d’uso prima del ricontrollo finale. I due passaggi finali sono quindi del coordinatore, non una seconda approvazione indipendente. RED/GREEN eseguibile non dimostrato a causa del blocco dipendenze; i test aggiunti restano da eseguire.
 
+## CI Windows — 2026-10-28
+
+Su autorizzazione dell’utente, commit e push `56c55de` e avvio del workflow manuale **Windows sample**, Windows Server 2022, Bun 1.4.4 e Rust 1.99.1 MSVC. Nessun aggiramento del TLS locale o modifica alle policy.
+
+Prima esecuzione [40657316551](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40657316551): compilazione Rust riuscita, **18/19 test catalogo passati**. Fallisce la preparazione del test junction: il percorso contiene separatori misti e `cmd /C mklink` interpreta `/r1-v1` come opzione. Build desktop e test della pubblicazione singola non raggiunti in questa esecuzione.
+
+Corretto soltanto il passaggio dei percorsi al comando di test, normalizzando `/` in `\` prima di invocare `mklink`. Smoke locale con Bun e junction Windows reale: PASS su percorso con separatori misti; nessuna modifica ai dati dell’app. Review diretta della correzione: **Standards**, conversione confinata all’adattatore del test; **Spec**, nessuna asserzione rimossa o test saltato. Nuova esecuzione CI necessaria; la issue resta aperta.
+
 ## Collaudo manuale residuo
 
 1. Eseguire test e build Rust in ambiente autorizzato con dipendenze disponibili. Non disabilitare controlli TLS per aggirare il blocco aziendale.
