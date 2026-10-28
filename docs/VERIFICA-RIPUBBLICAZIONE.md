@@ -48,9 +48,9 @@ Una pulizia interrotta può lasciare una precedente versione incompleta: il mani
 Ambito: diff staged (vuoto), unstaged e nuovo resoconto; `README.md`, `publisher/src/lib.rs`, `publisher/tests/catalog.rs`, `src-tauri/src/main.rs`, `src/App.svelte`, questo documento. Nessun commit, push o chiusura automatica della issue.
 
 - **Standards:** review indipendente iniziale più passaggio diretto finale: corretti catalogo incompleto dopo errore iniziale, scrittura parziale dello script e temporanei operativi non tracciati. Corretto anche il test Windows della pulizia parziale: dopo una nuova pubblicazione deve sopravvivere la nuova corrente, non quella ormai precedente. Aggiunta regressione junction Windows. Nessun ulteriore difetto funzionale identificato staticamente; resta duplicazione dei controlli del manifesto, rischio manutentivo non bloccante.
-- **Spec:** corretti recupero della copia troncata e possibilità di ripubblicare dopo pulizia interrotta senza dedurre consenso. Verificati staticamente confini di cancellazione, conferma successiva al successo e messaggio OneDrive. Nessun ulteriore scostamento identificato staticamente; esecuzione Rust e prove interattive non dimostrate.
+- **Spec:** corretti recupero della copia troncata e possibilità di ripubblicare dopo pulizia interrotta senza dedurre consenso. Verificati staticamente confini di cancellazione, conferma successiva al successo e messaggio OneDrive. Nessun ulteriore scostamento identificato staticamente; esecuzione Rust allora non dimostrata, successivamente superata in CI come sotto. Prove interattive non eseguite.
 
-I revisori indipendenti si sono fermati per limite d’uso prima del ricontrollo finale. I due passaggi finali sono quindi del coordinatore, non una seconda approvazione indipendente. RED/GREEN eseguibile non dimostrato a causa del blocco dipendenze; i test aggiunti restano da eseguire.
+I revisori indipendenti si sono fermati per limite d’uso prima del ricontrollo finale. I due passaggi finali sono quindi del coordinatore, non una seconda approvazione indipendente. RED/GREEN locale non dimostrato a causa del blocco dipendenze; i test aggiunti, allora non eseguibili, sono stati successivamente superati in CI come sotto.
 
 ## CI Windows — 2026-10-28
 
@@ -58,7 +58,13 @@ Su autorizzazione dell’utente, commit e push `56c55de` e avvio del workflow ma
 
 Prima esecuzione [40657316551](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40657316551): compilazione Rust riuscita, **18/19 test catalogo passati**. Fallisce la preparazione del test junction: il percorso contiene separatori misti e `cmd /C mklink` interpreta `/r1-v1` come opzione. Build desktop e test della pubblicazione singola non raggiunti in questa esecuzione.
 
-Corretto soltanto il passaggio dei percorsi al comando di test, normalizzando `/` in `\` prima di invocare `mklink`. Smoke locale con Bun e junction Windows reale: PASS su percorso con separatori misti; nessuna modifica ai dati dell’app. Review diretta della correzione: **Standards**, conversione confinata all’adattatore del test; **Spec**, nessuna asserzione rimossa o test saltato. Nuova esecuzione CI necessaria; la issue resta aperta.
+Corretto soltanto il passaggio dei percorsi al comando di test, normalizzando `/` in `\` prima di invocare `mklink`. Smoke locale con Bun e junction Windows reale: PASS su percorso con separatori misti; nessuna modifica ai dati dell’app. Review diretta della correzione: **Standards**, conversione confinata all’adattatore del test; **Spec**, nessuna asserzione rimossa o test saltato. Seconda esecuzione descritta sotto.
+
+Seconda esecuzione [40657622128](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40657622128), commit `32a75b2ed582f750e0f372b05409c00e8b89664e`: **PASS**, job 4m29s. **26/26 test publisher Windows**: 19 catalogo e 7 pubblicazione singola, nessun test ignorato. Incluse interruzioni in sottoprocessi, copia troncata, recupero dopo errore iniziale e dopo pulizia parziale, file bloccati, rifiuto/consenso e junction reale. I test Unix/Linux non sono applicabili al runner Windows. Build debug desktop MSVC riuscita, typecheck Svelte 0 errori/0 warning, lockfile invariati e hash delle fixture distribuite verificati.
+
+Artefatto portabile [runbook-studio-windows-x64-debug](https://github.com/TommasoBuoso/RunbookStudio/actions/runs/40657622128/artifacts/12801994340), ID `12801994340`, 4.529.660 byte, disponibile fino al 4 novembre 2026. Comprende eseguibile e cartella `fixtures/` adiacente. Log CI locale: `/tmp/runbook-4-ci-success.log`, non versionato. Nessuna modifica produttiva dopo la CI superata, solo aggiornamento del resoconto e del README.
+
+Questi risultati validano il percorso automatico richiesto da #4; chiusura autorizzata dall’utente dopo il completamento. Le prove interattive del catalogo su PC reale, Edge offline e OneDrive restano da eseguire nel collaudo complessivo #8. La milestone #1 non è dichiarata completata. Il blocco TLS della compilazione locale rimane, ma non impedisce l’esecuzione autonoma della CI autorizzata.
 
 ## Collaudo manuale residuo
 
