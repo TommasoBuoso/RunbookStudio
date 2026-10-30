@@ -42,7 +42,7 @@ const app = spawn(executable, [], { env: { ...process.env, WEBVIEW2_USER_DATA_FO
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` }, stdio: ['ignore', 'pipe', 'pipe'] });
 app.stderr!.on('data', text => process.stderr.write(text));
 let browser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined;
-const saved = async (page: Page) => expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible({ timeout: 15000 });
+const saved = async (page: Page) => expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled({ timeout: 15000 });
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const snapshot = async (directory: string): Promise<Record<string, string>> => {
   const result: Record<string, string> = {};
@@ -196,11 +196,14 @@ try {
   const raw = await readFile(join(data, 'registrazioni', recordingDirectories[0], 'registrazione.mp4'));
   expect(await readFile(join(source, recordedBlock.original))).toEqual(raw);
   const publish = async () => {
+    await button(page, 'Pubblica').click();
+    await expect(page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true })).toBeVisible();
     await page.getByLabel('Verificatore', { exact: true }).fill('collega');
     await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
     await page.getByLabel('Confermo la prova indipendente della guida', { exact: true }).check();
     await button(page, 'Conferma verifica e pubblica').click();
     await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible({ timeout: 30000 });
+    await button(page, 'Chiudi').click();
   };
   await publish();
   const versions = join(archive, 'pubblicato/catalogo/guides', ids[0], 'versions');

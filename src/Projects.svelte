@@ -25,7 +25,10 @@
   let verifier = $state('');
   let verificationDate = $state('');
   let tested = $state(false);
-  let offerCleanup = $state(false);
+  let publicationDialog = $state<HTMLDialogElement>();
+  let publicationOpen = $state(false);
+  let notice = $state<{ text: string; error: boolean } | null>(null);
+  const savePending = $derived(dirty || saving);
   let blockers = $state<string[]>(['Completare verificatore e data']);
   let publication = $state<PublicationStatus>({ verified: false, published: false, error: null, path: null, withdrawn: null });
   let timer: ReturnType<typeof setTimeout>;
@@ -296,6 +299,25 @@
   let stepsWidth = $state(20);
   let editorWidth = $state(40);
   let previewWidth = $state(40);
+  type Border = 'steps' | 'preview';
+  let resizing = $state(false);
+  let drag: { side: Border; x: number; left: number; total: number } | null = null;
+
+  function borderSizes(handle: HTMLElement, side: Border) {
+    const panels = handle.parentElement!;
+    if (showSteps) stepsWidth = panels.querySelector('nav')!.getBoundingClientRect().width;
+    editorWidth = panels.querySelector('.editor')!.getBoundingClientRect().width;
+    if (showPreview) previewWidth = panels.querySelector('aside')!.getBoundingClientRect().width;
+    const left = side === 'steps' ? stepsWidth : editorWidth;
+    const right = side === 'steps' ? editorWidth : previewWidth;
+    return { side, left, total: left + right };
+  }
+
+  function resizeBorder(side: Border, left: number, total: number) {
+    left = Math.max(side === 'steps' ? 160 : 240, Math.min(left, total - (side === 'steps' ? 240 : 160)));
+    if (side === 'steps') { stepsWidth = left; editorWidth = total - left; }
+    else { editorWidth = left; previewWidth = total - left; }
+  }
   let preview = $state('');
   let previewError = $state('');
   let guides = $state<GuideOption[]>([]);
@@ -337,7 +359,6 @@
     project = value;
     guides = [];
     guideError = '';
-    offerCleanup = false;
     verifier = value.verification?.verifier || '';
     verificationDate = value.verification?.date || '';
     tested = false;
@@ -526,6 +547,7 @@
     if (!project || blocked) return;
     busy = true;
     error = '';
+    publication.error = null;
     try {
       const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: tested });
       // Content and undo history stay in place; only authoritative server metadata changes.
@@ -533,7 +555,6 @@
       project.schema_version = result.project.schema_version;
       project.verification = result.project.verification;
       publication = result.status;
-      offerCleanup = !!(publication.published && publication.previous_versions);
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -550,10 +571,10 @@
   async function cleanup() {
     if (!project || blocked || !window.confirm('Eliminare soltanto le versioni precedenti e le relative risorse? Le eliminazioni vengono sincronizzate da OneDrive e possono arrivare sugli altri PC prima delle nuove risorse, riducendo le possibilità di recupero: OneDrive non è un backup. La pubblicazione corrente, le sue risorse e i sorgenti sono protetti.')) return;
     busy = true;
+    error = '';
     try {
       await invoke('cleanup_project_publications', { confirmed: true });
       publication = await invoke<PublicationStatus>('project_publication_status');
-      offerCleanup = false;
     }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
@@ -564,6 +585,7 @@
     clearTimeout(timer);
     const revision = edit;
     saving = true;
+    error = '';
     try {
       const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
       if (edit === revision) {
@@ -704,12 +726,20 @@
     })();
   });
 
+  $effect(() => {
+    const failure = error || publication.error;
+    notice = failure ? { text: `Errore: ${failure}. Il lavoro locale resta conservato.`, error: true }
+      : savePending ? { text: 'Salvataggio…', error: false } : null;
+    const timeout = setTimeout(() => notice = null, 5000);
+    return () => clearTimeout(timeout);
+  });
+
   onDestroy(() => clearTimeout(timer));
 </script>
 
 <svelte:window onbeforeunload={event => { if (blocked) { event.preventDefault(); event.returnValue = ''; } }}
   onkeydown={event => {
-    if (!project || editingBlocked || editingImage !== null || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!project || publicationOpen || editingBlocked || editingImage !== null || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     if (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') {
       event.preventDefault();
       history(event.shiftKey || event.key.toLowerCase() === 'y');
@@ -749,9 +779,9 @@
     <p>{archive}</p>
     <p>Sorgenti in progetti/ · Pubblicazioni in pubblicato/. Il salvataggio non pubblica.</p>
   {/if}
-  {#if error}
-    <p role="alert">Errore: {error}{#if archive}. Il lavoro locale resta nell’editor. Non eliminare sorgenti o catalogo; gli aggiornamenti di catalogo interrotti vengono recuperati alla riapertura dell’archivio dopo aver corretto la causa.{/if}</p>
-    {#if project && dirty && !recovery.conflict}<button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>{/if}
+  {#if !publicationOpen}{@render notification()}{/if}
+  {#if error && project && dirty && !recovery.conflict}
+    <button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>
   {/if}
   {#if project}
     {#if recovery.available}
@@ -765,52 +795,7 @@
     {/if}
     <button disabled={blocked} onclick={list}>Elenco progetti</button>
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
-    <p role="status">{error ? 'Errore — lavoro conservato' : dirty || saving ? 'Salvataggio…' : 'Salvato'}</p>
     <p>{!dirty && publication.verified ? 'Versione verificata: ogni modifica crea una bozza.' : 'Bozza — anche incompleta, non verificata.'}</p>
-    <section aria-label="Verifica e pubblicazione">
-      <h3>Verifica e pubblicazione</h3>
-      <p>Revisione {project.revision} · Autori: {project.authors.join(', ')} · Responsabile manutenzione: {project.maintainer} · Passaggi: {project.steps.length}</p>
-      <p>Identità dichiarative, senza login. Il verificatore deve essere diverso da tutti gli autori; può coincidere con il responsabile della manutenzione.</p>
-      <fieldset disabled={blocked}>
-        <legend>Prova indipendente, non semplice anteprima</legend>
-        <label>Verificatore <input bind:value={verifier} oninput={() => tested = false} /></label>
-        <label>Data verifica <input type="date" bind:value={verificationDate} oninput={() => tested = false} /></label>
-        <label><input type="checkbox" bind:checked={tested} /> Confermo la prova indipendente della guida</label>
-        {#if blockers.length}<ul aria-label="Controlli bloccanti">{#each blockers as blocker}<li>{blocker}</li>{/each}</ul>{/if}
-        {#if !publication.verified}
-          <button disabled={blockers.length > 0 || !tested} onclick={() => publish()}>Conferma verifica e pubblica</button>
-        {/if}
-      </fieldset>
-      {#if busy}<p>Operazione in corso — progetto in sola lettura</p>{/if}
-      {#if publication.error}<p role="alert">{publication.error}</p>{/if}
-      {#if publication.withdrawn === true}
-        <p role="status">Guida ritirata dal catalogo operativo</p>
-        <p>Sorgenti e versioni conservati. La destinazione precedente mostra un avviso; le copie offline già distribuite non sono revocate.</p>
-      {:else if publication.withdrawn === false}
-        <button disabled={blocked} onclick={withdraw}>Ritira guida…</button>
-      {/if}
-      {#if !dirty && publication.verified}
-        {#if publication.withdrawn !== true}<p>{publication.published ? 'Pubblicata localmente' : 'Verificata, pubblicazione non completata'}</p>{/if}
-        <p>Verifica: {project.verification?.verifier} · {project.verification?.date}</p>
-        {#if !publication.published}<button disabled={blocked} onclick={() => publish(true)}>Riprova pubblicazione</button>{/if}
-        {#if publication.path}<p>Catalogo: {publication.path}</p>{/if}
-        {#if publication.published && publication.coherence_review?.length}
-          <section aria-label="Coerenza delle guide collegate">
-            <p>Valutare la coerenza delle guide pubblicate che rimandano a questa nuova versione: nessuna invalidazione automatica.</p>
-            <ul>{#each publication.coherence_review as guide}<li>{guide}</li>{/each}</ul>
-          </section>
-        {/if}
-        {#if offerCleanup}
-          <section aria-label="Versioni precedenti">
-            <p>Conservare o eliminare le versioni precedenti? La nuova pubblicazione è completata localmente.</p>
-            <button disabled={blocked} onclick={() => offerCleanup = false}>Conserva versioni precedenti</button>
-            <button disabled={blocked} onclick={cleanup}>Elimina versioni precedenti…</button>
-          </section>
-        {/if}
-        <button disabled={blocked} onclick={cleanup}>Pulisci versioni precedenti…</button>
-      {/if}
-      <p>Il successo locale non significa sincronizzazione OneDrive completata. Trasferire il catalogo completo con tutte le risorse; attendere la sincronizzazione prima della consultazione offline.</p>
-    </section>
     <p>ID: {project.id} · Passaggio: {selected || 'assente'}</p>
     <button disabled={busy} onclick={refreshGuides}>Aggiorna guide destinazione</button>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
@@ -824,12 +809,7 @@
     <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
     <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
     <button disabled={busy} aria-pressed={showPreview} onclick={() => showPreview = !showPreview}>{showPreview ? 'Nascondi anteprima' : 'Mostra anteprima'}</button>
-    <div class="sizes" aria-label="Dimensioni pannelli">
-      {#if showSteps}<label>Larghezza passaggi <input disabled={busy} type="range" min="10" max="80" bind:value={stepsWidth} /></label>{/if}
-      <label>Larghezza editor <input disabled={busy} type="range" min="10" max="80" bind:value={editorWidth} /></label>
-      {#if showPreview}<label>Larghezza anteprima <input disabled={busy} type="range" min="10" max="80" bind:value={previewWidth} /></label>{/if}
-    </div>
-    <div class="panels" style:grid-template-columns={`${showSteps ? `${stepsWidth}fr ` : ''}${editorWidth}fr${showPreview ? ` ${previewWidth}fr` : ''}`}>
+    <div class="panels" class:resizing style:grid-template-columns={`${showSteps ? `minmax(160px, ${stepsWidth}fr) 0px ` : ''}minmax(240px, ${editorWidth}fr)${showPreview ? ` 0px minmax(160px, ${previewWidth}fr)` : ''}`}>
       {#if showSteps}
         <nav aria-label="Passaggi">
           <h3>Passaggi</h3>
@@ -845,6 +825,7 @@
             {/each}
           </ol>
         </nav>
+        {@render panelBorder('steps', 'Ridimensiona passaggi ed editor')}
       {/if}
       <div class="editor" aria-label="Editor guida">
         <fieldset disabled={editingBlocked}>
@@ -941,6 +922,7 @@
         </fieldset>
       </div>
       {#if showPreview}
+        {@render panelBorder('preview', 'Ridimensiona editor e anteprima')}
         <aside aria-label="Anteprima">
           <h3>Anteprima — non è una verifica</h3>
           {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
@@ -948,8 +930,48 @@
         </aside>
       {/if}
     </div>
+    <div aria-label="Azioni pubblicazione">
+      <button disabled={blocked} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
+      <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
+    </div>
+    <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}>
+      <h3>Verifica e pubblicazione</h3>
+      <button disabled={busy} onclick={() => publicationDialog?.close()}>Chiudi</button>
+      {@render notification()}
+      <p>Revisione {project.revision} · Autori: {project.authors.join(', ')} · Responsabile manutenzione: {project.maintainer} · Passaggi: {project.steps.length}</p>
+      <p>Identità dichiarative, senza login. Il verificatore deve essere diverso da tutti gli autori; può coincidere con il responsabile della manutenzione.</p>
+      <fieldset disabled={blocked}>
+        <legend>Prova indipendente, non semplice anteprima</legend>
+        <label>Verificatore <input bind:value={verifier} oninput={() => tested = false} /></label>
+        <label>Data verifica <input type="date" bind:value={verificationDate} oninput={() => tested = false} /></label>
+        <label><input type="checkbox" bind:checked={tested} /> Confermo la prova indipendente della guida</label>
+        {#if blockers.length}<ul aria-label="Controlli bloccanti">{#each blockers as blocker}<li>{blocker}</li>{/each}</ul>{/if}
+        {#if !publication.verified}
+          <button disabled={blockers.length > 0 || !tested} onclick={() => publish()}>Conferma verifica e pubblica</button>
+        {/if}
+      </fieldset>
+      {#if busy}<p>Operazione in corso — progetto in sola lettura</p>{/if}
+      {#if publication.withdrawn === true}
+        <p role="status">Guida ritirata dal catalogo operativo</p>
+        <p>Sorgenti e versioni conservati. La destinazione precedente mostra un avviso; le copie offline già distribuite non sono revocate.</p>
+      {:else if publication.withdrawn === false}
+        <button disabled={blocked} onclick={withdraw}>Ritira guida…</button>
+      {/if}
+      {#if !dirty && publication.verified}
+        {#if publication.withdrawn !== true}<p>{publication.published ? 'Pubblicata localmente' : 'Verificata, pubblicazione non completata'}</p>{/if}
+        <p>Verifica: {project.verification?.verifier} · {project.verification?.date}</p>
+        {#if !publication.published}<button disabled={blocked} onclick={() => publish(true)}>Riprova pubblicazione</button>{/if}
+        {#if publication.path}<p>Catalogo: {publication.path}</p>{/if}
+        {#if publication.published && publication.coherence_review?.length}
+          <section aria-label="Coerenza delle guide collegate">
+            <p>Valutare la coerenza delle guide pubblicate che rimandano a questa nuova versione: nessuna invalidazione automatica.</p>
+            <ul>{#each publication.coherence_review as guide}<li>{guide}</li>{/each}</ul>
+          </section>
+        {/if}
+      {/if}
+      <p>Il successo locale non significa sincronizzazione OneDrive completata. Trasferire il catalogo completo con tutte le risorse; attendere la sincronizzazione prima della consultazione offline.</p>
+    </dialog>
     <p>Gli originali del progetto possono contenere dati sensibili. Non condividere i sorgenti come se fossero una pubblicazione oscurata.</p>
-    <p>Attendere “Salvato” prima di chiudere. In caso di errore, correggere la causa e riprovare; navigazione e chiusura sono bloccate per non perdere il lavoro.</p>
   {:else if archive}
     <h3>Progetti</h3>
     <button disabled={busy} onclick={list}>Aggiorna elenco</button>
@@ -963,6 +985,36 @@
     </ul>
   {/if}
 </section>
+
+{#snippet panelBorder(side: Border, label: string)}
+  <button class="panel-border" aria-label={label} disabled={busy}
+    onpointerdown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      drag = { ...borderSizes(event.currentTarget, side), x: event.clientX };
+      resizing = true;
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }}
+    onpointermove={event => {
+      if (drag) resizeBorder(drag.side, drag.left + event.clientX - drag.x, drag.total);
+    }}
+    onpointerup={event => event.currentTarget.releasePointerCapture(event.pointerId)}
+    onlostpointercapture={() => { drag = null; resizing = false; }}
+    onpointercancel={() => { drag = null; resizing = false; }}
+    onkeydown={event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const sizes = borderSizes(event.currentTarget, side);
+      resizeBorder(side, sizes.left + (event.key === 'ArrowLeft' ? -20 : 20), sizes.total);
+    }}
+  ></button>
+{/snippet}
+
+{#snippet notification()}
+  {#if notice}
+    <p class="notification" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>
+  {/if}
+{/snippet}
 
 {#snippet imageControls(index: number, position: string)}
   <button disabled={saving} onclick={() => chooseRecording(index).catch(cause => error = String(cause))}>Registra video {position}</button>
@@ -996,10 +1048,14 @@
 
 <style>
   section { padding-bottom: 2rem; }
-  .panels { display: grid; gap: .75rem; }
-  .panels > * { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
-  .sizes { display: flex; gap: 1rem; flex-wrap: wrap; }
-  .sizes label { flex: 1; }
+  .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
+  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: white; color: #222; box-shadow: 0 .2rem .8rem #0003; }
+  .panels { display: grid; overflow-x: auto; }
+  .panels > :not(.panel-border) { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
+  .panels > .panel-border { width: 8px; margin: 0 -4px; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 1; }
+  .panel-border:hover:not(:disabled), .panel-border:focus-visible { background: #176599; }
+  .resizing { cursor: col-resize; user-select: none; }
+  .resizing iframe { pointer-events: none; }
   fieldset { border: 0; padding: 0; min-width: 0; }
   label { display: grid; gap: .35rem; margin: 1rem 0; }
   input, textarea { font: inherit; padding: .6rem; min-width: 0; width: 100%; box-sizing: border-box; }

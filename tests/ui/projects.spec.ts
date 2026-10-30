@@ -28,6 +28,8 @@ test.beforeEach(async ({ page }) => {
     let conflict = false;
     const persist = () => sessionStorage.setItem('mock-projects', JSON.stringify({ projects: [...projects], opened, recovery, archiveSelected }));
     let fail = false;
+    let holdSave = false;
+    let releaseSave: (() => void) | undefined;
     let cancel = false;
     let legacy = false;
     let legacyPaths = false;
@@ -246,8 +248,11 @@ test.beforeEach(async ({ page }) => {
         if (command === 'test_publication_count') return publicationCounts.get(opened) || 0;
         if (command === 'test_published_callers') { publishedCallers = ['Guida A (guida-a)']; return; }
         if (command === 'test_damage_catalog') { statuses.set(opened, { ...statuses.get(opened), published: false, path: null, error: 'Pubblicazione non disponibile: catalogo non valido' }); return; }
+        if (command === 'test_hold_save') { holdSave = true; return; }
+        if (command === 'test_release_save') { holdSave = false; releaseSave?.(); return; }
         if (command === 'save_project') {
           await new Promise(resolve => setTimeout(resolve, 150));
+          if (holdSave) await new Promise<void>(resolve => releaseSave = resolve);
           if (conflict) { recovery = structuredClone(args.project); persist(); throw new Error('Conflitto: nessuna sovrascrittura'); }
           if (fail) { recovery = structuredClone(args.project); persist(); throw new Error('Disco non scrivibile'); }
           const current = projects.get(opened);
@@ -285,7 +290,7 @@ test('startup stays minimal, creates an archive and restores its project list af
   await page.getByRole('button', { name: 'Crea archivio', exact: true }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Ultimo lavoro');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   // A process restart retains the archive preference, not the open editor.
   await page.evaluate(() => {
     const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
@@ -298,10 +303,114 @@ test('startup stays minimal, creates an archive and restores its project list af
   await expect(page.getByRole('button', { name: 'Crea archivio', exact: true })).toHaveCount(0);
 });
 
+test('panel borders resize adjacent panels without width sliders or content changes', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect(page.getByText(/^Larghezza (passaggi|editor|anteprima)$/)).toHaveCount(0);
+  const width = (selector: string) => page.locator(`.panels > ${selector}`).evaluate(element => element.getBoundingClientRect().width);
+  const drag = async (name: string, delta: number) => {
+    const border = page.getByRole('button', { name, exact: true });
+    await border.scrollIntoViewIfNeeded();
+    const box = (await border.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + delta, box.y + 20, { steps: 5 });
+    await page.mouse.up();
+  };
+  const steps = await width('nav');
+  const editor = await width('.editor');
+  const preview = await width('aside');
+  await drag('Ridimensiona passaggi ed editor', 70);
+  await expect.poll(() => width('nav')).toBeCloseTo(steps + 70, 0);
+  expect(await width('.editor')).toBeCloseTo(editor - 70, 0);
+  expect(await width('aside')).toBeCloseTo(preview, 0);
+  await drag('Ridimensiona editor e anteprima', -40);
+  await expect.poll(() => width('aside')).toBeCloseTo(preview + 40, 0);
+  expect(await width('nav')).toBeCloseTo(steps + 70, 0);
+  expect(await width('.editor')).toBeCloseTo(editor - 110, 0);
+  await drag('Ridimensiona passaggi ed editor', -1500);
+  await expect.poll(() => width('nav')).toBeCloseTo(160, 0);
+  await drag('Ridimensiona editor e anteprima', 1500);
+  await expect.poll(() => width('aside')).toBeCloseTo(160, 0);
+  await drag('Ridimensiona editor e anteprima', -1500);
+  await expect.poll(() => width('.editor')).toBeCloseTo(240, 0);
+  await page.getByRole('button', { name: 'Nascondi passaggi', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Ridimensiona passaggi ed editor', exact: true })).toHaveCount(0);
+  const expanded = await width('.editor');
+  await drag('Ridimensiona editor e anteprima', 40);
+  await expect.poll(() => width('.editor')).toBeCloseTo(expanded + 40, 0);
+  await page.getByRole('button', { name: 'Mostra passaggi', exact: true }).click();
+  await page.getByRole('button', { name: 'Nascondi anteprima', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Ridimensiona editor e anteprima', exact: true })).toHaveCount(0);
+  const withoutPreview = await width('nav');
+  await drag('Ridimensiona passaggi ed editor', 30);
+  await expect.poll(() => width('nav')).toBeCloseTo(withoutPreview + 30, 0);
+  await page.getByRole('button', { name: 'Nascondi passaggi', exact: true }).click();
+  await expect(page.locator('.panel-border')).toHaveCount(0);
+  await expect(page.locator('.editor')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(true);
+});
+
+test('clean editor keeps publication actions after panels and verification in a native dialog', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const publish = page.getByRole('button', { name: 'Pubblica', exact: true });
+  const cleanup = page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true });
+  await expect(page.getByText('Salvato', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.getByLabel('Verificatore', { exact: true })).not.toBeVisible();
+  await expect(dialog).not.toBeVisible();
+  await expect(publish).toBeEnabled();
+  await expect(cleanup).toBeDisabled();
+  for (const action of [publish, cleanup]) {
+    expect(await action.evaluate(element => {
+      const panels = document.querySelector('.panels')!;
+      return !panels.contains(element) && !!(panels.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
+  }
+  await publish.click();
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(element => element instanceof HTMLDialogElement && element.matches(':modal'))).toBe(true);
+  await expect(dialog.getByLabel('Verificatore', { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Chiudi', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Bozza');
+  await expect(publish).toBeDisabled();
+  await expect(cleanup).toBeDisabled();
+  await expect(page.getByRole('status').filter({ hasText: 'Salvataggio' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(page.getByText('Salvato', { exact: true })).toHaveCount(0);
+});
+
+test('saving toast expires after five seconds without unblocking an unfinished save', async ({ page }) => {
+  await page.clock.install();
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_save'));
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Salvataggio sospeso');
+  const toast = page.getByRole('status').filter({ hasText: 'Salvataggio' });
+  await expect(toast).toBeVisible();
+  await page.clock.fastForward(4000);
+  await expect(toast).toBeVisible();
+  await page.clock.fastForward(1000);
+  await expect(toast).toHaveCount(0);
+  await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Salvataggio sospeso');
+  for (const name of ['Elenco progetti', 'Pubblica', 'Pulisci versioni precedenti']) {
+    await expect(page.getByRole('button', { name, exact: true })).toBeDisabled();
+  }
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_save'));
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(page.getByText('Salvato', { exact: true })).toHaveCount(0);
+});
+
 test('unavailable last archive offers selection and creation without opening a picker', async ({ page }) => {
   await page.evaluate(() => sessionStorage.setItem('mock-archive-unavailable', 'true'));
   await page.reload();
-  await expect(page.getByRole('alert')).toHaveText('Errore: Ultimo archivio non disponibile');
+  await expect(page.getByRole('alert')).toContainText('Errore: Ultimo archivio non disponibile');
   await expect(page.getByRole('button', { name: 'Scegli archivio' })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Crea archivio' })).toBeEnabled();
 });
@@ -326,7 +435,7 @@ test('capture returns to chosen insertion point, replaces chosen image and suppo
   await expect(page.getByRole('article')).toHaveCount(2);
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(page.getByLabel('Descrizione immagine 2')).toHaveValue('Schermata');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Catture', exact: true }).click();
   await expect(page.getByLabel('Descrizione immagine 2')).toHaveCount(0);
@@ -360,10 +469,12 @@ for (const local of [true, false]) test(`conflict suspends writes and reopens ex
   await page.getByLabel('Titolo guida', { exact: true }).fill('Locale recuperabile');
   await expect(page.getByRole('alert')).toContainText('Conflitto');
   await expect(page.getByLabel('Titolo guida', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Riprova salvataggio', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: local ? 'Riapri versione locale' : 'Riapri versione archivio', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue(local ? 'Locale recuperabile' : '');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toBeEnabled();
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(true);
   if (local) {
@@ -398,7 +509,7 @@ for (const cached of [true, false]) test(`reload with native dirty restores ${ca
   if (cached) await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Non perdere al reload');
   await page.getByRole('button', { name: 'Riapri versione locale', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Non perdere al reload');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
 });
 
 test('command and warning controls insert between content, edit, reorder, undo and reopen safely', async ({ page }) => {
@@ -431,7 +542,7 @@ test('command and warning controls insert between content, edit, reorder, undo a
   await expect(preview.getByRole('note', { name: 'Avviso', exact: true })).toContainText('<img src=x onerror=alert(1)> & rischio');
   await expect(preview.locator('pre')).toHaveText(literal);
   await expect(preview.locator('script, img')).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Blocchi operativi', exact: true }).click();
   await expect(page.getByLabel('Testo comando 2', { exact: true })).toHaveValue(literal);
@@ -551,7 +662,7 @@ test('pasted table presentation is normalized and merged cells cannot poison sav
   }, html);
   await paste('<table><tr><td style="text-align:center; width:120px" colwidth="120">Hello</td><td>World</td></tr></table>');
   await expect(editor.locator('td').first()).toHaveText('Hello');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Tabella incollata', exact: true }).click();
   await expect(editor.locator('td').first()).toHaveText('Hello');
@@ -568,7 +679,7 @@ test('pasted table presentation is normalized and merged cells cannot poison sav
   }
   await expect(editor).toContainText('Lavoro valido');
   await page.getByLabel('Titolo guida', { exact: true }).fill('Tabella preservata');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Tabella preservata', exact: true }).click();
   await expect(editor.locator('td').first()).toHaveText('Hello');
@@ -598,7 +709,7 @@ test('tables pasted in lists or cells cannot poison unrelated saved edits', asyn
   await paste('<table><tr><td>Outer<table><tr><td>Poison</td></tr></table></td></tr></table>');
   await expect(editor.locator('table table')).toHaveCount(0);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Confine preservato');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Confine preservato', exact: true }).click();
   await expect(editor).toContainText('Lavoro valido');
@@ -615,12 +726,12 @@ test('visual rich text preserves formatting through autosave, undo and reopen', 
   const block = page.getByRole('article', { name: 'Blocco 1', exact: true });
   await block.getByRole('button', { name: 'Grassetto', exact: true }).click();
   await expect(editor.locator('strong')).toHaveText('Controllo');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(editor.locator('strong')).toHaveCount(0);
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await expect(editor.locator('strong')).toHaveText('Controllo');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Testo formattato', exact: true }).click();
   await expect(editor.locator('strong')).toHaveText('Controllo');
@@ -635,7 +746,7 @@ test('legacy paragraph and inline code remain readable and editable without losi
   await editor.press('ControlOrMeta+End');
   await editor.pressSequentially(' dopo');
   await page.getByLabel('Titolo guida', { exact: true }).fill('Compatibilità');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Compatibilità', exact: true }).click();
   await expect(editor).toHaveText('<legacy> leggibile dopo');
@@ -649,11 +760,11 @@ test('autosave of marked text does not move the typing caret', async ({ page }) 
   await editor.fill('Controllo');
   await editor.press('ControlOrMeta+a');
   await page.getByRole('button', { name: 'Grassetto', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await editor.press('Home');
   await editor.press('ArrowRight');
   await editor.pressSequentially('A');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await editor.pressSequentially('B');
   await expect(editor.locator('strong')).toHaveText('CABontrollo');
 });
@@ -710,7 +821,7 @@ test('accessible subheadings, lists, links and editable simple table survive reo
   await block.getByRole('button', { name: 'Elimina riga', exact: true }).click();
   await expect(editor.getByRole('row')).toHaveCount(2);
   await expect(editor.getByRole('cell')).toHaveCount(2);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Tutti i formati', exact: true }).click();
   await expect(editor.getByRole('table')).toHaveCount(1);
@@ -731,18 +842,19 @@ test('rich text typing groups undo and formatting after publication creates an u
   await page.getByRole('button', { name: 'Grassetto', exact: true }).click();
   await expect(editor.locator('strong')).toHaveText('Apri la console');
   await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await editor.press('ControlOrMeta+z');
   await expect(editor.locator('strong')).toHaveCount(0);
   await editor.press('ControlOrMeta+Shift+z');
   await expect(editor.locator('strong')).toHaveText('Apri la console');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await editor.press('ControlOrMeta+End');
   await editor.pressSequentially(' abcdefghijklmnopqrstuvwxyz');
   await editor.press('ControlOrMeta+z');
   await expect(editor).toHaveText('Apri la console');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeDisabled();
 });
 
@@ -758,7 +870,7 @@ test('choose archive, create, autosave metadata and text, reopen with stable ide
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
   await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console\nNon eseguire comandi.');
   await expect(page.getByRole('status').filter({ hasText: 'Salvataggio' })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Guida <script>alert(1)</script>', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Guida <script>alert(1)</script>');
@@ -774,7 +886,7 @@ test('reload preserves native close protection when a subsequent save fails', as
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Prima del reload');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(true);
 
   await page.reload();
@@ -787,7 +899,8 @@ test('reload preserves native close protection when a subsequent save fails', as
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(false);
 });
 
-test('save failure retains local input, blocks navigation, retry saves; cancelled picker leaves work', async ({ page }) => {
+test('save failure toast expires but retry retains local input and saves; cancelled picker leaves work', async ({ page }) => {
+  await page.clock.install();
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_fail', { fail: true }));
@@ -796,9 +909,15 @@ test('save failure retains local input, blocks navigation, retry saves; cancelle
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Scegli archivio' })).toBeDisabled();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Lavoro da conservare');
+  await page.clock.fastForward(5000);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Riprova salvataggio', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toBeDisabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_fail', { fail: false }));
   await page.getByRole('button', { name: 'Riprova salvataggio' }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_cancel'));
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Lavoro da conservare');
@@ -833,7 +952,7 @@ test('compose steps and between-content text, reorder, undo metadata, reopen and
   await expect(page.getByLabel('Responsabile manutenzione')).toHaveValue('anna');
   await expect(page.frameLocator('iframe[title="Anteprima guida"]').getByRole('heading', { name: 'Secondo', exact: true })).toBeVisible();
   await expect(page.frameLocator('iframe[title="Anteprima guida"]').getByText('Risultato atteso: Risultato <sicuro>', { exact: true })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Guida organizzata', exact: true }).click();
   const steps = page.getByRole('navigation', { name: 'Passaggi', exact: true });
@@ -851,17 +970,17 @@ test('undo after autosave keeps current server metadata; redo persists after reo
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Prima');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Dopo');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Prima');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Dopo');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Dopo', exact: true }).click();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Dopo');
@@ -904,6 +1023,7 @@ test('resize all panels, toggle independently, and selected step actually scroll
 });
 
 test('confirm independent verification once, read-only while publishing, retry after reopen', async ({ page }) => {
+  await page.clock.install();
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Pubblicabile');
@@ -912,7 +1032,8 @@ test('confirm independent verification once, read-only while publishing, retry a
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
   await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
   await page.getByLabel('Risultato atteso').fill('Console visibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('anna');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   await page.getByLabel('Confermo la prova indipendente della guida').check();
@@ -932,19 +1053,31 @@ test('confirm independent verification once, read-only while publishing, retry a
   await expect(page.getByRole('button', { name: 'Annulla', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Seleziona 1: Controlla', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Chiudi', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Verifica e pubblicazione' })).toBeVisible();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_publication'));
   await expect(page.getByText('Verificata, pubblicazione non completata', { exact: true })).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('Destinazione non scrivibile');
+  await page.clock.fastForward(5000);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Riprova pubblicazione', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Pubblicabile', exact: true }).click();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Riprova pubblicazione', exact: true })).toBeVisible();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication', { fail: false, pause: false }));
   await page.getByRole('button', { name: 'Riprova pubblicazione', exact: true }).click();
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible();
   await expect(page.getByText(/non significa sincronizzazione OneDrive completata/)).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Verifica e pubblicazione' })).toBeVisible();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Bozza successiva');
   await expect(page.getByRole('button', { name: 'Riprova pubblicazione', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
 });
 
@@ -957,7 +1090,8 @@ for (const fail of [false, true]) test(`undo after ${fail ? 'failed' : 'successf
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
   await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
   await page.getByLabel('Risultato atteso').fill('Console visibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   const confirm = page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true });
@@ -966,17 +1100,20 @@ for (const fail of [false, true]) test(`undo after ${fail ? 'failed' : 'successf
   await page.evaluate(fail => (window as any).__TAURI_INTERNALS__.invoke('test_publication', { fail, pause: false }), fail);
   await confirm.click();
   await expect(page.getByText(fail ? 'Verificata, pubblicazione non completata' : 'Pubblicata localmente', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(page.getByLabel('Risultato atteso')).toHaveValue('');
   await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Riprova pubblicazione', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await expect(page.getByLabel('Risultato atteso')).toHaveValue('Console visibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Verifica e annulla', exact: true }).click();
   await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
@@ -992,7 +1129,8 @@ test('manual withdrawal requires consent, shows errors, survives reopen and allo
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
   await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
   await page.getByLabel('Risultato atteso').fill('Console visibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   await page.getByLabel('Confermo la prova indipendente della guida').check();
@@ -1019,8 +1157,10 @@ test('manual withdrawal requires consent, shows errors, survives reopen and allo
   await expect(page.getByText('Guida ritirata dal catalogo operativo', { exact: true })).toBeVisible();
   await expect(page.getByText(/Sorgenti e versioni conservati/)).toBeVisible();
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Da ritirare');
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Da ritirare', exact: true }).click();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByText('Guida ritirata dal catalogo operativo', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Riprova pubblicazione', exact: true }).click();
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible();
@@ -1036,28 +1176,33 @@ async function publishable(page: import('@playwright/test').Page) {
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
   await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
   await page.getByLabel('Risultato atteso').fill('Console visibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   await page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true }).click();
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
 }
 
 test('new operational blocks invalidate verification while incomplete drafts still reopen', async ({ page }) => {
   await publishable(page);
   await page.getByRole('button', { name: 'Aggiungi comando prima dei contenuti', exact: true }).click();
-  await expect(page.getByLabel('Confermo la prova indipendente della guida')).not.toBeChecked();
+  await expect(page.getByText('Bozza — anche incompleta, non verificata.', { exact: true })).toBeVisible();
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Revisioni', exact: true }).click();
   await expect(page.getByLabel('Testo comando 1', { exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   const confirm = page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true });
   await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByLabel('Etichetta comando 1', { exact: true }).fill('Console');
   const command = page.getByLabel('Testo comando 1', { exact: true });
   await command.fill('echo offline');
@@ -1066,21 +1211,28 @@ test('new operational blocks invalidate verification while incomplete drafts sti
   await command.press('ControlOrMeta+Shift+z');
   await expect(command).toHaveValue('echo offline');
   await page.getByRole('button', { name: 'Aggiungi avviso prima dei contenuti', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await expect(page.getByLabel('Confermo la prova indipendente della guida')).not.toBeChecked();
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   await expect(confirm).toBeDisabled();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByLabel('Testo avviso 1', { exact: true }).fill('Non eseguire senza verifica');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   await expect(confirm).toBeEnabled();
   await confirm.click();
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as any).__copied = text; } } }));
   await page.getByRole('button', { name: 'Copia comando', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Copiato. Nessun comando eseguito.' })).toBeVisible();
   expect(await page.evaluate(() => (window as any).__copied)).toBe('echo offline');
   await page.getByLabel('Testo avviso 1', { exact: true }).fill('Modificato');
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByLabel('Confermo la prova indipendente della guida')).not.toBeChecked();
 });
 
@@ -1089,26 +1241,30 @@ test('unavailable publication on reopen retains verification and offers retry', 
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_damage_catalog'));
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Revisioni', exact: true }).click();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByText('Verificata, pubblicazione non completata', { exact: true })).toBeVisible();
   await expect(page.getByRole('alert')).toContainText('catalogo non valido');
   await expect(page.getByRole('button', { name: 'Riprova pubblicazione', exact: true })).toBeEnabled();
 });
 
-test('replacement explicitly offers keep or delete; decline preserves versions and cleanup warns about OneDrive', async ({ page }) => {
+test('replacement preserves versions without a prompt; separate cleanup warns about OneDrive', async ({ page }) => {
   await publishable(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Nuova revisione');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   await page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true }).click();
-  const offer = page.getByRole('region', { name: 'Versioni precedenti', exact: true });
-  await expect(offer).toBeVisible();
-  await expect(offer).toContainText('Conservare o eliminare');
-  await offer.getByRole('button', { name: 'Conserva versioni precedenti', exact: true }).click();
-  await expect(offer).toHaveCount(0);
+  const dialog = page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true });
+  await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Versioni precedenti', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^(Conserva|Elimina) versioni precedenti/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(2);
   let warning = '';
   page.once('dialog', dialog => { warning = dialog.message(); return dialog.dismiss(); });
-  await page.getByRole('button', { name: 'Pulisci versioni precedenti…', exact: true }).click();
+  await page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true }).click();
   expect(warning).toMatch(/OneDrive/);
   expect(warning).toMatch(/sincronizzate/);
   expect(warning).toMatch(/prima delle nuove risorse/);
@@ -1117,7 +1273,7 @@ test('replacement explicitly offers keep or delete; decline preserves versions a
   expect(warning).toMatch(/sorgenti/);
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(2);
   page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('button', { name: 'Pulisci versioni precedenti…', exact: true }).click();
+  await page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(1);
 });
 
@@ -1140,7 +1296,7 @@ test('legacy step and guide links and scalar error path are editable without man
   await expect(page.getByLabel('Percorso legacy — destinazione', { exact: true })).toHaveValue('primo');
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Compatibilità percorsi', exact: true }).click();
   await expect(choice.getByLabel('Alternativa 1 — destinazione', { exact: true })).toHaveValue('soccorso');
@@ -1179,8 +1335,10 @@ test('choices reorder, remove, undo and persist incomplete or withdrawn destinat
   await expect(choice.getByLabel('Alternativa 2 — destinazione', { exact: true })).toHaveValue('soccorso');
   await expect(choice.getByLabel('Alternativa 2 — destinazione', { exact: true })).toContainText('mancante o ritirata: soccorso');
   await expect(page.getByRole('region', { name: 'Problemi dei percorsi', exact: true })).toContainText('Prima');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeDisabled();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Chiudi', exact: true }).click();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Alternative', exact: true }).click();
   await expect(choice.getByLabel('Etichetta alternativa 1', { exact: true })).toHaveValue('Seconda incompleta');
@@ -1223,7 +1381,7 @@ test('choice destinations retain identity through rename, deletion confirmation,
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(choice.getByLabel('Alternativa 1 — destinazione', { exact: true })).toContainText('Rinominato');
   await expect(page.getByRole('region', { name: 'Problemi dei percorsi', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Percorsi', exact: true }).click();
   await expect(choice.getByLabel('Alternativa 1 — destinazione', { exact: true })).toContainText('Rinominato');
@@ -1234,7 +1392,8 @@ test('republishing B shows published A referencing it for coherence review, with
   await publishable(page);
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_published_callers'));
   await page.getByLabel('Titolo guida', { exact: true }).fill('Guida B aggiornata');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Confermo la prova indipendente della guida').check();
   await page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true }).click();
   const review = page.getByRole('region', { name: 'Coerenza delle guide collegate', exact: true });
@@ -1266,7 +1425,7 @@ test('video file imports at chosen position, plays, trims, reorders, undoes and 
   await expect(page.getByLabel('Inizio video (secondi)', { exact: true })).toHaveValue('0.3');
   await page.getByRole('button', { name: 'Sposta blocco 2 su', exact: true }).click();
   await expect(page.getByLabel('Descrizione video 1', { exact: true })).toHaveValue('Dimostrazione accessibile');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.reload();
   await expect(page.getByLabel('Descrizione video 1', { exact: true })).toHaveValue('Dimostrazione accessibile');
   await expect(page.getByLabel('Inizio video (secondi)', { exact: true })).toHaveValue('0.3');
@@ -1283,7 +1442,7 @@ test('pending trim range survives autosave of an unrelated video description', a
   await page.getByLabel('Descrizione video 2', { exact: true }).fill('Descrizione salvata durante il taglio');
   await page.getByLabel('Inizio video (secondi)', { exact: true }).fill('0.3');
   await page.getByLabel('Fine video (secondi)', { exact: true }).fill('0.8');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await expect(page.getByLabel('Inizio video (secondi)', { exact: true })).toHaveValue('0.3');
   await expect(page.getByLabel('Fine video (secondi)', { exact: true })).toHaveValue('0.8');
   await page.getByRole('button', { name: 'Applica taglio', exact: true }).click();
@@ -1310,7 +1469,7 @@ test('video errors and invalid intervals preserve content and stale file chooser
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Video sicuro');
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   let chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Importa video prima dei contenuti', exact: true }).click();
   await (await chooser).setFiles({ name: 'disguised.mp4', mimeType: 'video/mp4', buffer: Buffer.from('not video') });
@@ -1322,7 +1481,7 @@ test('video errors and invalid intervals preserve content and stale file chooser
   await (await chooser).setFiles('fixtures/sample/risorse/esempio.mp4');
   await expect(page.getByRole('alert')).toContainText('Destinazione modificata');
   await expect(page.getByLabel(/Descrizione video/)).toHaveCount(0);
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Importa video prima dei contenuti', exact: true }).click();
   await (await chooser).setFiles('fixtures/sample/risorse/esempio.mp4');
@@ -1367,7 +1526,7 @@ test('file and keyboard paste insert images at chosen positions with editable al
   await page.getByRole('button', { name: 'Elimina blocco 1', exact: true }).click();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(page.getByLabel('Descrizione immagine 1', { exact: true })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.reload();
   await expect(page.getByLabel('Descrizione immagine 3', { exact: true })).toHaveValue('Controllo visibile');
 });
@@ -1408,6 +1567,8 @@ test('image coordinate controls map a CSS-scaled canvas to original pixels and p
   await editor.getByLabel('Altezza oggetto', { exact: true }).fill('20');
   const canvas = editor.locator('canvas');
   await expect(page.getByRole('dialog', { name: 'Modifica immagine', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toBeDisabled();
   const box = (await canvas.boundingBox())!;
   expect(Math.round(box.width)).not.toBe(400);
   await canvas.click({ position: { x: box.width * 200.5 / 400, y: box.height * 50.5 / 200 } });
@@ -1426,7 +1587,7 @@ test('image coordinate controls map a CSS-scaled canvas to original pixels and p
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_image_import', { pause: false, fail: false }));
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Modifica immagine 1', exact: true }).click();
   await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
   await expect(editor.getByLabel('X oggetto', { exact: true })).toHaveValue('201');
@@ -1474,7 +1635,7 @@ test('arrow directions persist after reopen and rasterize actual arrowheads in e
     expect(capturedObjects).toMatchObject([{ kind: 'arrow', direction, x: 0, y: 0, width: 100, height: 100 }]);
     // Off-axis arrowhead pixels distinguish tip from shaft in both cardinal and diagonal arrows.
     expect(raster).toEqual({ width: 100, height: 100, tip: [224, 32, 32, 255], tail: [0, 0, 0, 0], background: [0, 0, 0, 0] });
-    await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
     await page.getByRole('button', { name: 'Frecce', exact: true }).click();
     await page.getByRole('button', { name: 'Modifica immagine 1', exact: true }).click();
@@ -1505,7 +1666,7 @@ test('regenerated text and position pixels match the captured typed objects and 
     await editor.getByLabel('X oggetto', { exact: true }).fill(String(x));
     await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
     await expect(editor).not.toBeVisible();
-    await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
     const captured = await page.evaluate(async () => {
       const invoke = (window as any).__TAURI_INTERNALS__.invoke;
       const objects = await invoke('test_image_objects');
@@ -1539,7 +1700,7 @@ test('regenerated text and position pixels match the captured typed objects and 
   await editor.getByRole('button', { name: 'Elimina oggetto 1', exact: true }).click();
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit)).toMatchObject({ objects: [], layer: null });
   await page.getByRole('button', { name: 'Modifica immagine 1', exact: true }).click();
   await expect(editor.locator('canvas')).toHaveJSProperty('width', 120);
@@ -1566,7 +1727,7 @@ test('image objects remain independently editable after apply, undo and reopen',
   await expect(editor).not.toBeVisible();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Oggetti', exact: true }).click();
   await page.getByRole('button', { name: 'Modifica immagine 1', exact: true }).click();
@@ -1605,7 +1766,7 @@ test('record from chosen block, pause resume finish automatically returns a play
   await expect(page.getByLabel('Descrizione video 2', { exact: true })).not.toBeVisible();
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await expect(page.getByLabel('Descrizione video 2', { exact: true })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Registrata', exact: true }).click();
   await expect(page.getByLabel('Descrizione video 2', { exact: true })).toBeVisible();
