@@ -66,11 +66,11 @@
 </main>
 
 <style>
-  main { padding: .7rem; min-height: 100vh; box-sizing: border-box; background: #f4f6f9; font: 14px system-ui, sans-serif; color: #172b4d; }
+  main { padding: .7rem; min-height: 100vh; box-sizing: border-box; background: var(--page); font: 14px system-ui, sans-serif; color: var(--text); }
   [role='group'], .text { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; align-items: center; }
   button, input { font: inherit; padding: .35rem .5rem; }
   button { cursor: pointer; }
   button[aria-pressed='true'] { background: #172b4d; color: white; }
   p { margin: .4rem 0; }
-  [role='alert'] { color: #a00000; overflow-wrap: anywhere; }
+  [role='alert'] { color: var(--error); overflow-wrap: anywhere; }
 </style>

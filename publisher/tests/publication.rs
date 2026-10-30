@@ -360,7 +360,6 @@ fn reader_has_local_media_navigation_and_manual_copy_fallback() {
         "XMLHttpRequest",
         "http://",
         "https://",
-        "localStorage",
         "@tauri",
     ] {
         assert!(!html.contains(forbidden));

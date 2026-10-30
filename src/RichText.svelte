@@ -1,40 +1,79 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { Editor, Extension, type JSONContent } from '@tiptap/core';
+  import { Editor, Extension } from '@tiptap/core';
   import { Plugin } from '@tiptap/pm/state';
   import { ReplaceStep } from '@tiptap/pm/transform';
   import StarterKit from '@tiptap/starter-kit';
   import { TableKit } from '@tiptap/extension-table';
   import type { Document } from './projects';
+  import { matchingActions, type EditorAction } from './editor-actions';
+  import { stored, splitTextDocument } from './editor-document';
 
-  let { document, label, disabled, onchange, onhistory }: {
-    document: Document; label: string; disabled: boolean;
+  let { document, label, disabled, saving, onchange, onhistory, oninsert, onboundary }: {
+    document: Document; label: string; disabled: boolean; saving: boolean;
     onchange: (value: Document, typing: boolean) => void;
     onhistory: (redo: boolean) => void;
+    oninsert: (action: EditorAction, before: Document, after: Document) => void;
+    onboundary: (direction: number) => void;
   } = $props();
   let element: HTMLDivElement;
   let editor = $state.raw<Editor>();
   let transaction = $state(0);
   let href = $state('');
+  let menu = $state<{ from: number; to: number; query: string } | null>(null);
+  let dismissed = '';
+  let choice = $state(0);
+  const menuId = `slash-${crypto.randomUUID()}`;
+  let menuTop = $state(0);
+  let menuLeft = $state(0);
+  const actions = $derived(matchingActions(menu?.query ?? ''));
+
+  function updateMenu() {
+    if (!editor) return;
+    const { $from: cursor, empty } = editor.state.selection;
+    const text = cursor.parent.textContent;
+    const signature = `${cursor.pos}:${text}`;
+    if (empty && cursor.depth === 1 && cursor.parent.type.name === 'paragraph'
+      && /^\/[^\n]*$/.test(text) && cursor.parentOffset === text.length && signature !== dismissed) {
+      const previous = menu?.query;
+      menu = { from: cursor.before(), to: cursor.after(), query: text.slice(1) };
+      if (previous !== menu.query) choice = 0;
+      const bounds = element.parentElement!.getBoundingClientRect();
+      const caret = editor.view.coordsAtPos(cursor.pos);
+      menuTop = caret.bottom - bounds.top;
+      menuLeft = Math.max(0, editor.view.coordsAtPos(cursor.start()).left - bounds.left);
+    } else menu = null;
+  }
+
+  function editLink() {
+    if (!editor || disabled) return;
+    const value = window.prompt('Indirizzo link (http://, https:// o mailto:). Vuoto per rimuovere.', editor.getAttributes('link').href ?? '');
+    if (value === null) return;
+    href = value;
+    if (!value) focused()?.extendMarkRange('link').unsetLink().run();
+    else link();
+  }
+
+  function runAction(action: EditorAction) {
+    if (!editor || !menu || disabled || (saving && ['capture', 'record'].includes(action))) return;
+    const range = menu;
+    menu = null;
+    if (['title', 'subtitle', 'table', 'link'].includes(action)) {
+      const chain = focused()!.deleteRange({ from: range.from + 1, to: range.to - 1 });
+      if (action === 'title' || action === 'subtitle') chain.setHeading({ level: action === 'title' ? 2 : 3 }).run();
+      else if (action === 'table') chain.insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run();
+      else { chain.run(); editLink(); }
+      return;
+    }
+    const [before, after] = splitTextDocument(editor.state.doc, range.from, range.to);
+    oninsert(action, before, after);
+  }
   let linkError = $state('');
   let pasteError = $state('');
 
   function allowedLink(value: string) {
     return !/[\s\u0000-\u001f\u007f\\<>]/u.test(value)
       && (/^https?:\/\/.+/u.test(value) || /^mailto:.+/u.test(value));
-  }
-
-  // Persist only the approved attributes, not Tiptap's presentation defaults.
-  function stored(node: JSONContent): JSONContent {
-    const result = { ...node };
-    if (node.content) result.content = node.content.map(stored);
-    if (node.type === 'orderedList') result.attrs = { start: node.attrs?.start ?? 1 };
-    if (node.type === 'tableCell' || node.type === 'tableHeader') {
-      result.attrs = { ...node.attrs, align: null, colwidth: null };
-    }
-    if (node.marks) result.marks = node.marks.map(mark => mark.type === 'link'
-      ? { type: 'link', attrs: { href: mark.attrs?.href } } : mark);
-    return result;
   }
 
   function active(name: string, attrs?: Record<string, unknown>) {
@@ -102,6 +141,28 @@
           return merged;
         },
         handleKeyDown: (_view, event) => {
+          if (menu) {
+            if (event.key === 'Escape') {
+              dismissed = `${editor!.state.selection.$from.pos}:${editor!.state.selection.$from.parent.textContent}`;
+              menu = null; event.preventDefault(); return true;
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              choice = (choice + (event.key === 'ArrowDown' ? 1 : -1) + actions.length) % Math.max(1, actions.length);
+              event.preventDefault(); return true;
+            }
+            if (event.key === 'Enter' && actions[choice]) {
+              event.preventDefault(); runAction(actions[choice].id); return true;
+            }
+          }
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+            event.preventDefault(); editLink(); return true;
+          }
+          if (!event.shiftKey && editor!.state.selection.empty && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+            const { from, to } = editor!.state.selection;
+            if ((event.key === 'ArrowUp' && from === 1) || (event.key === 'ArrowDown' && to === editor!.state.doc.content.size - 1)) {
+              event.preventDefault(); onboundary(event.key === 'ArrowUp' ? -1 : 1); return true;
+            }
+          }
           if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(event.key.toLowerCase())) {
             event.preventDefault();
             if (!disabled) onhistory(event.shiftKey || event.key.toLowerCase() === 'y');
@@ -110,7 +171,8 @@
           return false;
         },
       },
-      onTransaction: () => { transaction++; },
+      onTransaction: () => { transaction++; updateMenu(); },
+      onBlur: () => { menu = null; },
       onUpdate: ({ editor, transaction }) => {
         if (disabled) return;
         const typing = !transaction.getMeta('paste') && transaction.steps.length > 0
@@ -135,41 +197,52 @@
       untrack(() => editor!.commands.setContent(value, { emitUpdate: false }));
     }
   });
+  $effect(() => {
+    if (!editor) return;
+    const dom = editor.view.dom;
+    dom.setAttribute('aria-controls', menuId);
+    dom.setAttribute('aria-expanded', String(!!menu));
+    if (menu && actions[choice]) {
+      dom.setAttribute('aria-activedescendant', `${menuId}-${choice}`);
+      element.ownerDocument.getElementById(`${menuId}-${choice}`)?.scrollIntoView({ block: 'nearest' });
+    } else dom.removeAttribute('aria-activedescendant');
+  });
   onDestroy(() => editor?.destroy());
 </script>
 
 <div class="rich-text">
-  <p>{label}</p>
-  <div role="group" aria-label={`Formattazione ${label}`}>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('bold')} onclick={() => focused()?.toggleBold().run()}>Grassetto</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('italic')} onclick={() => focused()?.toggleItalic().run()}>Corsivo</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('paragraph')} onclick={() => focused()?.setParagraph().run()}>Paragrafo</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('heading', { level: 2 })} onclick={() => focused()?.toggleHeading({ level: 2 }).run()}>Sottotitolo</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('heading', { level: 3 })} onclick={() => focused()?.toggleHeading({ level: 3 }).run()}>Sottotitolo minore</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('bulletList')} onclick={() => focused()?.toggleBulletList().run()}>Elenco puntato</button>
-    <button type="button" disabled={disabled || !editor} aria-pressed={active('orderedList')} onclick={() => focused()?.toggleOrderedList().run()}>Elenco numerato</button>
-    <label>Indirizzo link <input type="url" disabled={disabled} bind:value={href} /></label>
-    <button type="button" disabled={disabled || !editor} onclick={link}>Applica link</button>
-    <button type="button" disabled={disabled || !active('link')} onclick={() => focused()?.extendMarkRange('link').unsetLink().run()}>Rimuovi link</button>
-    {#if linkError}<p role="alert">{linkError}</p>{/if}
-    <button type="button" disabled={disabled || !editor || active('table') || active('bulletList') || active('orderedList')} title="Inserire la tabella fuori dagli elenchi e dalle altre tabelle" onclick={() => focused()?.insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()}>Inserisci tabella</button>
+  {#if menu}
+    <div id={menuId} class="slash-menu" style:top={`${menuTop}px`} style:left={`${menuLeft}px`} role="listbox" aria-label="Inserisci contenuto">
+      {#each actions as action, index}
+        <button id={`${menuId}-${index}`} type="button" role="option" disabled={saving && ['capture', 'record'].includes(action.id)} title={saving && ['capture', 'record'].includes(action.id) ? 'Attendere il salvataggio' : undefined} aria-selected={choice === index} onmousedown={event => event.preventDefault()} onclick={() => runAction(action.id)}>{action.label}</button>
+      {:else}<p role="status">Nessuna azione</p>{/each}
+    </div>
+  {/if}
+  {#if active('table')}
+  <div class="context-tools" role="group" aria-label={`Formattazione ${label}`}>
     <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.addRowAfter().run()}>Aggiungi riga</button>
     <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.addColumnAfter().run()}>Aggiungi colonna</button>
     <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteRow().run()}>Elimina riga</button>
     <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteColumn().run()}>Elimina colonna</button>
     <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteTable().run()}>Elimina tabella</button>
   </div>
+  {/if}
+  {#if linkError}<p role="alert">{linkError}</p>{/if}
   {#if pasteError}<p role="alert">{pasteError}</p>{/if}
   <div bind:this={element}></div>
 </div>
 
 <style>
-  button, input { font: inherit; padding: .4rem; margin: .15rem; max-width: 100%; box-sizing: border-box; }
-  label { display: block; }
-  [aria-pressed='true'] { background: #d9ebff; border: 2px solid #176599; }
-  :global(.rich-text .tiptap) { min-height: 8rem; padding: .6rem; border: 1px solid #777; background: white; overflow-wrap: anywhere; white-space: pre-wrap; }
-  :global(.rich-text .tiptap:focus-visible) { outline: 3px solid #176599; }
+  button { font: inherit; padding: .4rem; margin: .15rem; max-width: 100%; box-sizing: border-box; }
+  .rich-text { position: relative; }
+  .slash-menu { position: absolute; z-index: 5; max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; max-height: 18rem; overflow: auto; min-width: 12rem; }
+  .slash-menu button { display: block; width: calc(100% - .3rem); text-align: left; }
+  .slash-menu [aria-selected='true'] { background: var(--selection); }
+  .context-tools { display: none; }
+  .rich-text:focus-within .context-tools { display: block; }
+  :global(.rich-text .tiptap) { min-height: 2.5rem; padding: .1rem .6rem; border: 0; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; }
+  :global(.rich-text .tiptap:focus-visible) { outline: 1px solid #176599; }
   :global(.rich-text table) { border-collapse: collapse; table-layout: fixed; width: 100%; }
   :global(.rich-text td), :global(.rich-text th) { border: 1px solid #777; padding: .4rem; min-width: 2rem; }
-  :global(.rich-text .selectedCell) { background: #d9ebff; }
+  :global(.rich-text .selectedCell) { background: var(--selection); }
 </style>

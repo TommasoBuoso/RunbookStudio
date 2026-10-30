@@ -1,0 +1,200 @@
+[WebServer] $ vite preview --host 127.0.0.1 --port 1420 --strictPort
+
+Running 60 tests using 4 workers
+
+  ok  3 tests\ui\projects.spec.ts:384:1 › dark mode works when preference storage is unavailable (8.2s)
+  ok  1 tests\ui\projects.spec.ts:397:1 › startup stays minimal, creates an archive and restores its project list after restart (8.4s)
+  ok  4 tests\ui\projects.spec.ts:363:1 › dark mode covers the app and editor, persists and switches back (10.6s)
+  ok  6 tests\ui\projects.spec.ts:522:1 › capture slash waits for autosave without consuming the pending action (4.1s)
+  ok  5 tests\ui\projects.spec.ts:467:1 › blank writing surface hides help and slash inserts at the cursor without losing surrounding text (8.4s)
+  ok  7 tests\ui\projects.spec.ts:541:1 › slash headings keep h2/h3 semantics and optional fields do not leak to another step (7.9s)
+  ok  8 tests\ui\projects.spec.ts:566:1 › clean editor keeps publication actions after panels and verification in a native dialog (6.0s)
+  ok  2 tests\ui\projects.spec.ts:418:1 › panel borders resize adjacent panels without width sliders or content changes (19.4s)
+  ok  9 tests\ui\projects.spec.ts:600:1 › saving toast expires after five seconds without unblocking an unfinished save (3.8s)
+  ok 10 tests\ui\projects.spec.ts:621:1 › unavailable last archive offers selection and creation without opening a picker (3.4s)
+  ok 12 tests\ui\projects.spec.ts:658:55 › screenshot cancel leaves no incomplete block and restores editor (5.8s)
+  ok 13 tests\ui\projects.spec.ts:658:55 › screenshot failure leaves no incomplete block and restores editor (4.3s)
+  ok 14 tests\ui\projects.spec.ts:658:55 › screenshot stale leaves no incomplete block and restores editor (4.4s)
+  ok 11 tests\ui\projects.spec.ts:629:1 › capture returns to chosen insertion point, replaces chosen image and supports undo and reopen (7.7s)
+  ok 15 tests\ui\projects.spec.ts:676:36 › conflict suspends writes and reopens explicit local version (3.9s)
+  ok 16 tests\ui\projects.spec.ts:676:36 › conflict suspends writes and reopens explicit archive version (4.6s)
+  ok 18 tests\ui\projects.spec.ts:711:37 › reload with native dirty restores cached local work instead of deadlocking (4.8s)
+  ok 17 tests\ui\projects.spec.ts:697:1 › leave a conflict without discarding local recovery and reopen it from the list (5.5s)
+  ok 19 tests\ui\projects.spec.ts:711:37 › reload with native dirty restores durable local work instead of deadlocking (5.0s)
+  ok 20 tests\ui\projects.spec.ts:726:1 › command and warning controls insert between content, edit, reorder, undo and reopen safely (7.1s)
+  ok 24 tests\ui\projects.spec.ts:871:1 › pasted table presentation is normalized and merged cells cannot poison saved work (6.0s)
+  ok 25 tests\ui\projects.spec.ts:909:1 › tables pasted in lists or cells cannot poison unrelated saved edits (4.5s)
+  ok 21 tests\ui\projects.spec.ts:768:1 › published command copies offline in Edge and falls back to literal selection (16.1s)
+  ok 23 tests\ui\projects.spec.ts:845:1 › published choices and distinct error paths are explicit offline reader links in Edge (15.2s)
+  ok 27 tests\ui\projects.spec.ts:959:1 › legacy paragraph and inline code remain readable and editable without losing marks (4.1s)
+  ok 26 tests\ui\projects.spec.ts:939:1 › visual rich text preserves formatting through autosave, undo and reopen (5.3s)
+  ok 28 tests\ui\projects.spec.ts:975:1 › autosave of marked text does not move the typing caret (5.6s)
+  ok 29 tests\ui\projects.spec.ts:991:1 › accessible subheadings, lists, links and editable simple table survive reopening (7.2s)
+  ok 31 tests\ui\projects.spec.ts:1080:1 › choose archive, create, autosave metadata and text, reopen with stable identity (6.0s)
+  ok 30 tests\ui\projects.spec.ts:1057:1 › rich text typing groups undo and formatting after publication creates an unverified draft (9.2s)
+  ok 33 tests\ui\projects.spec.ts:1121:1 › save failure toast expires but retry retains local input and saves; cancelled picker leaves work (4.1s)
+  ok 32 tests\ui\projects.spec.ts:1104:1 › reload preserves native close protection when a subsequent save fails (6.2s)
+  ok 36 tests\ui\projects.spec.ts:1206:1 › resize all panels, toggle independently, and selected step actually scrolls in preview (5.0s)
+  ok 34 tests\ui\projects.spec.ts:1146:1 › compose steps and between-content text, reorder, undo metadata, reopen and navigate preview (9.4s)
+  ok 35 tests\ui\projects.spec.ts:1185:1 › undo after autosave keeps current server metadata; redo persists after reopening (8.0s)
+  ok 37 tests\ui\projects.spec.ts:1241:1 › confirm independent verification once, read-only while publishing, retry after reopen (7.5s)
+  ok 38 tests\ui\projects.spec.ts:1300:35 › undo after successful confirmation keeps authoritative metadata and creates a draft (8.3s)
+  ok 39 tests\ui\projects.spec.ts:1300:35 › undo after failed confirmation keeps authoritative metadata and creates a draft (9.4s)
+  ok 40 tests\ui\projects.spec.ts:1339:1 › manual withdrawal requires consent, shows errors, survives reopen and allows republication (6.2s)
+  ok 42 tests\ui\projects.spec.ts:1456:1 › unavailable publication on reopen retains verification and offers retry (7.3s)
+  ok 43 tests\ui\projects.spec.ts:1467:1 › replacement preserves versions without a prompt; separate cleanup warns about OneDrive (7.2s)
+  x  22 tests\ui\projects.spec.ts:806:1 › author imported and trimmed publication plays actual local MP4 offline in Edge (56.5s)
+  ok 41 tests\ui\projects.spec.ts:1406:1 › new operational blocks invalidate verification while incomplete drafts still reopen (12.0s)
+  ok 44 tests\ui\projects.spec.ts:1497:1 › legacy step and guide links and scalar error path are editable without manual JSON (5.1s)
+  ok 45 tests\ui\projects.spec.ts:1524:1 › choices reorder, remove, undo and persist incomplete or withdrawn destinations visibly (6.5s)
+  ok 46 tests\ui\projects.spec.ts:1612:1 › republishing B shows published A referencing it for coherence review, without automatic invalidation (6.7s)
+  ok 50 tests\ui\projects.spec.ts:1674:1 › unavailable selected video can be repaired from its retained original (5.1s)
+  ok 49 tests\ui\projects.spec.ts:1657:1 › pending trim range survives autosave of an unrelated video description (7.6s)
+  ok 48 tests\ui\projects.spec.ts:1571:1 › choice destinations retain identity through rename, deletion confirmation, undo and reopen (10.7s)
+  ok 52 tests\ui\projects.spec.ts:1727:1 › file and keyboard paste insert images at chosen positions with editable alt and undo (5.5s)
+  ok 51 tests\ui\projects.spec.ts:1690:1 › video errors and invalid intervals preserve content and stale file choosers never change the selected step (8.5s)
+  ok 54 tests\ui\projects.spec.ts:1777:1 › image coordinate controls map a CSS-scaled canvas to original pixels and prevent raster races (8.2s)
+  x  53 tests\ui\projects.spec.ts:1758:1 › image errors preserve work and a file chooser never follows a changed step (10.8s)
+  x  55 tests\ui\projects.spec.ts:1820:1 › arrow directions persist after reopen and rasterize actual arrowheads in every orientation on a private transparent layer (12.0s)
+  x  47 tests\ui\projects.spec.ts:1628:1 › video file imports at chosen position, plays, trims, reorders, undoes and reopens (31.2s)
+  ok 57 tests\ui\projects.spec.ts:1933:1 › image objects remain independently editable after apply, undo and reopen (7.6s)
+  ok 59 tests\ui\projects.spec.ts:2044:1 › cancel finalizes without insertion, blocks close while finalizing and preserves a durable recovery path (4.5s)
+  ok 56 tests\ui\projects.spec.ts:1871:1 › regenerated text and position pixels match the captured typed objects and reopened editor; deleting all clears the layer (25.9s)
+  ok 58 tests\ui\projects.spec.ts:1964:1 › record from chosen block, pause resume finish automatically returns a player with trim undo and reopen (16.3s)
+  ok 60 tests\ui\projects.spec.ts:2005:1 › failed recording association keeps file and immutable target reachable after close and reload (8.5s)
+
+
+  1) tests\ui\projects.spec.ts:806:1 › author imported and trimmed publication plays actual local MP4 offline in Edge 
+
+    Test timeout of 30000ms exceeded.
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results-editor\projects-author-imported-a-a16d3-l-local-MP4-offline-in-Edge\test-failed-2.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results-editor\projects-author-imported-a-a16d3-l-local-MP4-offline-in-Edge\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results-editor\projects-author-imported-a-a16d3-l-local-MP4-offline-in-Edge\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results-editor\projects-author-imported-a-a16d3-l-local-MP4-offline-in-Edge\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  2) tests\ui\projects.spec.ts:1628:1 › video file imports at chosen position, plays, trims, reorders, undoes and reopens 
+
+    Test timeout of 30000ms exceeded.
+
+    Error: locator.focus: Test timeout of 30000ms exceeded.
+    Call log:
+      - waiting for getByRole('group', { name: 'Blocco 2', exact: true })
+
+
+      52 |   const editor = block.locator('.tiptap');
+      53 |   if (await editor.count()) await editor.focus();
+    > 54 |   else await block.focus();
+         |                    ^
+      55 |   return block;
+      56 | }
+      57 |
+        at selectBlock (C:\Projects\RunbookStudio\tests\ui\projects.spec.ts:54:20)
+        at mediaField (C:\Projects\RunbookStudio\tests\ui\projects.spec.ts:65:3)
+        at C:\Projects\RunbookStudio\tests\ui\projects.spec.ts:1634:10
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results-editor\projects-video-file-import-fd6fb-reorders-undoes-and-reopens\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results-editor\projects-video-file-import-fd6fb-reorders-undoes-and-reopens\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results-editor\projects-video-file-import-fd6fb-reorders-undoes-and-reopens\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results-editor\projects-video-file-import-fd6fb-reorders-undoes-and-reopens\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  3) tests\ui\projects.spec.ts:1758:1 › image errors preserve work and a file chooser never follows a changed step 
+
+    Error: expect(locator).toContainText(expected) failed
+
+    Locator: getByRole('alert')
+    Expected substring: "Formato immagine non supportato"
+    Timeout: 5000ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toContainText" getByRole('alert') with timeout 5000ms
+      - waiting for getByRole('alert')
+
+
+      1763 |   await insert(page, 'image', 0, false);
+      1764 |   await (await chooser).setFiles({ name: 'fake.png', mimeType: 'image/png', buffer: Buffer.from('not an image') });
+    > 1765 |   await expect(page.getByRole('alert')).toContainText('Formato immagine non supportato');
+           |                                         ^
+      1766 |   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Lavoro valido');
+      1767 |   await expect(page.getByLabel(/Descrizione immagine/)).toHaveCount(0);
+      1768 |   chooser = page.waitForEvent('filechooser');
+        at C:\Projects\RunbookStudio\tests\ui\projects.spec.ts:1765:41
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results-editor\projects-image-errors-pres-630e4-ever-follows-a-changed-step\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results-editor\projects-image-errors-pres-630e4-ever-follows-a-changed-step\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results-editor\projects-image-errors-pres-630e4-ever-follows-a-changed-step\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results-editor\projects-image-errors-pres-630e4-ever-follows-a-changed-step\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4) tests\ui\projects.spec.ts:1820:1 › arrow directions persist after reopen and rasterize actual arrowheads in every orientation on a private transparent layer 
+
+    Error: expect(locator).not.toBeVisible() failed
+
+    Locator:  getByRole('region', { name: 'Oggetti immagine' })
+    Expected: not visible
+    Received: visible
+    Timeout:  5000ms
+
+    Call log:
+      - Expect "not toBeVisible" getByRole('region', { name: 'Oggetti immagine' }) with timeout 5000ms
+      - waiting for getByRole('region', { name: 'Oggetti immagine' })
+        13 × locator resolved to <section aria-label="Oggetti immagine">…</section>
+           - unexpected value "visible"
+
+
+      1846 |     await editor.getByRole('combobox', { name: 'Direzione freccia', exact: true }).selectOption(direction);
+      1847 |     await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+    > 1848 |     await expect(editor).not.toBeVisible();
+           |                              ^
+      1849 |     const raster = await page.evaluate(async ({ tip, tail }) => {
+      1850 |       const bytes = await (window as any).__TAURI_INTERNALS__.invoke('test_image_layer');
+      1851 |       const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+        at C:\Projects\RunbookStudio\tests\ui\projects.spec.ts:1848:30
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results-editor\projects-arrow-directions--6405f-a-private-transparent-layer\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results-editor\projects-arrow-directions--6405f-a-private-transparent-layer\error-context.md
+
+    attachment #3: trace (application/zip) ─────────────────────────────────────────────────────────
+    test-results-editor\projects-arrow-directions--6405f-a-private-transparent-layer\trace.zip
+    Usage:
+
+        npx playwright show-trace test-results-editor\projects-arrow-directions--6405f-a-private-transparent-layer\trace.zip
+
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  4 failed
+    tests\ui\projects.spec.ts:806:1 › author imported and trimmed publication plays actual local MP4 offline in Edge 
+    tests\ui\projects.spec.ts:1628:1 › video file imports at chosen position, plays, trims, reorders, undoes and reopens 
+    tests\ui\projects.spec.ts:1758:1 › image errors preserve work and a file chooser never follows a changed step 
+    tests\ui\projects.spec.ts:1820:1 › arrow directions persist after reopen and rasterize actual arrowheads in every orientation on a private transparent layer 
+  56 passed (2.8m)

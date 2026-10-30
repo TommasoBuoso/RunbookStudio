@@ -1346,9 +1346,14 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let html = read_source(&revision.join("index.html"), 8 * 1024 * 1024)?;
-    if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>")
-        || !generated_text_matches(&read_source(&revision.join("reader.js"), 1024 * 1024)?, include_bytes!("reader.js"))
-        || !generated_text_matches(&read_source(&revision.join("reader.css"), 1024 * 1024)?, include_bytes!("reader.css")) {
+    let script = read_source(&revision.join("reader.js"), 1024 * 1024)?;
+    let style = read_source(&revision.join("reader.css"), 1024 * 1024)?;
+    // Recognize complete shipped pairs, including publications made before the theme toggle.
+    let recognized_reader = [
+        (include_bytes!("reader.js").as_slice(), include_bytes!("reader.css").as_slice()),
+        (include_bytes!("reader.legacy.js").as_slice(), include_bytes!("reader.legacy.css").as_slice()),
+    ].iter().any(|(js, css)| generated_text_matches(&script, js) && generated_text_matches(&style, css));
+    if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>") || !recognized_reader {
         return Err("Pubblicazione corrente incompleta".into());
     }
     for name in names {

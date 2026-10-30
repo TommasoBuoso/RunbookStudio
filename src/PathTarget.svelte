@@ -36,5 +36,5 @@
 <style>
   label { display: grid; gap: .35rem; margin: .7rem 0; }
   select { font: inherit; padding: .6rem; max-width: 100%; }
-  [role='alert'] { color: #a00000; }
+  [role='alert'] { color: var(--error); }
 </style>

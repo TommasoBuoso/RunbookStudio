@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 
 // shortcut: decode only the publisher's five escapes; use a full DOM parser if its encoding changes.
 const entities = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
@@ -48,22 +49,58 @@ for (const [query, expected] of [
   assert.deepEqual(guides.filter(guide => !guide.hidden).map(guide => guide.dataset.title), expected);
 }
 
-const checkbox = { checked: true };
-let onPageShow;
-globalThis.window = {
-  addEventListener(type, listener) { assert.equal(type, "pageshow"); onPageShow = listener; },
-};
-globalThis.document = {
-  querySelectorAll(selector) {
-    if (selector === 'input[type="checkbox"]') return [checkbox];
-    assert.equal(selector, "button[data-copy]");
-    return [];
-  },
-};
-await import(pathToFileURL(join(process.argv[3], "reader.js")).href);
-assert.equal(typeof onPageShow, "function");
-onPageShow();
-assert.equal(checkbox.checked, false);
-checkbox.checked = true;
-onPageShow();
-assert.equal(checkbox.checked, false);
+const reader = await readFile(join(process.argv[3], "reader.js"), "utf8");
+for (const stored of [null, "light", "dark", "invalid", "blocked", "read-only"]) {
+  const checkbox = { checked: true };
+  let onPageShow, onClick, inserted;
+  const attributes = {};
+  const button = {
+    setAttribute(name, value) { attributes[name] = value; },
+    addEventListener(type, listener) { assert.equal(type, "click"); onClick = listener; },
+  };
+  const document = {
+    documentElement: { dataset: {} },
+    body: { prepend(element) { inserted = element; } },
+    createElement(tag) { assert.equal(tag, "button"); return button; },
+    querySelectorAll(selector) {
+      if (selector === 'input[type="checkbox"]') return [checkbox];
+      assert.equal(selector, "button[data-copy]");
+      return [];
+    },
+  };
+  let saved;
+  const context = {
+    document,
+    window: { addEventListener(type, listener) { assert.equal(type, "pageshow"); onPageShow = listener; } },
+    get localStorage() {
+      if (stored === "blocked") throw new Error("Storage blocked for file://");
+      return {
+        getItem(key) { assert.equal(key, "runbook-reader-theme"); return stored; },
+        setItem(key, value) {
+          assert.equal(key, "runbook-reader-theme");
+          if (stored === "read-only") throw new Error("Storage read-only");
+          saved = value;
+        },
+      };
+    },
+  };
+  runInNewContext(reader, context);
+  assert.equal(inserted, button);
+  assert.equal(button.type, "button");
+  assert.equal(button.textContent, "Modalità scura");
+  const initial = stored === "dark" ? "dark" : "light";
+  assert.equal(document.documentElement.dataset.theme, initial);
+  assert.equal(attributes["aria-pressed"], String(initial === "dark"));
+  onClick();
+  const toggled = initial === "dark" ? "light" : "dark";
+  assert.equal(document.documentElement.dataset.theme, toggled);
+  assert.equal(attributes["aria-pressed"], String(toggled === "dark"));
+  if (stored !== "blocked" && stored !== "read-only") assert.equal(saved, toggled);
+  onClick();
+  assert.equal(document.documentElement.dataset.theme, initial);
+  onPageShow();
+  assert.equal(checkbox.checked, false);
+  checkbox.checked = true;
+  onPageShow();
+  assert.equal(checkbox.checked, false);
+}

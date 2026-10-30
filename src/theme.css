@@ -1,0 +1,28 @@
+:root {
+  --text: #172b4d;
+  --page: #f4f6f9;
+  --surface: white;
+  --muted: #f3f5f7;
+  --selection: #d9ebff;
+  --error: #a00000;
+  --warning-bg: #fff4ce;
+  --warning-text: #382600;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --text: white;
+  --page: black;
+  --surface: black;
+  --muted: #171717;
+  --selection: #173b5c;
+  --error: #ff9b9b;
+  --warning-bg: #302400;
+  --warning-text: white;
+}
+html[data-theme='dark'] :is(input, textarea, select, button, dialog) {
+  background-color: var(--surface);
+  color: var(--text);
+}
+html[data-theme='dark'] a { color: #9dcbff; }
+html[data-theme='dark'] :focus-visible { outline: 2px solid #9dcbff; outline-offset: 2px; }
+html[data-theme='dark'] :disabled { opacity: .6; }

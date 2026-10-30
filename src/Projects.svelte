@@ -2,12 +2,14 @@
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { onDestroy, onMount } from 'svelte';
   import type { Area } from './area-selection';
-  import type { ArchiveView, Project, ProjectSummary, Document, PublicationStatus, Target, GuideOption } from './projects';
+  import type { ArchiveView, Project, ProjectSummary, Document, Block, PublicationStatus, Target, GuideOption } from './projects';
   import RichText from './RichText.svelte';
+  import type { EditorAction } from './editor-actions';
   import PathTarget from './PathTarget.svelte';
   import ImageEditor from './ImageEditor.svelte';
   import VideoEditor from './VideoEditor.svelte';
   import Recording from './Recording.svelte';
+  let { theme = 'light' }: { theme?: 'light' | 'dark' } = $props();
   let editingImage = $state<number | null>(null);
 
   type Content = Pick<Project, 'title' | 'tags' | 'authors' | 'maintainer' | 'steps'>;
@@ -40,6 +42,44 @@
   let authors = $state('');
   let selected = $state('');
   const step = $derived(project?.steps.find(s => s.id === selected));
+  const draftIds = new Map<string, string>();
+  // shortcut: text selection stays within each block; use one document editor if cross-block selection is needed.
+  const editorEntries = $derived.by(() => {
+    if (!step) return [];
+    const entries: { block: Block; index: number; draft: boolean }[] = [];
+    const gap = (index: number) => {
+      const key = `${step.id}:${index}`;
+      if (!draftIds.has(key)) draftIds.set(key, `testo-${crypto.randomUUID()}`);
+      entries.push({ index, draft: true, block: {
+        type: 'text', id: draftIds.get(key), document: { type: 'doc', content: [] },
+      } });
+    };
+    step.blocks.forEach((block, index) => {
+      if (block.type !== 'text' && step.blocks[index - 1]?.type !== 'text') gap(index);
+      entries.push({ block, index, draft: false });
+    });
+    if (step.blocks.at(-1)?.type !== 'text') gap(step.blocks.length);
+    return entries;
+  });
+  let showExpected = $state(false);
+  let showErrorPath = $state(false);
+  $effect(() => {
+    selected;
+    showExpected = false;
+    showErrorPath = false;
+  });
+
+  function focusBlock(index: number, direction = 1, stored = false) {
+    requestAnimationFrame(() => {
+      if (index < 0) { document.querySelector<HTMLElement>('.step-title')?.focus(); return; }
+      const article = stored ? document.querySelector<HTMLElement>(`.writing-surface article[data-block-index="${index}"][data-draft="false"]`)
+        : document.querySelectorAll<HTMLElement>('.writing-surface article')[index];
+      article?.focus();
+      const fields = article?.querySelectorAll<HTMLElement>('.tiptap, input, textarea, button, select');
+      const field = direction < 0 ? fields?.[fields.length - 1] : fields?.[0];
+      field?.focus();
+    });
+  }
   let past = $state<Content[]>([]);
   let future = $state<Content[]>([]);
   let checkpoint: Content;
@@ -250,6 +290,7 @@
     sessionStorage.removeItem(localKey);
     protectClose(false);
     recovery = { available: false, conflict: false };
+    focusBlock(target.index, 1, true);
   }
 
   async function importVideo(file: File | undefined, target: ImageTarget | null) {
@@ -319,6 +360,14 @@
     else { editorWidth = left; previewWidth = total - left; }
   }
   let preview = $state('');
+  const imageSources = $derived.by(() => {
+    if (!step || !preview) return [];
+    const html = new DOMParser().parseFromString(preview, 'text/html');
+    return Array.from(html.getElementById(step.id)?.querySelectorAll('img') ?? []).map(image => {
+      const source = image.getAttribute('src') ?? '';
+      return source.startsWith('data:image/png;base64,') ? source : '';
+    });
+  });
   let previewError = $state('');
   let guides = $state<GuideOption[]>([]);
   let guideError = $state('');
@@ -351,6 +400,7 @@
 
   function load(value: Project) {
     generation++;
+    draftIds.clear();
     editingImage = null;
     // Legacy blocks gain identities in memory; opening alone never rewrites a source.
     for (const step of value.steps) for (const block of step.blocks) {
@@ -450,17 +500,30 @@
     changed();
   }
 
-  function addText(index: number) {
-    addBlock(index, 'text');
-  }
-
-  function addBlock(index: number, type: 'text' | 'command' | 'warning' | 'choice') {
-    if (!step) return;
-    step.blocks.splice(index, 0, type === 'text'
-      ? { type, id: `testo-${crypto.randomUUID()}`, document: { type: 'doc', content: [] } }
-      : type === 'command' ? { type, label: '', text: '' }
-      : type === 'choice' ? { type, alternatives: [{ label: '', target: null }] } : { type, text: '' });
+  function insertAction(index: number, draft: boolean, action: EditorAction, before: Document, after: Document) {
+    if (!step || editingBlocked) return;
+    const current = editorEntries.find(entry => entry.index === index && entry.draft === draft)?.block;
+    if (current?.type !== 'text') return;
+    if (draft) draftIds.delete(`${step.id}:${index}`);
+    const text = (document: Document): Block => ({ type: 'text', id: `testo-${crypto.randomUUID()}`, document });
+    const blocks: Block[] = [];
+    if (before.content.length) blocks.push({ ...current, document: before });
+    const position = index + blocks.length;
+    if (action === 'command') blocks.push({ type: 'command', label: '', text: '' });
+    if (action === 'warning') blocks.push({ type: 'warning', text: '' });
+    if (action === 'choice') blocks.push({ type: 'choice', alternatives: [{ label: '', target: null }] });
+    if (after.content.length) blocks.push(text(after));
+    step.blocks.splice(index, draft ? 0 : 1, ...blocks);
     changed();
+    if (action === 'image') chooseImage(position);
+    else if (action === 'capture') void chooseCapture(position);
+    else if (action === 'video') chooseVideo(position);
+    else if (action === 'record') void chooseRecording(position).catch(cause => error = String(cause));
+    else if (action === 'expected' || action === 'error') {
+      if (action === 'expected') showExpected = true;
+      else showErrorPath = true;
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(action === 'expected' ? '[aria-label="Risultato atteso"]' : '[aria-label="Percorso di errore"] select')?.focus());
+    } else focusBlock(position, 1, true);
   }
 
   async function copyCommand(button: HTMLButtonElement) {
@@ -476,9 +539,18 @@
     }
   }
 
-  function changeText(index: number, document: Document, typing: boolean) {
-    const block = step?.blocks[index];
-    if (block?.type !== 'text' || editingBlocked) return;
+  function changeText(index: number, document: Document, typing: boolean, draft = false) {
+    if (!step || editingBlocked) return;
+    if (draft) {
+      const entry = editorEntries.find(entry => entry.index === index && entry.draft);
+      const id = entry?.block.type === 'text' ? entry.block.id : `testo-${crypto.randomUUID()}`;
+      draftIds.delete(`${step.id}:${index}`);
+      step.blocks.splice(index, 0, { type: 'text', id, document });
+      changed(true, typing ? id : '');
+      return;
+    }
+    const block = step.blocks[index];
+    if (block?.type !== 'text') return;
     // Tiptap supplies a fresh immutable tree: reuse the rest of the checkpoint instead of cloning the project per key.
     const next = { ...checkpoint, steps: checkpoint.steps.map(item => item.id === step!.id
       ? { ...item, blocks: item.blocks.map((value, position) => position === index && value.type === 'text' ? { ...value, document } : value) }
@@ -488,6 +560,7 @@
   }
 
   function scrollPreview() {
+    if (frame?.contentDocument) frame.contentDocument.documentElement.dataset.theme = theme;
     frame?.contentDocument?.getElementById(selected)?.scrollIntoView({ block: 'start' });
   }
 
@@ -828,31 +901,34 @@
         {@render panelBorder('steps', 'Ridimensiona passaggi ed editor')}
       {/if}
       <div class="editor" aria-label="Editor guida">
+        {@render editorHelp()}
         <fieldset disabled={editingBlocked}>
           <legend>Contenuti e metadati</legend>
           <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; changed(); }} /></label>
           <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
           <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
           <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
-          <p>Attribuzioni dichiarative. Per la pubblicazione attuale usare identificativi minuscoli, numeri e trattini per le persone.</p>
+
           {#if !showSteps}<button onclick={addStep}>Aggiungi passaggio</button>{/if}
           {#if step}
-            <h3>Passaggio selezionato</h3>
-            <p>Immagini: PNG statico, massimo 64 MiB compressi/decodificati e 16384 pixel per lato. JPEG, SVG e PNG animati non supportati.</p>
-            <p>Video: MP4 H.264 con audio AAC opzionale, decodificabile da Windows; copia normalizzata MP4 per Edge offline. Massimo 64 MiB per file codificato, nessun limite di durata. Altri contenitori e codec non supportati.</p>
-            <label>Titolo passaggio <input value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; changed(); }} /></label>
-            {@render imageControls(0, 'prima dei contenuti')}
-            <button onclick={() => addText(0)}>Aggiungi testo prima dei contenuti</button>
-            <button onclick={() => addBlock(0, 'command')}>Aggiungi comando prima dei contenuti</button>
-            <button onclick={() => addBlock(0, 'warning')}>Aggiungi avviso prima dei contenuti</button>
-            <button onclick={() => addBlock(0, 'choice')}>Aggiungi scelta prima dei contenuti</button>
-            {#each step.blocks as block, index (block.type === 'text' ? block.id : index)}
-              <article class:warning={block.type === 'warning'} aria-label={`Blocco ${index + 1}`}>
+            <section class="writing-surface" aria-label="Passaggio selezionato" onpaste={event => {
+              if (!event.clipboardData?.files.length) return;
+              const article = (event.target as HTMLElement).closest('article');
+              const index = article ? Number(article.dataset.blockIndex) : -1;
+              pasteImage(event, Math.min(index + (article?.dataset.draft === 'true' ? 0 : 1), step.blocks.length));
+            }}>
+            <input class="step-title" aria-label="Titolo passaggio" value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; changed(); }} />
+            {#each editorEntries as { block, index, draft }, position (block.type === 'text' ? block.id : index)}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard focus reveals block editing controls.) -->
+              <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} tabindex={block.type === 'text' ? undefined : 0} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
                 {#if block.type === 'text'}
-                  <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked}
-                    onchange={(document, typing) => changeText(index, document, typing)} onhistory={history} />
+                  <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked} {saving}
+                    onchange={(document, typing) => changeText(index, document, typing, draft)} onhistory={history}
+                    oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
-                  <h4>Immagine PNG</h4>
+                  {@const source = imageSources[step.blocks.slice(0, index).filter(item => item.type === 'image' || item.type === 'editedimage').length]}
+                  {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<h4>Immagine PNG {block.alt}</h4>{/if}
+                  <div class="media-controls">
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
                     <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
@@ -860,18 +936,19 @@
                   {/if}
                   <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
                   <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
-                  <p>Descrivere il contenuto per chi non vede l’immagine. Obbligatorio per pubblicare; la bozza può essere incompleta.</p>
+                  </div>
                 {:else if block.type === 'video' || block.type === 'editedvideo'}
-                  <h4>Video MP4</h4>
+                  <h4>Video MP4 {block.alt}</h4>
+                  <div class="media-controls">
                   <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `video-alt-${selected}-${index}`); }} /></label>
-                  <p>Descrivere la dimostrazione; le istruzioni operative essenziali devono essere anche nel testo.</p>
                   <VideoEditor {block} projectId={project.id} disabled={saving} ontrim={(start, end) => trimVideo(index, start, end)} />
+                  </div>
                 {:else if block.type === 'command'}
-                  <h4>Comando — solo testo, mai eseguito</h4>
+                  <h4>Comando</h4>
                   <label>Etichetta comando {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(true, `label-${selected}-${index}`); }} /></label>
                   <label>Testo comando {index + 1} <textarea class="command" rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `command-${selected}-${index}`); }}></textarea></label>
                   <button type="button" onclick={event => copyCommand(event.currentTarget)}>Copia comando</button>
-                  <p role="status">Puoi sempre selezionare il testo e premere Ctrl+C. Nessuna esecuzione automatica.</p>
+                  <p role="status"></p>
                 {:else if block.type === 'warning'}
                   <h4>Avviso</h4>
                   <label>Testo avviso {index + 1} <textarea rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `warning-${selected}-${index}`); }}></textarea></label>
@@ -894,19 +971,17 @@
                     step.blocks[index] = { type: 'choice', alternatives: [{ label: block.label, target }] }; changed();
                   }} />
                 {/if}
-                <div>
+                {#if !draft}
+                <div class="block-controls">
                   <button aria-label={`Sposta blocco ${index + 1} su`} disabled={index === 0} onclick={() => move(step.blocks, index, -1)}>↑</button>
                   <button aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === step.blocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
                   <button aria-label={`Elimina blocco ${index + 1}`} onclick={() => { step.blocks.splice(index, 1); changed(); }}>Elimina</button>
                 </div>
+                {/if}
               </article>
-              {@render imageControls(index + 1, `dopo blocco ${index + 1}`)}
-              <button onclick={() => addText(index + 1)}>Aggiungi testo dopo blocco {index + 1}</button>
-              <button onclick={() => addBlock(index + 1, 'command')}>Aggiungi comando dopo blocco {index + 1}</button>
-              <button onclick={() => addBlock(index + 1, 'warning')}>Aggiungi avviso dopo blocco {index + 1}</button>
-              <button onclick={() => addBlock(index + 1, 'choice')}>Aggiungi scelta dopo blocco {index + 1}</button>
             {/each}
-            <h4>Percorso di errore facoltativo</h4>
+            {#if showErrorPath || step.error_path || step.alternative !== null}
+            <h4>Percorso di errore</h4>
             <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { step.error_path = target; changed(); }} />
             {#if step.alternative !== null}
               <p>Percorso di errore legacy conservato. Modificarlo lo converte nel nuovo percorso distinto.</p>
@@ -915,7 +990,11 @@
                 step.error_path = target; step.alternative = null; changed();
               }} />
             {/if}
-            <label>Risultato atteso <textarea rows="3" value={step.expected} oninput={event => { if (step) step.expected = event.currentTarget.value; changed(); }}></textarea></label>
+            {/if}
+            {#if showExpected || step.expected}
+            <label>Risultato atteso <textarea aria-label="Risultato atteso" rows="3" value={step.expected} oninput={event => { if (step) step.expected = event.currentTarget.value; changed(); }}></textarea></label>
+            {/if}
+            </section>
           {:else}
             <p>Nessun passaggio. Aggiungi un passaggio per iniziare.</p>
           {/if}
@@ -1010,19 +1089,25 @@
   ></button>
 {/snippet}
 
+{#snippet editorHelp()}
+  <details class="editor-help">
+    <summary aria-label="Guida editor">?</summary>
+    <div>
+      <p>/ a inizio riga vuota: cerca contenuti; ↑/↓ e Invio: scegli; Esc: chiudi.</p>
+      <p>Ctrl/Cmd+B: grassetto; Ctrl/Cmd+I: corsivo; Ctrl/Cmd+K: link (vuoto per rimuovere); Ctrl/Cmd+Z: annulla; Ctrl/Cmd+Shift+Z: ripristina. Ctrl/Cmd+Shift+7/8: elenchi. I controlli delle tabelle appaiono selezionando una cella.</p>
+      <p>Ctrl/Cmd+V: incolla un’immagine PNG dopo l’elemento corrente. Seleziona un elemento per modificarlo.</p>
+      <p>PNG statico: massimo 64 MiB compressi/decodificati, 16384 pixel per lato. JPEG, SVG e PNG animati non supportati.</p>
+      <p>MP4 H.264, audio AAC opzionale, decodificabile da Windows; copia normalizzata per Edge offline. Massimo 64 MiB per file codificato, nessun limite di durata.</p>
+    </div>
+  </details>
+{/snippet}
+
 {#snippet notification()}
   {#if notice}
     <p class="notification" role={notice.error ? 'alert' : 'status'}>{notice.text}</p>
   {/if}
 {/snippet}
 
-{#snippet imageControls(index: number, position: string)}
-  <button disabled={saving} onclick={() => chooseRecording(index).catch(cause => error = String(cause))}>Registra video {position}</button>
-  <button disabled={saving} onclick={() => chooseVideo(index)}>Importa video {position}</button>
-  <button onclick={() => chooseImage(index)}>Importa immagine {position}</button>
-  <button disabled={saving} onclick={() => chooseCapture(index)}>Cattura immagine {position}</button>
-  <label>Incolla immagine {position}<textarea rows="1" readonly placeholder="Copia un’immagine PNG e premi Ctrl+V qui" onpaste={event => pasteImage(event, index)}></textarea></label>
-{/snippet}
 <dialog bind:this={recordingDialog} aria-label="Registra video nel passaggio" oncancel={event => event.preventDefault()}>
   {#if recordingTarget}
     <p>Destinazione: {recordingTarget.project} · {recordingTarget.step} · posizione {recordingTarget.index + 1}. Termina e salva inserisce automaticamente il video qui. Gli originali restano conservati.</p>
@@ -1049,7 +1134,7 @@
 <style>
   section { padding-bottom: 2rem; }
   .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
-  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: white; color: #222; box-shadow: 0 .2rem .8rem #0003; }
+  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
   .panels { display: grid; overflow-x: auto; }
   .panels > :not(.panel-border) { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
   .panels > .panel-border { width: 8px; margin: 0 -4px; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 1; }
@@ -1063,11 +1148,23 @@
   button { font: inherit; padding: .5rem; margin: .2rem; overflow-wrap: anywhere; }
   ol { padding-left: 1.25rem; }
   [aria-current='step'] { font-weight: bold; border: 2px solid #176599; }
-  article { border: 1px solid #aaa; padding: .5rem; }
-  .warning { border: 2px solid #805000; border-left-width: .5rem; background: #fff4ce; color: #382600; }
+  article { border: 0; padding: .1rem 0; }
+  .writing-surface { position: relative; background: var(--surface); padding: 1rem; margin-top: 1rem; border: 1px solid #aaa; }
+  .step-title { width: calc(100% - 2rem); border: 0; font-size: 1.5rem; font-weight: bold; }
+  .editor-help { position: fixed; top: 4rem; right: 1rem; z-index: 10; }
+  .editor-help summary { cursor: pointer; padding: .25rem .5rem; }
+  .editor-help div { position: absolute; right: 0; background: var(--surface); padding: .75rem; border: 1px solid #777; width: min(22rem, 65vw); }
+  .editor { position: relative; }
+  .inline-image { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
+  .block-controls, .media-controls { display: none; }
+  .writing-surface article:not(:focus-within):not(.image-editing) :is(button, [role='status']) { display: none; }
+  article:focus-within > .block-controls, article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
+  article:focus-visible { outline: 2px solid #176599; }
+  .media { background: var(--muted); padding: .5rem; }
+  .warning { border: 2px solid #805000; border-left-width: .5rem; background: var(--warning-bg); color: var(--warning-text); }
   .command { font-family: monospace; white-space: pre-wrap; }
-  iframe { width: 100%; height: 62vh; border: 0; background: white; }
+  iframe { width: 100%; height: 62vh; border: 0; background: var(--surface); }
   [role='status'] { font-weight: 700; }
-  [role='alert'] { color: #a00000; }
+  [role='alert'] { color: var(--error); }
   small { overflow-wrap: anywhere; }
 </style>

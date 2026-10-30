@@ -113,6 +113,60 @@ fn catalogs_from_lf_and_crlf_builds_can_be_republished_and_cleaned() {
 }
 
 #[test]
+fn pre_theme_catalogs_can_be_recovered_cleaned_and_republished() {
+    for ending in ["\n", "\r\n"] {
+        let root = TempDir::new().unwrap();
+        let source = project(root.path(), "guida-a", "Guida precedente al tema");
+        let catalog = root.path().join("catalogo");
+        publish_to_catalog(&source, &catalog).unwrap();
+        let current = current_guide(&catalog, "guida-a");
+        for (name, legacy) in [
+            ("reader.js", include_str!("../src/reader.legacy.js")),
+            ("reader.css", include_str!("../src/reader.legacy.css")),
+        ] {
+            fs::write(current.with_file_name(name), legacy.replace("\r\n", "\n").replace('\n', ending)).unwrap();
+        }
+        let before = snapshot(&catalog);
+        recover_catalog(&catalog).unwrap();
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        assert_eq!(snapshot(&catalog), before);
+        publish_to_catalog(&source, &catalog).unwrap();
+        assert_ne!(current_guide(&catalog, "guida-a"), current);
+        assert_eq!(fs::read(current_guide(&catalog, "guida-a").with_file_name("reader.js")).unwrap(), include_bytes!("../src/reader.js"));
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        assert!(!current.exists());
+    }
+}
+
+#[test]
+fn reader_validation_rejects_mixed_pairs_and_modified_assets_without_writes() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let current = current_guide(&catalog, "guida-a");
+    let new_js = include_str!("../src/reader.js");
+    let new_css = include_str!("../src/reader.css");
+    let old_js = include_str!("../src/reader.legacy.js");
+    let old_css = include_str!("../src/reader.legacy.css");
+    for (js, css) in [
+        (old_js.to_owned(), new_css.to_owned()),
+        (new_js.to_owned(), old_css.to_owned()),
+        (format!("{new_js}\nalert('foreign')"), new_css.to_owned()),
+        (format!("{old_js}\nalert('foreign')"), old_css.to_owned()),
+        (new_js.to_owned(), format!("{new_css}\nbody {{ display: none; }}")),
+        (old_js.to_owned(), format!("{old_css}\nbody {{ display: none; }}")),
+    ] {
+        fs::write(current.with_file_name("reader.js"), js).unwrap();
+        fs::write(current.with_file_name("reader.css"), css).unwrap();
+        let before = snapshot(&catalog);
+        assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+        assert!(publish_to_catalog(&source, &catalog).is_err());
+        assert_eq!(snapshot(&catalog), before);
+    }
+}
+
+#[test]
 fn stable_cross_guide_reference_reaches_new_publication_without_republishing_caller() {
     let root = TempDir::new().unwrap();
     let b = project(root.path(), "guida-b", "Destinazione originale");

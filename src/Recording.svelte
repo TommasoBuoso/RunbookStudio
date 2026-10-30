@@ -184,14 +184,14 @@
 </section>
 
 <style>
-  section { font: 16px system-ui, sans-serif; color: #172b4d; }
+  section { font: 16px system-ui, sans-serif; color: var(--text); }
   fieldset { margin: 1rem 0; display: grid; gap: .7rem; }
   label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
   input, select, button { font: inherit; }
   input[type='number'] { width: 8rem; }
   button { padding: .45rem .7rem; cursor: pointer; }
   .area, .controls { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
-  [role='alert'] { color: #a00000; overflow-wrap: anywhere; }
+  [role='alert'] { color: var(--error); overflow-wrap: anywhere; }
   code { overflow-wrap: anywhere; }
   .compact p { margin: .3rem 0; }
 </style>

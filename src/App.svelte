@@ -5,8 +5,19 @@
   import Overlay from './Overlay.svelte';
   import Toolbar from './Toolbar.svelte';
   import AreaSelection from './AreaSelection.svelte';
+  import './theme.css';
 
   const view = new URLSearchParams(location.search).get('view');
+
+  let dark = $state(false);
+  try { dark = localStorage.getItem('runbook-theme') === 'dark'; } catch { /* Storage may be disabled. */ }
+  $effect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  });
+  function toggleTheme() {
+    dark = !dark;
+    try { localStorage.setItem('runbook-theme', dark ? 'dark' : 'light'); } catch { /* The toggle still works without storage. */ }
+  }
 
   let busy = $state(false);
   let published = $state('');
@@ -47,6 +58,10 @@
   }
 </script>
 
+{#snippet themeButton()}
+  <button class="theme-toggle" type="button" aria-pressed={dark} onclick={toggleTheme}>Modalità scura</button>
+{/snippet}
+
 {#if view === 'area-selection'}
   <AreaSelection />
 {:else if view === 'overlay'}
@@ -58,6 +73,7 @@
 {:else if view === 'sample'}
 <div class="application">
 <main>
+  {@render themeButton()}
   <h1>RunbookStudio</h1>
   <Recording />
   <h2>Ripubblicazione sicura · ticket #4</h2>
@@ -94,8 +110,9 @@
 {:else}
   <div class="application">
     <main class="authoring">
+      {@render themeButton()}
       <h1>RunbookStudio</h1>
-      <Projects />
+      <Projects theme={dark ? 'dark' : 'light'} />
       <details><summary>Registratore video</summary><Recording /></details>
       <p><a href="?view=sample">Strumenti del catalogo campione</a></p>
     </main>
@@ -103,12 +120,13 @@
 {/if}
 
 <style>
-  :global(body) { font-family: system-ui, sans-serif; margin: 0; color: #172b4d; }
-  .application { min-height: 100vh; background: #f4f6f9; }
+  :global(body) { font-family: system-ui, sans-serif; margin: 0; color: var(--text); }
+  .application { min-height: 100vh; background: var(--page); }
+  .theme-toggle { float: right; }
   .monitor-number { height: 100vh; display: grid; place-items: center; background: #172b4d; color: white; font-size: 96px; font-weight: 700; box-shadow: inset 0 0 0 4px white; }
   main { max-width: 52rem; padding: 2rem; margin: auto; }
   .authoring { max-width: 100rem; padding: 1rem; }
   button { font: inherit; padding: .8rem 1.2rem; cursor: pointer; }
-  pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; background: white; padding: 1rem; }
-  [role='alert'] { color: #a00000; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; background: var(--surface); padding: 1rem; }
+  [role='alert'] { color: var(--error); }
 </style>
