@@ -64,6 +64,16 @@
     catch (cause) { recordingRecoveryError = String(cause); }
   }
 
+  async function deleteRecording(id: string) {
+    if (blocked || !window.confirm('Eliminare definitivamente i file di questa registrazione recuperabile? I video già inseriti nelle guide non saranno modificati.')) return;
+    busy = true;
+    try {
+      await invoke('delete_recording_recovery', { id, confirmed: true });
+      await refreshRecordings();
+    } catch (cause) { recordingRecoveryError = String(cause); }
+    finally { busy = false; }
+  }
+
   async function chooseRecording(index: number) {
     const target = captureImageTarget(index);
     if (!target || saving) return;
@@ -582,11 +592,11 @@
     }
   }
 
-  async function chooseArchive() {
+  async function chooseArchive(create = false) {
     busy = true;
     error = '';
     try {
-      const selected = await invoke<ArchiveView | null>('choose_archive');
+      const selected = await invoke<ArchiveView | null>('choose_archive', { create });
       if (selected) { archive = selected.root; projects = selected.projects; project = null; }
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
@@ -707,14 +717,22 @@
   }} />
 
 <section aria-label="Progetti della guida">
-  <h2>Archivio delle guide</h2>
-  <section aria-label="Recupero registrazioni">
+  <button disabled={blocked} onclick={() => chooseArchive()}>Scegli archivio</button>
+  {#if !archive}<button disabled={blocked} onclick={() => chooseArchive(true)}>Crea archivio</button>{/if}
+  {#if archive}<button disabled={blocked} onclick={() => open()}>Nuova guida</button>{/if}
+  {#if recordingRecoveryError && !recordingRecoveries.length}
+    <p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>
+  {/if}
+  {#if recordingRecoveries.length}
+  <details aria-label="Recupero registrazioni">
+    <summary>Registrazioni da recuperare ({recordingRecoveries.length})</summary>
     <button disabled={busy} onclick={refreshRecordings}>Aggiorna recupero registrazioni</button>
     {#if recordingRecoveryError}<p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>{/if}
     {#each recordingRecoveries as item (item.id)}
       <p>Dati di recupero registrazione: <code>{item.path}</code> · Destinazione originaria: {item.target}</p>
       <p>{item.finalized ? 'Finalizzata: riprovare l’associazione soltanto alla destinazione originaria invariata, oppure importare questo file nel blocco desiderato.' : 'Finalizzazione non confermata: il filmato potrebbe essere incompleto o assente. Conservare la cartella e destinazione.json; non considerare il file una registrazione riuscita.'}</p>
       <button disabled={blocked || !item.finalized} onclick={() => retryRecording(item.id)}>Riprova associazione {item.id}</button>
+      <button disabled={blocked} onclick={() => deleteRecording(item.id)}>Elimina recupero {item.id}</button>
       {#if item.finalized && item.duration_ms}
         <fieldset disabled={blocked}>
           <legend>Seleziona un taglio prima dell’associazione (massimo 64 MiB)</legend>
@@ -725,15 +743,14 @@
         </fieldset>
       {/if}
     {/each}
-  </section>
-  <button disabled={blocked} onclick={chooseArchive}>Scegli archivio</button>
-  <button disabled={!archive || blocked} onclick={() => open()}>Nuova guida</button>
+  </details>
+  {/if}
   {#if archive}
     <p>{archive}</p>
     <p>Sorgenti in progetti/ · Pubblicazioni in pubblicato/. Il salvataggio non pubblica.</p>
   {/if}
   {#if error}
-    <p role="alert">Errore: {error}. Il lavoro locale resta nell’editor. Non eliminare sorgenti o catalogo; gli aggiornamenti di catalogo interrotti vengono recuperati alla riapertura dell’archivio dopo aver corretto la causa.</p>
+    <p role="alert">Errore: {error}{#if archive}. Il lavoro locale resta nell’editor. Non eliminare sorgenti o catalogo; gli aggiornamenti di catalogo interrotti vengono recuperati alla riapertura dell’archivio dopo aver corretto la causa.{/if}</p>
     {#if project && dirty && !recovery.conflict}<button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>{/if}
   {/if}
   {#if project}

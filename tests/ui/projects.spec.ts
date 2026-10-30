@@ -23,9 +23,10 @@ test.beforeEach(async ({ page }) => {
     const stored = JSON.parse(sessionStorage.getItem('mock-projects') || '{"projects":[],"opened":"","recovery":null}');
     const projects = new Map<string, any>(stored.projects);
     let opened = stored.opened;
+    let archiveSelected = !!stored.archiveSelected;
     let recovery: any = stored.recovery;
     let conflict = false;
-    const persist = () => sessionStorage.setItem('mock-projects', JSON.stringify({ projects: [...projects], opened, recovery }));
+    const persist = () => sessionStorage.setItem('mock-projects', JSON.stringify({ projects: [...projects], opened, recovery, archiveSelected }));
     let fail = false;
     let cancel = false;
     let legacy = false;
@@ -92,7 +93,14 @@ test.beforeEach(async ({ page }) => {
         }
         if (command === 'recording_recovery') return recordingTarget && ['failed', 'cancelled'].includes(recording.phase) ? [{ id: 'sessione-1', path: recording.path, target: `${recordingTarget.projectId} · ${recordingTarget.stepId} · revisione ${recordingTarget.revision}`, finalized: true, duration_ms: 2000 }] : [];
         if (command === 'retry_project_recording') { throw new Error('Destinazione originaria modificata; importare il file conservato nel blocco desiderato'); }
-        if (command === 'resume_projects') return opened ? { archive: { root: 'C:\\Archivio', projects: [...projects.values()].map(p => ({ id: p.id, title: p.title, error: null })) }, project: structuredClone(projects.get(opened)), dirty: !await (window as any).__nativeCanClose() } : null;
+        if (command === 'delete_recording_recovery') {
+          if (!args.confirmed || args.id !== 'sessione-1') throw new Error('Eliminazione non confermata');
+          recordingTarget = null; persistRecording(); return;
+        }
+        if (command === 'resume_projects') {
+          if (sessionStorage.getItem('mock-archive-unavailable')) throw 'Ultimo archivio non disponibile';
+          return archiveSelected ? { archive: { root: 'C:\\Archivio', projects: [...projects.values()].map(p => ({ id: p.id, title: p.title, error: null })) }, project: opened ? structuredClone(projects.get(opened)) : null, dirty: !await (window as any).__nativeCanClose() } : null;
+        }
         if (command === 'project_recovery') return { available: !!recovery, conflict: !!recovery && conflict };
         if (command === 'leave_recovered_project') { if (!recovery) throw new Error('Nessun recupero'); opened = ''; persist(); return; }
         if (command === 'test_conflict') { conflict = true; return; }
@@ -103,6 +111,7 @@ test.beforeEach(async ({ page }) => {
         }
         if (command === 'choose_archive') {
           if (cancel) { cancel = false; return null; }
+          archiveSelected = true; opened = ''; persist();
           return { root: 'C:\\Archivio', projects: [...projects.values()].map(p => ({ id: p.id, title: p.title, error: null })) };
         }
         if (command === 'list_projects') return [...projects.values()].map(p => ({ id: p.id, title: p.title, error: null }));
@@ -266,6 +275,35 @@ test.beforeEach(async ({ page }) => {
     };
   });
   await page.goto('/');
+});
+
+test('startup stays minimal, creates an archive and restores its project list after restart', async ({ page }) => {
+  await expect(page.getByRole('heading', { name: 'RunbookStudio', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Archivio delle guide' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Aggiorna recupero registrazioni' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Nuova guida', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Crea archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Ultimo lavoro');
+  await expect(page.getByRole('status').filter({ hasText: /^Salvato$/ })).toBeVisible();
+  // A process restart retains the archive preference, not the open editor.
+  await page.evaluate(() => {
+    const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
+    stored.opened = '';
+    sessionStorage.setItem('mock-projects', JSON.stringify(stored));
+  });
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Ultimo lavoro', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Crea archivio', exact: true })).toHaveCount(0);
+});
+
+test('unavailable last archive offers selection and creation without opening a picker', async ({ page }) => {
+  await page.evaluate(() => sessionStorage.setItem('mock-archive-unavailable', 'true'));
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveText('Errore: Ultimo archivio non disponibile');
+  await expect(page.getByRole('button', { name: 'Scegli archivio' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Crea archivio' })).toBeEnabled();
 });
 
 test('capture returns to chosen insertion point, replaces chosen image and supports undo and reopen', async ({ page }) => {
@@ -709,7 +747,7 @@ test('rich text typing groups undo and formatting after publication creates an u
 });
 
 test('choose archive, create, autosave metadata and text, reopen with stable identity', async ({ page }) => {
-  await expect(page.getByRole('button', { name: 'Nuova guida', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Nuova guida', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await expect(page.getByText('C:\\Archivio', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
@@ -1591,7 +1629,10 @@ test('failed recording association keeps file and immutable target reachable aft
   await expect(dialog.getByRole('alert')).toContainText('File conservato');
   await dialog.getByRole('button', { name: 'Torna al progetto', exact: true }).click();
   await page.reload();
-  const recovery = page.getByRole('region', { name: 'Recupero registrazioni' });
+  const recovery = page.locator('details[aria-label="Recupero registrazioni"]');
+  await expect(recovery).not.toHaveAttribute('open', '');
+  await expect(recovery.getByRole('button', { name: 'Elimina recupero sessione-1' })).not.toBeVisible();
+  await recovery.locator('summary').click();
   await expect(recovery).toContainText('C:\\Recupero\\sessione-1\\registrazione.mp4');
   await expect(recovery).toContainText('guida-1 · primo');
   await recovery.getByRole('button', { name: 'Riprova associazione sessione-1', exact: true }).click();
@@ -1604,6 +1645,15 @@ test('failed recording association keeps file and immutable target reachable aft
   await expect(page.getByRole('alert')).toContainText('Destinazione originaria modificata');
   await expect(recovery).toContainText('Il filmato integrale resta privato fuori dal progetto');
   await expect(page.getByLabel('Descrizione video 2', { exact: true })).not.toBeVisible();
+  page.once('dialog', dialog => dialog.dismiss());
+  await recovery.getByRole('button', { name: 'Elimina recupero sessione-1' }).click();
+  await expect(recovery).toBeVisible();
+  page.once('dialog', dialog => dialog.accept());
+  await recovery.getByRole('button', { name: 'Elimina recupero sessione-1' }).click();
+  await expect(recovery).toHaveCount(0);
+  await page.reload();
+  await expect(recovery).toHaveCount(0);
+  await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Recuperabile');
 });
 
 test('cancel finalizes without insertion, blocks close while finalizing and preserves a durable recovery path', async ({ page }) => {
@@ -1622,7 +1672,9 @@ test('cancel finalizes without insertion, blocks close while finalizing and pres
   await expect(dialog.getByRole('status').filter({ hasText: /^Annullata/ })).toBeVisible();
   await dialog.getByRole('button', { name: 'Torna al progetto', exact: true }).click();
   await expect(page.getByLabel('Descrizione video 2', { exact: true })).not.toBeVisible();
-  await expect(page.getByRole('region', { name: 'Recupero registrazioni' })).toContainText('registrazione.mp4');
+  const recovery = page.locator('details[aria-label="Recupero registrazioni"]');
+  await expect(recovery).toContainText('registrazione.mp4');
   await page.reload();
-  await expect(page.getByRole('region', { name: 'Recupero registrazioni' })).toContainText('registrazione.mp4');
+  await expect(recovery).toContainText('registrazione.mp4');
+  await expect(recovery).not.toHaveAttribute('open', '');
 });

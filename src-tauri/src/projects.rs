@@ -68,6 +68,7 @@ fn controller(window: &tauri::WebviewWindow) -> Result<(), String> {
 pub async fn choose_archive(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
+    create: Option<bool>,
 ) -> Result<Option<ArchiveView>, String> {
     controller(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -86,11 +87,15 @@ pub async fn choose_archive(
         else {
             return Ok(None);
         };
+        if create.unwrap_or(false) && std::fs::read_dir(&path).map_err(|e| e.to_string())?.next().is_some() {
+            return Err("Per creare un archivio scegliere una cartella vuota".into());
+        }
         let archive = Archive::open(&path)?;
         let view = ArchiveView {
             root: archive.root().display().to_string(),
             projects: archive.list()?,
         };
+        remember_archive(&archive_preference(&app)?, archive.root())?;
         session.archive = Some(archive);
         session.opened = None;
         Ok(Some(view))
@@ -188,15 +193,19 @@ pub struct ResumeView {
 
 #[tauri::command]
 pub fn resume_projects(
+    app: tauri::AppHandle,
     state: tauri::State<Projects>,
     window: tauri::WebviewWindow,
 ) -> Result<Option<ResumeView>, String> {
     controller(&window)?;
-    let session = state
+    let mut session = state
         .inner()
         .0
         .try_lock()
         .map_err(|_| "Operazione in corso")?;
+    if session.archive.is_none() {
+        session.archive = restore_archive(&archive_preference(&app)?)?;
+    }
     let Some(archive) = session.archive.as_ref() else {
         return Ok(None);
     };
@@ -688,6 +697,52 @@ pub fn protect_close(state: &Projects) -> bool {
         .try_lock()
         .map(|session| session.dirty)
         .unwrap_or(true)
+}
+
+fn archive_preference(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("ultimo-archivio.txt"))
+}
+
+fn remember_archive(preference: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    use std::io::Write;
+    let parent = preference.parent().ok_or("Percorso preferenze non valido")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    file.write_all(root.to_str().ok_or("Percorso archivio non valido")?.as_bytes()).map_err(|e| e.to_string())?;
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    file.persist(preference).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn restore_archive(preference: &std::path::Path) -> Result<Option<Archive>, String> {
+    let root = match std::fs::read_to_string(preference) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Ultimo archivio non disponibile: {error}")),
+    };
+    Archive::open(std::path::Path::new(&root)).map(Some)
+        .map_err(|error| format!("Ultimo archivio non disponibile: {error}"))
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn remembers_last_archive_without_reopening_a_project() {
+        let data = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let last = tempfile::tempdir().unwrap();
+        let preference = data.path().join("settings/ultimo-archivio.txt");
+        assert!(restore_archive(&preference).unwrap().is_none());
+        remember_archive(&preference, first.path()).unwrap();
+        remember_archive(&preference, last.path()).unwrap();
+        let restored = restore_archive(&preference).unwrap().unwrap();
+        assert_eq!(restored.root(), Archive::open(last.path()).unwrap().root());
+        assert!(restored.list().unwrap().is_empty());
+        drop(last);
+        assert!(restore_archive(&preference).is_err());
+    }
 }
 
 #[cfg(windows)]

@@ -37,6 +37,9 @@ Versione della guida che ha superato la verifica indipendente.
 **Pubblicazione**:
 Atto esplicito con cui il responsabile rende disponibile una versione verificata ai lettori e aggiorna il catalogo.
 
+**Archivio**:
+Raccolta di progetti della guida e delle relative pubblicazioni, gestita come un insieme.
+
 **Catalogo**:
 Elenco delle guide pubblicate, ricercabile per titolo e tag.
 

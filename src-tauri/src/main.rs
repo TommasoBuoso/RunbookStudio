@@ -140,6 +140,7 @@ fn main() {
             area_selection::select_recording_area,
             area_selection::finish_area_selection,
             recording_recovery::recording_recovery,
+            recording_recovery::delete_recording_recovery,
             recording_recovery::retry_project_recording,
             recording::list_monitors,
             recording::identify_monitors,

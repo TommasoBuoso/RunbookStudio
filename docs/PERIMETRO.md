@@ -61,7 +61,7 @@ Il contenuto operativo essenziale è sempre leggibile nel testo: comandi, percor
 - Stati: bozza e verificata.
 - Una verifica indipendente registra collega verificatore e data; autore e ultima verifica sono identificabili.
 - Modificare una guida verificata riporta la nuova versione di lavoro in bozza.
-- La pubblicazione è esplicita e mantiene disponibile l'ultima versione verificata finché la nuova non è pronta.
+- L'azione esplicita «Conferma verifica e pubblica» registra la verifica e avvia la pubblicazione, senza richiedere un secondo comando. Il salvataggio della bozza non pubblica. L'ultima versione pubblicata resta disponibile finché la nuova non è pronta.
 - Per procedure delicate, verifica in ambiente sicuro o revisione guidata senza azioni distruttive.
 - Il responsabile della manutenzione della guida deve essere identificabile; la rappresentazione nell'app è da definire.
 - Ritiro: conservare il sorgente, rimuovere la guida dal catalogo operativo e mostrare un avviso sulla destinazione precedente. Bloccare il ritiro se altre guide pubblicate la richiamano, finché i riferimenti non vengono corretti. Nessuna revoca delle copie offline già distribuite.

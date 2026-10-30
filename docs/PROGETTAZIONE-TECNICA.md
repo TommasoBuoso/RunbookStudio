@@ -21,7 +21,10 @@ Stato: progettazione in corso. Stack approvato: Rust + Tauri + Svelte + TypeScri
 - Un archivio di lavoro in una cartella aziendale scelta dall'utente, con `progetti/` per sorgenti modificabili e `pubblicato/` per catalogo e guide.
 - Progetti in file JSON e allegati, senza database; schema e migrazioni ancora da definire.
 - Salvataggio automatico con stato visibile: salvato, salvataggio, errore. Un errore non deve sovrascrivere l'ultima copia valida. Meccanismo di scrittura sicura e recupero ancora da validare.
-- Pubblicazione sempre manuale, distinta dal salvataggio del progetto.
+- Pubblicazione sempre esplicita, distinta dal salvataggio del progetto: l'azione «Conferma verifica e pubblica» registra la verifica e avvia direttamente la pubblicazione, senza un secondo comando.
+- Il responsabile della pubblicazione registra la verifica del collega e conferma l'azione combinata. Verificatore e autore devono essere diversi; responsabile e verificatore possono coincidere. Le identità restano dichiarative.
+- Se la pubblicazione fallisce, la verifica resta valida per la revisione invariata: mostrare «verificata, pubblicazione non completata», errore e azione «Riprova pubblicazione». La precedente pubblicazione resta intatta.
+- Durante la pubblicazione la modifica del progetto è temporaneamente bloccata: vengono pubblicati esattamente i contenuti verificati, incluse immagini e video. Modifiche successive producono una nuova bozza.
 - Guide identificate stabilmente, indipendentemente dal titolo. Un collegamento ad altra guida risolve all'ultima versione pubblicata della destinazione.
 - Controllo dei riferimenti prima della pubblicazione, bloccata in presenza di destinazioni mancanti. La validità del collegamento non certifica la coerenza delle istruzioni tra guide.
 - Identità degli operatori dichiarative e registrate nell'app, senza login proprietario. Accessi alle cartelle gestiti tramite Microsoft; verifica indipendente e pubblicatore unico sono regole organizzative, non garanzie di sicurezza applicative.
