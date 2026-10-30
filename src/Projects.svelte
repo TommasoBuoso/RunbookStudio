@@ -1,0 +1,1000 @@
+<script lang="ts">
+  import { invoke, isTauri } from '@tauri-apps/api/core';
+  import { onDestroy, onMount } from 'svelte';
+  import type { Area } from './area-selection';
+  import type { ArchiveView, Project, ProjectSummary, Document, PublicationStatus, Target, GuideOption } from './projects';
+  import RichText from './RichText.svelte';
+  import PathTarget from './PathTarget.svelte';
+  import ImageEditor from './ImageEditor.svelte';
+  import VideoEditor from './VideoEditor.svelte';
+  import Recording from './Recording.svelte';
+  let editingImage = $state<number | null>(null);
+
+  type Content = Pick<Project, 'title' | 'tags' | 'authors' | 'maintainer' | 'steps'>;
+  let archive = $state('');
+  let projects = $state<ProjectSummary[]>([]);
+  let project = $state<Project | null>(null);
+  let busy = $state(false);
+  let dirty = $state(false);
+  let hasLocalEdits = false;
+  let saving = $state(false);
+  let error = $state('');
+  let recovery = $state({ available: false, conflict: false });
+  const localKey = 'runbook-project-local';
+  const editingBlocked = $derived(busy || recovery.conflict);
+  let verifier = $state('');
+  let verificationDate = $state('');
+  let tested = $state(false);
+  let offerCleanup = $state(false);
+  let blockers = $state<string[]>(['Completare verificatore e data']);
+  let publication = $state<PublicationStatus>({ verified: false, published: false, error: null, path: null, withdrawn: null });
+  let timer: ReturnType<typeof setTimeout>;
+  let edit = 0;
+  // The native guard survives reloads; its sequence must survive them too.
+  const closeSequenceKey = 'runbook-project-close-sequence';
+  let closeSequence = Number(sessionStorage.getItem(closeSequenceKey) || 0);
+  let tags = $state('');
+  let authors = $state('');
+  let selected = $state('');
+  const step = $derived(project?.steps.find(s => s.id === selected));
+  let past = $state<Content[]>([]);
+  let future = $state<Content[]>([]);
+  let checkpoint: Content;
+  let typingGroup = '';
+  let typedAt = 0;
+  let imageInput: HTMLInputElement;
+  let videoInput: HTMLInputElement;
+  let videoTarget: ImageTarget | null = null;
+  let generation = 0;
+  type ImageTarget = { project: string; step: string; index: number; generation: number; edit: number };
+  let imageTarget: ImageTarget | null = null;
+  let captureDialog: HTMLDialogElement;
+  let screenshotTarget: (ImageTarget & { replace: boolean }) | null = null;
+  let captureMonitors = $state<{ id: string; width: number; height: number; scale_factor: number }[]>([]);
+  let captureMonitorId = $state('');
+  let captureRunning = $state(false);
+  let captureIdentifying = $state(false);
+  let recordingDialog: HTMLDialogElement;
+  let recordingTarget = $state<(ImageTarget & { revision: number }) | null>(null);
+  let recordingRecoveries = $state<{ id: string; path: string; target: string; finalized: boolean; duration_ms?: number; start?: number; end?: number }[]>([]);
+  let recordingRecoveryError = $state('');
+
+  async function refreshRecordings() {
+    try { recordingRecoveries = await invoke('recording_recovery'); recordingRecoveryError = ''; }
+    catch (cause) { recordingRecoveryError = String(cause); }
+  }
+
+  async function chooseRecording(index: number) {
+    const target = captureImageTarget(index);
+    if (!target || saving) return;
+    await save();
+    if (dirty || !project || !videoCurrent(target)) return;
+    await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+    recordingTarget = { ...target, revision: project.revision };
+    busy = true;
+    recordingDialog.showModal();
+  }
+
+  function closeRecording() {
+    recordingDialog.close();
+    recordingTarget = null;
+    busy = false;
+    void refreshRecordings();
+  }
+
+  function recorded(result: Project) {
+    const target = recordingTarget;
+    if (!target) return;
+    try { finishVideo(result, target); }
+    catch (cause) { error = String(cause); }
+    finally { closeRecording(); }
+  }
+
+  async function retryRecording(id: string, range?: { start?: number; end?: number }) {
+    if (blocked) return;
+    if (range && (!Number.isFinite(range.start) || !Number.isFinite(range.end) || range.start! < 0 || range.end! <= range.start!)) {
+      error = 'Indicare inizio e fine validi per il taglio di recupero';
+      return;
+    }
+    busy = true;
+    try {
+      const association = await invoke<{ project: Project; current: boolean }>('retry_project_recording', { id, startMs: range ? Math.round((range.start ?? 0) * 1000) : null, endMs: range ? Math.round((range.end ?? 0) * 1000) : null });
+      const result = association.project;
+      if (association.current && project?.id === result.id) {
+        const target = { project: project.id, step: selected, index: 0, generation, edit };
+        finishVideo(result, target);
+      } else error = `Video associato al progetto di origine ${result.id}: aprirlo dall’elenco`;
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; await refreshRecordings(); }
+  }
+
+  async function chooseCapture(index: number, replace = false) {
+    const target = captureImageTarget(index);
+    if (!target || saving) return;
+    if (replace && step?.blocks[index]?.type === 'editedimage' && !window.confirm('Sostituire l’originale? Annotazioni, ritaglio e oscuramenti del blocco saranno rimossi. Annulla potrà ripristinarli; il vecchio originale resta nel progetto.')) return;
+    await save();
+    if (dirty || !project || generation !== target.generation || edit !== target.edit) return;
+    busy = true;
+    error = '';
+    screenshotTarget = { ...target, replace };
+    try {
+      captureMonitors = await invoke('list_monitors');
+      captureMonitorId = captureMonitors[0]?.id || '';
+      if (!captureMonitorId) throw new Error('Monitor non disponibili');
+      captureDialog.showModal();
+    } catch (cause) { error = String(cause); busy = false; screenshotTarget = null; }
+  }
+
+  async function closeCapture() {
+    try {
+      if (captureIdentifying) await invoke('identify_monitors', { visible: false, monitorIds: captureMonitors.map(m => m.id) });
+    } catch (cause) { error = String(cause); }
+    finally {
+      captureIdentifying = false;
+      captureDialog.close();
+      screenshotTarget = null;
+      busy = false;
+    }
+  }
+
+  async function identifyCapture() {
+    try {
+      await invoke('identify_monitors', { visible: !captureIdentifying, monitorIds: captureMonitors.map(m => m.id) });
+      captureIdentifying = !captureIdentifying;
+    } catch (cause) { error = String(cause); }
+  }
+
+  async function captureScreenshot(selectArea: boolean) {
+    const target = screenshotTarget;
+    if (!target || !project) return;
+    captureRunning = true;
+    try {
+      let area: Area | null = null;
+      if (captureIdentifying) {
+        await invoke('identify_monitors', { visible: false, monitorIds: captureMonitors.map(m => m.id) });
+        captureIdentifying = false;
+      }
+      if (selectArea) {
+        area = await invoke<Area | null>('select_recording_area', { monitorId: captureMonitorId, screenshot: true });
+        if (!area) return;
+      }
+      await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+      const result = await invoke<Project>('capture_project_image', {
+        projectId: target.project, revision: project.revision, stepId: target.step,
+        index: target.index, replace: target.replace, monitorId: captureMonitorId, area,
+      });
+      if (project.id !== target.project || generation !== target.generation || edit !== target.edit) {
+        throw new Error('Destinazione UI cambiata: cattura conservata nel progetto di origine; riaprirlo');
+      }
+      project = result;
+      selected = target.step;
+      busy = false;
+      changed();
+      // Native insertion already saved this exact revision; retain the normal content undo checkpoint.
+      clearTimeout(timer);
+      dirty = false;
+      sessionStorage.removeItem(localKey);
+      protectClose(false);
+      recovery = { available: false, conflict: false };
+    } catch (cause) { error = String(cause); }
+    finally { captureRunning = false; await closeCapture(); }
+  }
+
+  function captureImageTarget(index: number): ImageTarget | null {
+    return project && step && !editingBlocked ? { project: project.id, step: step.id, index, generation, edit } : null;
+  }
+
+  async function editImage(index: number) {
+    if (!project || editingBlocked || saving) return;
+    await save();
+    if (dirty || editingBlocked) return;
+    editingImage = index;
+    protectClose(true);
+  }
+
+  function cancelImageEdit() {
+    editingImage = null;
+    protectClose(dirty);
+  }
+
+  function chooseImage(index: number) {
+    imageTarget = captureImageTarget(index);
+    imageInput.value = '';
+    imageInput.click();
+  }
+
+  async function importImage(file: File | undefined, target: ImageTarget | null) {
+    if (!file || !target) return;
+    const current = () => project?.id === target.project && selected === target.step && generation === target.generation && edit === target.edit && !editingBlocked;
+    try {
+      if (file.size > 64 * 1024 * 1024) throw new Error('Immagine oltre 64 MiB');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!current()) throw new Error('Destinazione modificata: scegliere nuovamente dove inserire l’immagine');
+      const path = await invoke<string>('import_project_image', bytes, { headers: { 'x-project-id': target.project } });
+      if (!current()) throw new Error('Destinazione modificata: immagine conservata nel progetto ma non inserita');
+      project!.steps.find(item => item.id === target.step)!.blocks.splice(target.index, 0, { type: 'image', path, alt: '' });
+      changed();
+    } catch (cause) { error = String(cause); }
+  }
+
+  function chooseVideo(index: number) {
+    videoTarget = captureImageTarget(index);
+    videoInput.value = '';
+    videoInput.click();
+  }
+
+  function videoCurrent(target: ImageTarget) {
+    return project?.id === target.project && selected === target.step && generation === target.generation && edit === target.edit;
+  }
+
+  function finishVideo(result: Project, target: ImageTarget) {
+    if (result.id !== target.project || !videoCurrent(target)) throw new Error('Destinazione modificata: video conservato nel progetto di origine; riaprirlo o recuperare la bozza');
+    project = result;
+    busy = false;
+    changed();
+    clearTimeout(timer);
+    dirty = false;
+    sessionStorage.removeItem(localKey);
+    protectClose(false);
+    recovery = { available: false, conflict: false };
+  }
+
+  async function importVideo(file: File | undefined, target: ImageTarget | null) {
+    if (!file || !target) return;
+    try {
+      if (file.size > 64 * 1024 * 1024) throw new Error('Video oltre 64 MiB');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!videoCurrent(target) || editingBlocked) throw new Error('Destinazione modificata: scegliere nuovamente dove inserire il video');
+      await save();
+      if (!videoCurrent(target) || dirty || saving || editingBlocked) throw new Error('Destinazione modificata o salvataggio incompleto: video esterno conservato');
+      busy = true;
+      await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+      const result = await invoke<Project>('import_project_video', bytes, { headers: {
+        'x-project-id': target.project, 'x-project-revision': String(project!.revision), 'x-step-id': target.step, 'x-block-index': String(target.index),
+      } });
+      finishVideo(result, target);
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function trimVideo(index: number, startMs: number, endMs: number) {
+    const target = captureImageTarget(index);
+    if (!target || saving) return;
+    try {
+      await save();
+      if (!videoCurrent(target) || dirty || saving || editingBlocked) throw new Error('Destinazione modificata: nessun taglio applicato, materiali conservati');
+      const block = step!.blocks[index];
+      if (block.type !== 'video' && block.type !== 'editedvideo') throw new Error('Video non più disponibile');
+      busy = true;
+      await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+      const result = await invoke<Project>('trim_project_video', {
+        projectId: target.project, revision: project!.revision, stepId: target.step, index, path: block.path, startMs, endMs,
+      });
+      finishVideo(result, target);
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  function pasteImage(event: ClipboardEvent, index: number) {
+    const file = event.clipboardData?.files[0];
+    event.preventDefault();
+    if (!file) { error = 'Clipboard senza immagine: copia un file PNG o importa da file'; return; }
+    void importImage(file, captureImageTarget(index));
+  }
+  let showSteps = $state(true);
+  let showPreview = $state(true);
+  let stepsWidth = $state(20);
+  let editorWidth = $state(40);
+  let previewWidth = $state(40);
+  let preview = $state('');
+  let previewError = $state('');
+  let guides = $state<GuideOption[]>([]);
+  let guideError = $state('');
+  const pathProblems = $derived(references().filter(ref => !ref.label.trim() || !ref.target || !ref.target.id ||
+    !(ref.target.type === 'step' ? project?.steps : guides)?.some(item => item.id === ref.target!.id)));
+
+  function references() {
+    const refs: { source: string; label: string; target: Target | null }[] = [];
+    for (const item of project?.steps || []) {
+      const source = item.title || item.id;
+      for (const [index, block] of item.blocks.entries()) {
+        if (block.type === 'choice') {
+          if (!block.alternatives.length) refs.push({ source, label: `Scelta ${index + 1}: alternative mancanti`, target: null });
+          for (const alternative of block.alternatives) refs.push({ source, ...alternative });
+        } else if (block.type === 'stepref') refs.push({ source, label: block.label, target: { type: 'step', id: block.step } });
+        else if (block.type === 'guideref') refs.push({ source, label: block.label, target: { type: 'guide', id: block.guide } });
+      }
+      if (item.error_path) refs.push({ source, label: 'In caso di errore', target: item.error_path });
+      if (item.alternative !== null) refs.push({ source, label: 'In caso di errore (legacy)', target: { type: 'step', id: item.alternative } });
+    }
+    return refs;
+  }
+  let frame = $state<HTMLIFrameElement>();
+  const blocked = $derived(busy || dirty || saving || recovery.conflict || editingImage !== null);
+
+  function content(): Content {
+    const { title, tags, authors, maintainer, steps } = $state.snapshot(project!);
+    return { title, tags, authors, maintainer, steps };
+  }
+
+  function load(value: Project) {
+    generation++;
+    editingImage = null;
+    // Legacy blocks gain identities in memory; opening alone never rewrites a source.
+    for (const step of value.steps) for (const block of step.blocks) {
+      if (block.type === 'text' && !block.id) block.id = `testo-${crypto.randomUUID()}`;
+    }
+    project = value;
+    guides = [];
+    guideError = '';
+    offerCleanup = false;
+    verifier = value.verification?.verifier || '';
+    verificationDate = value.verification?.date || '';
+    tested = false;
+    publication = { verified: false, published: false, error: null, path: null, withdrawn: null };
+    tags = value.tags.join(', ');
+    authors = value.authors.join(', ');
+    selected = value.steps[0]?.id || '';
+    past = [];
+    future = [];
+    checkpoint = content();
+    typingGroup = '';
+    dirty = false;
+    hasLocalEdits = false;
+    error = '';
+  }
+
+  function protectClose(value: boolean) {
+    if (!isTauri()) return;
+    ++closeSequence;
+    try { sessionStorage.setItem(closeSequenceKey, String(closeSequence)); }
+    catch { error = 'Sequenza protezione reload non memorizzata: attendere il salvataggio'; }
+    void invoke('set_project_dirty', { dirty: value, sequence: closeSequence }).catch(cause => { error = `Protezione chiusura non disponibile: ${cause}`; });
+  }
+
+  function changed(record = true, typing = '', next?: Content) {
+    if (editingBlocked) return;
+    editingImage = null;
+    tested = false;
+    publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
+    const now = performance.now();
+    // Group adjacent typing; retain at most 100 content checkpoints, never an unlimited per-key history.
+    if (record) {
+      if (!typing || typing !== typingGroup || now - typedAt > 500) {
+        past.push(checkpoint);
+        if (past.length > 100) past.shift();
+      }
+      future = [];
+    }
+    typingGroup = typing;
+    typedAt = now;
+    checkpoint = next ?? content();
+    edit++;
+    dirty = true;
+    hasLocalEdits = true;
+    error = '';
+    try { sessionStorage.setItem(localKey, JSON.stringify($state.snapshot(project))); }
+    catch { error = 'Cache frontend non disponibile: attendere il salvataggio prima del reload'; }
+    protectClose(true);
+    clearTimeout(timer);
+    timer = setTimeout(save, 400);
+  }
+
+  function history(redo: boolean) {
+    if (!project) return;
+    const source = redo ? future : past;
+    const target = redo ? past : future;
+    const value = source.pop();
+    if (!value) return;
+    target.push(content());
+    // Only content travels through history: keep the latest server revision/schema/verification.
+    Object.assign(project, structuredClone($state.snapshot(value)));
+    tags = project.tags.join(', ');
+    authors = project.authors.join(', ');
+    if (!project.steps.some(s => s.id === selected)) selected = project.steps[0]?.id || '';
+    changed(false);
+  }
+
+  function addStep() {
+    if (!project) return;
+    const id = `passaggio-${crypto.randomUUID()}`;
+    project.steps.push({ id, title: '', expected: '', alternative: null, blocks: [] });
+    selected = id;
+    changed();
+  }
+
+  function deleteStep(index: number) {
+    if (!project) return;
+    const involved = references().filter(ref => ref.target?.type === 'step' && ref.target.id === project!.steps[index].id);
+    if (involved.length && !window.confirm(`Eliminare il passaggio? Riferimenti coinvolti:\n${involved.map(ref => `${ref.source}: ${ref.label || 'Etichetta mancante'}`).join('\n')}\nI riferimenti resteranno visibili come destinazioni mancanti. Annulla ripristina la stessa identità.`)) return;
+    project.steps.splice(index, 1);
+    if (!project.steps.some(s => s.id === selected)) selected = project.steps[index]?.id || project.steps[index - 1]?.id || '';
+    changed();
+  }
+
+  function move<T>(items: T[], index: number, direction: number) {
+    const next = index + direction;
+    if (next < 0 || next >= items.length) return;
+    [items[index], items[next]] = [items[next], items[index]];
+    changed();
+  }
+
+  function addText(index: number) {
+    addBlock(index, 'text');
+  }
+
+  function addBlock(index: number, type: 'text' | 'command' | 'warning' | 'choice') {
+    if (!step) return;
+    step.blocks.splice(index, 0, type === 'text'
+      ? { type, id: `testo-${crypto.randomUUID()}`, document: { type: 'doc', content: [] } }
+      : type === 'command' ? { type, label: '', text: '' }
+      : type === 'choice' ? { type, alternatives: [{ label: '', target: null }] } : { type, text: '' });
+    changed();
+  }
+
+  async function copyCommand(button: HTMLButtonElement) {
+    const text = button.parentElement!.querySelector('textarea')!;
+    const status = button.parentElement!.querySelector('[role="status"]')!;
+    try {
+      await navigator.clipboard.writeText(text.value);
+      status.textContent = 'Copiato. Nessun comando eseguito.';
+    } catch {
+      text.focus();
+      text.select();
+      status.textContent = 'Copia non disponibile: testo selezionato, premi Ctrl+C.';
+    }
+  }
+
+  function changeText(index: number, document: Document, typing: boolean) {
+    const block = step?.blocks[index];
+    if (block?.type !== 'text' || editingBlocked) return;
+    // Tiptap supplies a fresh immutable tree: reuse the rest of the checkpoint instead of cloning the project per key.
+    const next = { ...checkpoint, steps: checkpoint.steps.map(item => item.id === step!.id
+      ? { ...item, blocks: item.blocks.map((value, position) => position === index && value.type === 'text' ? { ...value, document } : value) }
+      : item) };
+    block.document = document;
+    changed(true, typing ? block.id : '', next);
+  }
+
+  function scrollPreview() {
+    frame?.contentDocument?.getElementById(selected)?.scrollIntoView({ block: 'start' });
+  }
+
+  let previewSequence = 0;
+  let previewRunning = false;
+  let pendingPreview: { value: Project; sequence: number } | undefined;
+  async function runPreview() {
+    if (previewRunning) return;
+    previewRunning = true;
+    try {
+      while (pendingPreview) {
+        const { value, sequence } = pendingPreview;
+        pendingPreview = undefined;
+        try {
+          const html = await invoke<string>('preview_project', { project: value });
+          if (sequence === previewSequence) { preview = html; previewError = ''; }
+        } catch (cause) { if (sequence === previewSequence) { preview = ''; previewError = String(cause); } }
+      }
+    } finally { previewRunning = false; }
+  }
+  $effect(() => { selected; frame; scrollPreview(); });
+  $effect(() => {
+    const value = project && $state.snapshot(project);
+    const sequence = ++previewSequence;
+    pendingPreview = undefined;
+    const refresh = setTimeout(() => {
+      if (!value) { preview = ''; return; }
+      pendingPreview = { value, sequence };
+      void runPreview();
+    }, 80);
+    return () => { ++previewSequence; clearTimeout(refresh); };
+  });
+
+  $effect(() => {
+    const person = verifier;
+    const date = verificationDate;
+    const revision = project?.revision;
+    const waiting = blocked;
+    let current = true;
+    blockers = ['Controlli in corso o salvataggio da completare'];
+    if (!revision || waiting) return;
+    const refresh = setTimeout(async () => {
+      try {
+        const result = await invoke<string[]>('publication_readiness', { verifier: person, date });
+        if (current) blockers = result;
+      } catch (cause) { if (current) blockers = [String(cause)]; }
+    }, 80);
+    return () => { current = false; clearTimeout(refresh); };
+  });
+
+  async function refreshGuides() {
+    try { guides = await invoke<GuideOption[]>('guide_options'); guideError = ''; }
+    catch (cause) { guideError = String(cause); }
+  }
+
+  async function publish(retry = false) {
+    if (!project || blocked) return;
+    busy = true;
+    error = '';
+    try {
+      const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: tested });
+      // Content and undo history stay in place; only authoritative server metadata changes.
+      project.revision = result.project.revision;
+      project.schema_version = result.project.schema_version;
+      project.verification = result.project.verification;
+      publication = result.status;
+      offerCleanup = !!(publication.published && publication.previous_versions);
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function withdraw() {
+    if (!project || blocked || !window.confirm('Ritirare questa guida dal catalogo operativo? La destinazione precedente mostrerà un avviso. Sorgenti e tutte le versioni saranno conservati; le copie offline già distribuite non sono revocate.')) return;
+    busy = true;
+    error = '';
+    try { publication = await invoke<PublicationStatus>('withdraw_project', { confirmed: true }); }
+    catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function cleanup() {
+    if (!project || blocked || !window.confirm('Eliminare soltanto le versioni precedenti e le relative risorse? Le eliminazioni vengono sincronizzate da OneDrive e possono arrivare sugli altri PC prima delle nuove risorse, riducendo le possibilità di recupero: OneDrive non è un backup. La pubblicazione corrente, le sue risorse e i sorgenti sono protetti.')) return;
+    busy = true;
+    try {
+      await invoke('cleanup_project_publications', { confirmed: true });
+      publication = await invoke<PublicationStatus>('project_publication_status');
+      offerCleanup = false;
+    }
+    catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function save() {
+    if (!project || !dirty || saving || editingBlocked) return;
+    clearTimeout(timer);
+    const revision = edit;
+    saving = true;
+    try {
+      const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
+      if (edit === revision) {
+        project = saved;
+        dirty = false;
+        sessionStorage.removeItem(localKey);
+        recovery = { available: false, conflict: false };
+        protectClose(false);
+      } else {
+        // Keep edits typed during the write, but use the server's new revision for the next save.
+        project.revision = saved.revision;
+        project.schema_version = saved.schema_version;
+        project.verification = saved.verification;
+      }
+      error = '';
+    } catch (cause) {
+      error = String(cause);
+      try {
+        // Capture edits typed while the failed write was in flight before enabling version choice.
+        await invoke('preserve_local_project', { project: $state.snapshot(project) });
+        recovery = await invoke('project_recovery');
+      } catch (preservation) { error += ` · Recupero non completato: ${preservation}`; }
+    } finally {
+      saving = false;
+      if (dirty && !error) timer = setTimeout(save, 400);
+    }
+  }
+
+  async function chooseArchive() {
+    busy = true;
+    error = '';
+    try {
+      const selected = await invoke<ArchiveView | null>('choose_archive');
+      if (selected) { archive = selected.root; projects = selected.projects; project = null; }
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function open(id?: string) {
+    busy = true;
+    error = '';
+    try {
+      load(await invoke<Project>(id ? 'open_project' : 'create_project', id ? { id } : {}));
+      recovery = await invoke('project_recovery');
+      publication = await invoke<PublicationStatus>('project_publication_status');
+      await refreshGuides();
+    }
+    catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function list() {
+    busy = true;
+    error = '';
+    try { projects = await invoke<ProjectSummary[]>('list_projects'); project = null; }
+    catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  async function resolve(local: boolean) {
+    if (!project || busy || saving) return;
+    busy = true;
+    try {
+      if (dirty && hasLocalEdits) await invoke('preserve_local_project', { project: $state.snapshot(project) });
+      const value = await invoke<Project>('resolve_project_recovery', { local });
+      if (local) {
+        // Keep undo/redo content, but adopt only authoritative server metadata and resource names.
+        project = value;
+        checkpoint = content();
+        tags = value.tags.join(', ');
+        authors = value.authors.join(', ');
+        if (!value.steps.some(s => s.id === selected)) selected = value.steps[0]?.id || '';
+        dirty = false;
+        hasLocalEdits = false;
+        error = '';
+        publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
+      } else load(value);
+      sessionStorage.removeItem(localKey);
+      protectClose(false);
+      recovery = await invoke('project_recovery');
+      recovery.conflict = false;
+      publication = await invoke('project_publication_status');
+    } catch (cause) {
+      error = String(cause);
+      try { recovery = await invoke('project_recovery'); }
+      catch { recovery.conflict = true; }
+    }
+    finally { busy = false; }
+  }
+
+  async function leaveRecovered() {
+    busy = true;
+    try {
+      if (dirty && hasLocalEdits) await invoke('preserve_local_project', { project: $state.snapshot(project) });
+      await invoke('leave_recovered_project');
+      protectClose(false);
+      sessionStorage.removeItem(localKey);
+      project = null;
+      dirty = false;
+      hasLocalEdits = false;
+      recovery = { available: false, conflict: false };
+      projects = await invoke('list_projects');
+      error = '';
+    } catch (cause) { error = String(cause); }
+    finally { busy = false; }
+  }
+
+  onMount(() => {
+    if (!isTauri()) return;
+    busy = true;
+    void refreshRecordings();
+    void (async () => {
+      try {
+        const session = await invoke<{ archive: ArchiveView; project: Project | null; dirty: boolean; sequence: number } | null>('resume_projects');
+        if (!session) return;
+        closeSequence = Math.max(closeSequence, session.sequence || 0);
+        archive = session.archive.root;
+        projects = session.archive.projects;
+        if (session.project) {
+          load(session.project);
+          if (session.dirty) {
+            const cached = JSON.parse(sessionStorage.getItem(localKey) || 'null') as Project | null;
+            if (cached && cached.id === project?.id) {
+              load(cached);
+              dirty = true;
+              hasLocalEdits = true;
+              await invoke('preserve_local_project', { project: cached });
+            } else dirty = true;
+            error = 'Sessione interrotta: scegliere la versione da riaprire; nessun lavoro scartato';
+          }
+          recovery = await invoke('project_recovery');
+          if (session.dirty && !hasLocalEdits) recovery.conflict = true;
+          publication = await invoke('project_publication_status');
+          await refreshGuides();
+        }
+      } catch (cause) { error = String(cause); }
+      finally { busy = false; }
+    })();
+  });
+
+  onDestroy(() => clearTimeout(timer));
+</script>
+
+<svelte:window onbeforeunload={event => { if (blocked) { event.preventDefault(); event.returnValue = ''; } }}
+  onkeydown={event => {
+    if (!project || editingBlocked || editingImage !== null || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') {
+      event.preventDefault();
+      history(event.shiftKey || event.key.toLowerCase() === 'y');
+    }
+  }} />
+
+<section aria-label="Progetti della guida">
+  <h2>Archivio delle guide</h2>
+  <section aria-label="Recupero registrazioni">
+    <button disabled={busy} onclick={refreshRecordings}>Aggiorna recupero registrazioni</button>
+    {#if recordingRecoveryError}<p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>{/if}
+    {#each recordingRecoveries as item (item.id)}
+      <p>Dati di recupero registrazione: <code>{item.path}</code> · Destinazione originaria: {item.target}</p>
+      <p>{item.finalized ? 'Finalizzata: riprovare l’associazione soltanto alla destinazione originaria invariata, oppure importare questo file nel blocco desiderato.' : 'Finalizzazione non confermata: il filmato potrebbe essere incompleto o assente. Conservare la cartella e destinazione.json; non considerare il file una registrazione riuscita.'}</p>
+      <button disabled={blocked || !item.finalized} onclick={() => retryRecording(item.id)}>Riprova associazione {item.id}</button>
+      {#if item.finalized && item.duration_ms}
+        <fieldset disabled={blocked}>
+          <legend>Seleziona un taglio prima dell’associazione (massimo 64 MiB)</legend>
+          <p>Il filmato integrale resta privato fuori dal progetto in {item.path}; nel progetto viene copiato il solo intervallo scelto.</p>
+          <label>Inizio recupero {item.id} (secondi)<input type="number" min="0" step="0.001" bind:value={item.start} /></label>
+          <label>Fine recupero {item.id} (secondi)<input type="number" min="0" max={item.duration_ms / 1000} step="0.001" bind:value={item.end} /></label>
+          <button onclick={() => retryRecording(item.id, item)}>Taglia e associa {item.id}</button>
+        </fieldset>
+      {/if}
+    {/each}
+  </section>
+  <button disabled={blocked} onclick={chooseArchive}>Scegli archivio</button>
+  <button disabled={!archive || blocked} onclick={() => open()}>Nuova guida</button>
+  {#if archive}
+    <p>{archive}</p>
+    <p>Sorgenti in progetti/ · Pubblicazioni in pubblicato/. Il salvataggio non pubblica.</p>
+  {/if}
+  {#if error}
+    <p role="alert">Errore: {error}. Il lavoro locale resta nell’editor. Non eliminare sorgenti o catalogo; gli aggiornamenti di catalogo interrotti vengono recuperati alla riapertura dell’archivio dopo aver corretto la causa.</p>
+    {#if project && dirty && !recovery.conflict}<button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>{/if}
+  {/if}
+  {#if project}
+    {#if recovery.available}
+      <section aria-label="Recupero del progetto">
+        <h3>{recovery.conflict ? 'Conflitto — salvataggi sospesi' : 'Versioni recuperabili'}</h3>
+        <p>La bozza locale è conservata con le risorse. Nessuna fusione automatica. Riaprire una versione può sostituire il sorgente: entrambe le versioni saranno conservate prima della sostituzione. Le pubblicazioni non cambiano.</p>
+        <button disabled={busy || saving} onclick={() => resolve(true)}>Riapri versione locale</button>
+        <button disabled={busy || saving} onclick={() => resolve(false)}>Riapri versione archivio</button>
+        <button disabled={busy || saving} onclick={leaveRecovered}>Elenco — conserva recupero</button>
+      </section>
+    {/if}
+    <button disabled={blocked} onclick={list}>Elenco progetti</button>
+    <h3>{project.title || 'Nuova guida — bozza'}</h3>
+    <p role="status">{error ? 'Errore — lavoro conservato' : dirty || saving ? 'Salvataggio…' : 'Salvato'}</p>
+    <p>{!dirty && publication.verified ? 'Versione verificata: ogni modifica crea una bozza.' : 'Bozza — anche incompleta, non verificata.'}</p>
+    <section aria-label="Verifica e pubblicazione">
+      <h3>Verifica e pubblicazione</h3>
+      <p>Revisione {project.revision} · Autori: {project.authors.join(', ')} · Responsabile manutenzione: {project.maintainer} · Passaggi: {project.steps.length}</p>
+      <p>Identità dichiarative, senza login. Il verificatore deve essere diverso da tutti gli autori; può coincidere con il responsabile della manutenzione.</p>
+      <fieldset disabled={blocked}>
+        <legend>Prova indipendente, non semplice anteprima</legend>
+        <label>Verificatore <input bind:value={verifier} oninput={() => tested = false} /></label>
+        <label>Data verifica <input type="date" bind:value={verificationDate} oninput={() => tested = false} /></label>
+        <label><input type="checkbox" bind:checked={tested} /> Confermo la prova indipendente della guida</label>
+        {#if blockers.length}<ul aria-label="Controlli bloccanti">{#each blockers as blocker}<li>{blocker}</li>{/each}</ul>{/if}
+        {#if !publication.verified}
+          <button disabled={blockers.length > 0 || !tested} onclick={() => publish()}>Conferma verifica e pubblica</button>
+        {/if}
+      </fieldset>
+      {#if busy}<p>Operazione in corso — progetto in sola lettura</p>{/if}
+      {#if publication.error}<p role="alert">{publication.error}</p>{/if}
+      {#if publication.withdrawn === true}
+        <p role="status">Guida ritirata dal catalogo operativo</p>
+        <p>Sorgenti e versioni conservati. La destinazione precedente mostra un avviso; le copie offline già distribuite non sono revocate.</p>
+      {:else if publication.withdrawn === false}
+        <button disabled={blocked} onclick={withdraw}>Ritira guida…</button>
+      {/if}
+      {#if !dirty && publication.verified}
+        {#if publication.withdrawn !== true}<p>{publication.published ? 'Pubblicata localmente' : 'Verificata, pubblicazione non completata'}</p>{/if}
+        <p>Verifica: {project.verification?.verifier} · {project.verification?.date}</p>
+        {#if !publication.published}<button disabled={blocked} onclick={() => publish(true)}>Riprova pubblicazione</button>{/if}
+        {#if publication.path}<p>Catalogo: {publication.path}</p>{/if}
+        {#if publication.published && publication.coherence_review?.length}
+          <section aria-label="Coerenza delle guide collegate">
+            <p>Valutare la coerenza delle guide pubblicate che rimandano a questa nuova versione: nessuna invalidazione automatica.</p>
+            <ul>{#each publication.coherence_review as guide}<li>{guide}</li>{/each}</ul>
+          </section>
+        {/if}
+        {#if offerCleanup}
+          <section aria-label="Versioni precedenti">
+            <p>Conservare o eliminare le versioni precedenti? La nuova pubblicazione è completata localmente.</p>
+            <button disabled={blocked} onclick={() => offerCleanup = false}>Conserva versioni precedenti</button>
+            <button disabled={blocked} onclick={cleanup}>Elimina versioni precedenti…</button>
+          </section>
+        {/if}
+        <button disabled={blocked} onclick={cleanup}>Pulisci versioni precedenti…</button>
+      {/if}
+      <p>Il successo locale non significa sincronizzazione OneDrive completata. Trasferire il catalogo completo con tutte le risorse; attendere la sincronizzazione prima della consultazione offline.</p>
+    </section>
+    <p>ID: {project.id} · Passaggio: {selected || 'assente'}</p>
+    <button disabled={busy} onclick={refreshGuides}>Aggiorna guide destinazione</button>
+    {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
+    {#if pathProblems.length}
+      <section aria-label="Problemi dei percorsi">
+        <h3>Percorsi da completare — bozza salvabile</h3>
+        <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
+      </section>
+    {/if}
+    <button disabled={editingBlocked || !past.length} onclick={() => history(false)}>Annulla</button>
+    <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
+    <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
+    <button disabled={busy} aria-pressed={showPreview} onclick={() => showPreview = !showPreview}>{showPreview ? 'Nascondi anteprima' : 'Mostra anteprima'}</button>
+    <div class="sizes" aria-label="Dimensioni pannelli">
+      {#if showSteps}<label>Larghezza passaggi <input disabled={busy} type="range" min="10" max="80" bind:value={stepsWidth} /></label>{/if}
+      <label>Larghezza editor <input disabled={busy} type="range" min="10" max="80" bind:value={editorWidth} /></label>
+      {#if showPreview}<label>Larghezza anteprima <input disabled={busy} type="range" min="10" max="80" bind:value={previewWidth} /></label>{/if}
+    </div>
+    <div class="panels" style:grid-template-columns={`${showSteps ? `${stepsWidth}fr ` : ''}${editorWidth}fr${showPreview ? ` ${previewWidth}fr` : ''}`}>
+      {#if showSteps}
+        <nav aria-label="Passaggi">
+          <h3>Passaggi</h3>
+          <button disabled={editingBlocked} onclick={addStep}>Aggiungi passaggio</button>
+          <ol>
+            {#each project.steps as item, index (item.id)}
+              <li>
+                <button disabled={busy} aria-current={selected === item.id ? 'step' : undefined} onclick={() => { generation++; editingImage = null; selected = item.id; }}>Seleziona {index + 1}: {item.title || 'Senza titolo'}</button>
+                <button aria-label={`Sposta passaggio ${index + 1} su`} disabled={editingBlocked || index === 0} onclick={() => project && move(project.steps, index, -1)}>↑</button>
+                <button aria-label={`Sposta passaggio ${index + 1} giù`} disabled={editingBlocked || index === project.steps.length - 1} onclick={() => project && move(project.steps, index, 1)}>↓</button>
+                <button aria-label={`Elimina passaggio ${index + 1}`} disabled={editingBlocked} onclick={() => deleteStep(index)}>Elimina</button>
+              </li>
+            {/each}
+          </ol>
+        </nav>
+      {/if}
+      <div class="editor" aria-label="Editor guida">
+        <fieldset disabled={editingBlocked}>
+          <legend>Contenuti e metadati</legend>
+          <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; changed(); }} /></label>
+          <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
+          <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
+          <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
+          <p>Attribuzioni dichiarative. Per la pubblicazione attuale usare identificativi minuscoli, numeri e trattini per le persone.</p>
+          {#if !showSteps}<button onclick={addStep}>Aggiungi passaggio</button>{/if}
+          {#if step}
+            <h3>Passaggio selezionato</h3>
+            <p>Immagini: PNG statico, massimo 64 MiB compressi/decodificati e 16384 pixel per lato. JPEG, SVG e PNG animati non supportati.</p>
+            <p>Video: MP4 H.264 con audio AAC opzionale, decodificabile da Windows; copia normalizzata MP4 per Edge offline. Massimo 64 MiB per file codificato, nessun limite di durata. Altri contenitori e codec non supportati.</p>
+            <label>Titolo passaggio <input value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; changed(); }} /></label>
+            {@render imageControls(0, 'prima dei contenuti')}
+            <button onclick={() => addText(0)}>Aggiungi testo prima dei contenuti</button>
+            <button onclick={() => addBlock(0, 'command')}>Aggiungi comando prima dei contenuti</button>
+            <button onclick={() => addBlock(0, 'warning')}>Aggiungi avviso prima dei contenuti</button>
+            <button onclick={() => addBlock(0, 'choice')}>Aggiungi scelta prima dei contenuti</button>
+            {#each step.blocks as block, index (block.type === 'text' ? block.id : index)}
+              <article class:warning={block.type === 'warning'} aria-label={`Blocco ${index + 1}`}>
+                {#if block.type === 'text'}
+                  <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked}
+                    onchange={(document, typing) => changeText(index, document, typing)} onhistory={history} />
+                {:else if block.type === 'image' || block.type === 'editedimage'}
+                  <h4>Immagine PNG</h4>
+                  <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
+                  {#if editingImage === index}
+                    <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
+                      onapply={value => { if (step && project) { step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
+                  {/if}
+                  <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
+                  <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
+                  <p>Descrivere il contenuto per chi non vede l’immagine. Obbligatorio per pubblicare; la bozza può essere incompleta.</p>
+                {:else if block.type === 'video' || block.type === 'editedvideo'}
+                  <h4>Video MP4</h4>
+                  <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `video-alt-${selected}-${index}`); }} /></label>
+                  <p>Descrivere la dimostrazione; le istruzioni operative essenziali devono essere anche nel testo.</p>
+                  <VideoEditor {block} projectId={project.id} disabled={saving} ontrim={(start, end) => trimVideo(index, start, end)} />
+                {:else if block.type === 'command'}
+                  <h4>Comando — solo testo, mai eseguito</h4>
+                  <label>Etichetta comando {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(true, `label-${selected}-${index}`); }} /></label>
+                  <label>Testo comando {index + 1} <textarea class="command" rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `command-${selected}-${index}`); }}></textarea></label>
+                  <button type="button" onclick={event => copyCommand(event.currentTarget)}>Copia comando</button>
+                  <p role="status">Puoi sempre selezionare il testo e premere Ctrl+C. Nessuna esecuzione automatica.</p>
+                {:else if block.type === 'warning'}
+                  <h4>Avviso</h4>
+                  <label>Testo avviso {index + 1} <textarea rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `warning-${selected}-${index}`); }}></textarea></label>
+                {:else if block.type === 'choice'}
+                  <h4>Scelta condizionale — decide il lettore</h4>
+                  {#each block.alternatives as alternative, position}
+                    <div aria-label={`Alternativa ${position + 1}`}>
+                      <label>Etichetta alternativa {position + 1} <input value={alternative.label} oninput={event => { alternative.label = event.currentTarget.value; changed(true, `choice-${selected}-${index}-${position}`); }} /></label>
+                      <PathTarget target={alternative.target} label={`Alternativa ${position + 1}`} steps={project.steps} {guides} onchange={target => { alternative.target = target; changed(); }} />
+                      <button aria-label={`Sposta alternativa ${position + 1} su`} disabled={position === 0} onclick={() => move(block.alternatives, position, -1)}>↑</button>
+                      <button aria-label={`Sposta alternativa ${position + 1} giù`} disabled={position === block.alternatives.length - 1} onclick={() => move(block.alternatives, position, 1)}>↓</button>
+                      <button aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); changed(); }}>Elimina alternativa</button>
+                    </div>
+                  {/each}
+                  <button onclick={() => { block.alternatives.push({ label: '', target: null }); changed(); }}>Aggiungi alternativa</button>
+                {:else if block.type === 'stepref' || block.type === 'guideref'}
+                  <h4>Riferimento legacy — conservato ed esplicito</h4>
+                  <label>Etichetta riferimento {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(); }} /></label>
+                  <PathTarget target={block.type === 'stepref' ? { type: 'step', id: block.step } : { type: 'guide', id: block.guide }} label={`Riferimento ${index + 1}`} steps={project.steps} {guides} onchange={target => {
+                    step.blocks[index] = { type: 'choice', alternatives: [{ label: block.label, target }] }; changed();
+                  }} />
+                {/if}
+                <div>
+                  <button aria-label={`Sposta blocco ${index + 1} su`} disabled={index === 0} onclick={() => move(step.blocks, index, -1)}>↑</button>
+                  <button aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === step.blocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
+                  <button aria-label={`Elimina blocco ${index + 1}`} onclick={() => { step.blocks.splice(index, 1); changed(); }}>Elimina</button>
+                </div>
+              </article>
+              {@render imageControls(index + 1, `dopo blocco ${index + 1}`)}
+              <button onclick={() => addText(index + 1)}>Aggiungi testo dopo blocco {index + 1}</button>
+              <button onclick={() => addBlock(index + 1, 'command')}>Aggiungi comando dopo blocco {index + 1}</button>
+              <button onclick={() => addBlock(index + 1, 'warning')}>Aggiungi avviso dopo blocco {index + 1}</button>
+              <button onclick={() => addBlock(index + 1, 'choice')}>Aggiungi scelta dopo blocco {index + 1}</button>
+            {/each}
+            <h4>Percorso di errore facoltativo</h4>
+            <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { step.error_path = target; changed(); }} />
+            {#if step.alternative !== null}
+              <p>Percorso di errore legacy conservato. Modificarlo lo converte nel nuovo percorso distinto.</p>
+              <PathTarget target={{ type: 'step', id: step.alternative }} label="Percorso legacy" steps={project.steps} {guides} onchange={target => {
+                if (step.error_path && !window.confirm('Sostituire il percorso di errore corrente con quello legacy modificato?')) return;
+                step.error_path = target; step.alternative = null; changed();
+              }} />
+            {/if}
+            <label>Risultato atteso <textarea rows="3" value={step.expected} oninput={event => { if (step) step.expected = event.currentTarget.value; changed(); }}></textarea></label>
+          {:else}
+            <p>Nessun passaggio. Aggiungi un passaggio per iniziare.</p>
+          {/if}
+        </fieldset>
+      </div>
+      {#if showPreview}
+        <aside aria-label="Anteprima">
+          <h3>Anteprima — non è una verifica</h3>
+          {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
+          <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={scrollPreview}></iframe>
+        </aside>
+      {/if}
+    </div>
+    <p>Gli originali del progetto possono contenere dati sensibili. Non condividere i sorgenti come se fossero una pubblicazione oscurata.</p>
+    <p>Attendere “Salvato” prima di chiudere. In caso di errore, correggere la causa e riprovare; navigazione e chiusura sono bloccate per non perdere il lavoro.</p>
+  {:else if archive}
+    <h3>Progetti</h3>
+    <button disabled={busy} onclick={list}>Aggiorna elenco</button>
+    {#if projects.length === 0}<p>Nessun progetto. Scegli Nuova guida.</p>{/if}
+    <ul>
+      {#each projects as item (item.id)}
+        <li><button disabled={busy || (!!item.error && !item.recovery)} onclick={() => open(item.id)}>{item.recovery ? 'Recupera bozza: ' : ''}{item.title || 'Guida senza titolo'}</button> <small>{item.id}</small>
+          {#if item.error}<p role="alert">{item.error} — sorgente conservato, nessuna modifica.</p>{/if}
+        </li>
+      {/each}
+    </ul>
+  {/if}
+</section>
+
+{#snippet imageControls(index: number, position: string)}
+  <button disabled={saving} onclick={() => chooseRecording(index).catch(cause => error = String(cause))}>Registra video {position}</button>
+  <button disabled={saving} onclick={() => chooseVideo(index)}>Importa video {position}</button>
+  <button onclick={() => chooseImage(index)}>Importa immagine {position}</button>
+  <button disabled={saving} onclick={() => chooseCapture(index)}>Cattura immagine {position}</button>
+  <label>Incolla immagine {position}<textarea rows="1" readonly placeholder="Copia un’immagine PNG e premi Ctrl+V qui" onpaste={event => pasteImage(event, index)}></textarea></label>
+{/snippet}
+<dialog bind:this={recordingDialog} aria-label="Registra video nel passaggio" oncancel={event => event.preventDefault()}>
+  {#if recordingTarget}
+    <p>Destinazione: {recordingTarget.project} · {recordingTarget.step} · posizione {recordingTarget.index + 1}. Termina e salva inserisce automaticamente il video qui. Gli originali restano conservati.</p>
+    <Recording target={{ projectId: recordingTarget.project, revision: recordingTarget.revision, stepId: recordingTarget.step, index: recordingTarget.index }} oncomplete={recorded} onclose={closeRecording} />
+  {/if}
+</dialog>
+<dialog bind:this={captureDialog} aria-label="Cattura immagine" oncancel={event => { event.preventDefault(); if (!captureRunning) void closeCapture(); }}>
+  <h3>Cattura immagine</h3>
+  <p>Acquisisce il monitor o un’area in pixel fisici, senza editor e numeri dei monitor. Include eventuali dati sensibili visibili.</p>
+  <fieldset disabled={captureRunning}>
+    <label>Monitor <select aria-label="Monitor" bind:value={captureMonitorId}>
+      {#each captureMonitors as monitor, index}<option value={monitor.id}>Monitor {index + 1} · {monitor.width}×{monitor.height} · scala {monitor.scale_factor}</option>{/each}
+    </select></label>
+    <button aria-pressed={captureIdentifying} onclick={identifyCapture}>{captureIdentifying ? 'Nascondi numeri' : 'Identifica monitor'}</button>
+    <button onclick={() => captureScreenshot(false)}>Cattura monitor</button>
+    <button onclick={() => captureScreenshot(true)}>Seleziona e cattura area</button>
+    <button onclick={closeCapture}>Annulla cattura</button>
+  </fieldset>
+  {#if captureRunning}<p role="status">Cattura in corso… Esc annulla la selezione area.</p>{/if}
+</dialog>
+<input type="file" accept="video/mp4,.mp4" hidden bind:this={videoInput} onchange={event => { void importVideo(event.currentTarget.files?.[0], videoTarget); videoTarget = null; }} />
+<input type="file" accept="image/png,.png" hidden bind:this={imageInput} onchange={event => { void importImage(event.currentTarget.files?.[0], imageTarget); imageTarget = null; }} />
+
+<style>
+  section { padding-bottom: 2rem; }
+  .panels { display: grid; gap: .75rem; }
+  .panels > * { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
+  .sizes { display: flex; gap: 1rem; flex-wrap: wrap; }
+  .sizes label { flex: 1; }
+  fieldset { border: 0; padding: 0; min-width: 0; }
+  label { display: grid; gap: .35rem; margin: 1rem 0; }
+  input, textarea { font: inherit; padding: .6rem; min-width: 0; width: 100%; box-sizing: border-box; }
+  textarea { resize: vertical; }
+  button { font: inherit; padding: .5rem; margin: .2rem; overflow-wrap: anywhere; }
+  ol { padding-left: 1.25rem; }
+  [aria-current='step'] { font-weight: bold; border: 2px solid #176599; }
+  article { border: 1px solid #aaa; padding: .5rem; }
+  .warning { border: 2px solid #805000; border-left-width: .5rem; background: #fff4ce; color: #382600; }
+  .command { font-family: monospace; white-space: pre-wrap; }
+  iframe { width: 100%; height: 62vh; border: 0; background: white; }
+  [role='status'] { font-weight: 700; }
+  [role='alert'] { color: #a00000; }
+  small { overflow-wrap: anywhere; }
+</style>

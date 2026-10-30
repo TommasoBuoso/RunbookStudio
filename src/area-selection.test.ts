@@ -26,6 +26,11 @@ test('odd physical dimensions shrink to H.264-compatible even dimensions in eith
   expect(selectionArea({ x: 1277, y: 717 }, { x: 1280, y: 720 }, viewport, monitor)).toEqual({ x: 1916, y: 1076, width: 4, height: 4 });
 });
 
+test('screenshots retain odd physical pixels at mixed DPI without H.264 rounding', () => {
+  expect(selectionArea({ x: 402, y: 282 }, { x: 100, y: 80 }, viewport, monitor, false)).toEqual({ x: 150, y: 120, width: 453, height: 303 });
+  expect(selectionArea({ x: 0, y: 0 }, { x: 1, y: 1 }, monitor, monitor, false)).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+});
+
 test('clicks, zero-size drags and invalid geometry do not select an area', () => {
   expect(selectionArea({ x: 0, y: 0 }, { x: 1, y: 1 }, monitor, monitor)).toBeNull();
   expect(selectionArea({ x: 10, y: 10 }, { x: 10, y: 20 }, viewport, monitor)).toBeNull();

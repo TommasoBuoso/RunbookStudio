@@ -6,75 +6,183 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Deserialize)]
+mod projects;
+mod images;
+mod videos;
+use images::validate_image;
+pub use images::{ImageArrowDirection, ImageEdit, ImageRect, ImageObject, ImageObjectKind};
+pub use projects::{Archive, GuideOption, ImageCaptureOrigin, VideoImportOrigin, OpenProject, ProjectRecording, ProjectSummary, PublicationStatus};
+
+/// Schema 1 is legacy verified; 2 permits drafts; 3 adds private editable image compositions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Project {
-    schema_version: u32,
-    id: String,
-    revision: u32,
-    title: String,
-    tags: Vec<String>,
-    authors: Vec<String>,
-    maintainer: String,
-    verification: Verification,
-    steps: Vec<Step>,
+pub struct Project {
+    pub schema_version: u32,
+    pub id: String,
+    pub revision: u32,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub authors: Vec<String>,
+    pub maintainer: String,
+    pub verification: Option<Verification>,
+    pub steps: Vec<Step>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Verification {
-    revision: u32,
-    verifier: String,
-    date: String,
+pub struct Verification {
+    pub revision: u32,
+    pub verifier: String,
+    pub date: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Step {
-    id: String,
-    title: String,
-    blocks: Vec<Block>,
-    expected: String,
-    alternative: Option<String>,
+pub struct Step {
+    pub id: String,
+    pub title: String,
+    pub blocks: Vec<Block>,
+    pub expected: String,
+    pub alternative: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_path: Option<Target>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Block {
-    Text { document: Document },
+pub enum Target {
+    Step { id: String },
+    Guide { id: String },
+}
+impl Target {
+    fn safe(&self) -> bool {
+        let (Self::Step { id } | Self::Guide { id }) = self;
+        id.is_empty() || identity(id)
+    }
+    fn complete(&self, p: &Project) -> bool {
+        match self {
+            Self::Step { id } => p.steps.iter().any(|step| &step.id == id),
+            Self::Guide { id } => identity(id),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alternative {
+    pub label: String,
+    pub target: Option<Target>,
+}
+
+// One collection for manifests, catalog integrity, readiness and inbound/withdrawal controls.
+fn guide_references(p: &Project) -> Vec<String> {
+    let mut references = Vec::new();
+    for step in &p.steps {
+        for block in &step.blocks {
+            match block {
+                Block::Guideref { guide, .. } => references.push(guide.clone()),
+                Block::Choice { alternatives } => {
+                    for alternative in alternatives {
+                        if let Some(Target::Guide { id }) = &alternative.target {
+                            references.push(id.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(Target::Guide { id }) = &step.error_path { references.push(id.clone()); }
+    }
+    references
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Block {
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        document: Document,
+    },
     Image { path: String, alt: String },
+    Editedimage { path: String, alt: String, edit: ImageEdit },
     Video { path: String, alt: String },
+    Editedvideo { path: String, original: String, alt: String, start_ms: u64, end_ms: u64, #[serde(default)] binding: Option<String> },
     Command { text: String, label: String },
+    Warning { text: String },
     Stepref { step: String, label: String },
     Guideref { guide: String, label: String },
+    Choice { alternatives: Vec<Alternative> },
 }
 
-// Deliberately small Tiptap subset: doc → paragraph → text, with three marks.
-#[derive(Deserialize)]
+// Explicit Tiptap subset; legacy paragraph/text/code remains readable.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Document {
+pub enum Document {
     Doc { content: Vec<Paragraph> },
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Paragraph {
-    Paragraph { content: Vec<Text> },
+pub enum Paragraph {
+    Paragraph { #[serde(default)] content: Vec<Text> },
+    Heading { attrs: HeadingAttrs, #[serde(default)] content: Vec<Text> },
+    #[serde(rename = "bulletList")]
+    BulletList { content: Vec<Paragraph> },
+    #[serde(rename = "orderedList")]
+    OrderedList { attrs: OrderedListAttrs, content: Vec<Paragraph> },
+    #[serde(rename = "listItem")]
+    ListItem { content: Vec<Paragraph> },
+    Table { content: Vec<Paragraph> },
+    #[serde(rename = "tableRow")]
+    TableRow { content: Vec<Paragraph> },
+    #[serde(rename = "tableCell")]
+    TableCell { #[serde(default, skip_serializing_if = "Option::is_none")] attrs: Option<CellAttrs>, content: Vec<Paragraph> },
+    #[serde(rename = "tableHeader")]
+    TableHeader { #[serde(default, skip_serializing_if = "Option::is_none")] attrs: Option<CellAttrs>, content: Vec<Paragraph> },
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrderedListAttrs { pub start: u32 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellAttrs {
+    pub colspan: u8,
+    pub rowspan: u8,
+    pub colwidth: Option<Vec<u32>>,
+    pub align: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadingAttrs {
+    pub level: u8,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Text {
+pub enum Text {
     Text {
         text: String,
         #[serde(default)]
         marks: Vec<Mark>,
     },
 }
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-enum Mark {
+pub enum Mark {
     Bold,
     Italic,
     Code,
+    Link { attrs: LinkAttrs },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkAttrs { pub href: String }
+
+fn safe_link(href: &str) -> bool {
+    // Explicit web/mail links only: no relative paths, file/data URLs or obfuscated schemes.
+    !href.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '<' | '>'))
+        && ((href.starts_with("https://") && href.len() > 8)
+            || (href.starts_with("http://") && href.len() > 7)
+            || (href.starts_with("mailto:") && href.len() > 7))
 }
 
 fn nonempty(text: &str) -> bool {
@@ -130,13 +238,65 @@ fn valid_date(date: &str) -> bool {
 
 fn valid_document(document: &Document) -> bool {
     let Document::Doc { content } = document;
-    !content.is_empty()
-        && content.iter().all(|Paragraph::Paragraph { content }| {
-            !content.is_empty()
-                && content
-                    .iter()
-                    .all(|Text::Text { text, marks }| nonempty(text) && marks.len() <= 3)
+    fn has_text(node: &Paragraph) -> bool {
+        match node {
+            Paragraph::Paragraph { content } | Paragraph::Heading { content, .. } =>
+                content.iter().any(|Text::Text { text, .. }| nonempty(text)),
+            Paragraph::BulletList { content } | Paragraph::OrderedList { content, .. }
+            | Paragraph::ListItem { content } | Paragraph::Table { content }
+            | Paragraph::TableRow { content } | Paragraph::TableCell { content, .. }
+            | Paragraph::TableHeader { content, .. } => content.iter().any(has_text),
+        }
+    }
+    content.iter().any(has_text)
+}
+
+fn safe_document(document: &Document) -> bool {
+    let Document::Doc { content } = document;
+    fn inline(content: &[Text]) -> bool {
+        content.iter().all(|Text::Text { text, marks }| {
+            let mut seen = HashSet::new();
+            !text.is_empty() && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                && marks.len() <= 4 && marks.iter().all(|mark| {
+                    let name = match mark {
+                        Mark::Bold => "bold", Mark::Italic => "italic", Mark::Code => "code",
+                        Mark::Link { attrs } => { if !safe_link(&attrs.href) { return false; } "link" }
+                    };
+                    seen.insert(name)
+                })
         })
+    }
+    fn blocks(nodes: &[Paragraph], depth: usize, table: bool) -> bool {
+        depth <= 32 && nodes.iter().all(|node| match node {
+            Paragraph::Paragraph { content } => inline(content),
+            Paragraph::Heading { attrs, content } => matches!(attrs.level, 2 | 3) && inline(content),
+            Paragraph::BulletList { content } | Paragraph::OrderedList { content, .. } => {
+                if let Paragraph::OrderedList { attrs, .. } = node { if attrs.start == 0 { return false; } }
+                !content.is_empty() && content.iter().all(|item| match item {
+                    Paragraph::ListItem { content } => matches!(content.first(), Some(Paragraph::Paragraph { .. })) && blocks(content, depth + 1, false),
+                    _ => false,
+                })
+            }
+            Paragraph::Table { content } if table => {
+                let mut width = None;
+                !content.is_empty() && content.iter().all(|row| match row {
+                    Paragraph::TableRow { content } => {
+                        let columns = content.len();
+                        let rectangular = *width.get_or_insert(columns) == columns;
+                        rectangular && columns > 0 && content.iter().all(|cell| match cell {
+                            Paragraph::TableCell { attrs, content } | Paragraph::TableHeader { attrs, content } =>
+                                attrs.as_ref().is_none_or(|a| a.colspan == 1 && a.rowspan == 1 && a.colwidth.is_none() && a.align.is_none())
+                                    && !content.is_empty() && blocks(content, depth + 1, false),
+                            _ => false,
+                        })
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
+        })
+    }
+    blocks(content, 0, true)
 }
 
 fn valid_asset(path: &str, extension: &str) -> bool {
@@ -158,10 +318,8 @@ fn valid_asset(path: &str, extension: &str) -> bool {
 }
 
 fn validate(p: &Project) -> Result<(), String> {
-    if p.schema_version != 1
-        || p.revision == 0
-        || !identity(&p.id)
-        || !nonempty(&p.title)
+    projects::validate_draft(p)?;
+    if !nonempty(&p.title)
         || p.authors.is_empty()
         || !p.authors.iter().all(|a| identity(a))
         || p.authors
@@ -174,10 +332,11 @@ fn validate(p: &Project) -> Result<(), String> {
     {
         return Err("Dati della guida incompleti o formato non supportato".into());
     }
-    if p.verification.revision != p.revision
-        || !identity(&p.verification.verifier)
-        || p.authors.contains(&p.verification.verifier)
-        || !valid_date(&p.verification.date)
+    let verification = p.verification.as_ref().ok_or("Serve una verifica indipendente della revisione esatta, con data valida")?;
+    if verification.revision != p.revision
+        || !identity(&verification.verifier)
+        || p.authors.contains(&verification.verifier)
+        || !valid_date(&verification.date)
     {
         return Err(
             "Serve una verifica indipendente della revisione esatta, con data valida".into(),
@@ -199,18 +358,24 @@ fn validate(p: &Project) -> Result<(), String> {
         {
             return Err("Passaggio incompleto o percorso alternativo inesistente".into());
         }
+        if step.error_path.as_ref().is_some_and(|target| !target.complete(p)) {
+            return Err("Percorso di errore: destinazione mancante".into());
+        }
         for block in &step.blocks {
             let valid = match block {
-                Block::Text { document } => valid_document(document),
+                Block::Text { document, .. } => valid_document(document),
                 Block::Command { text, label } => nonempty(text) && nonempty(label),
-                Block::Image { path, alt } => valid_asset(path, ".png") && nonempty(alt),
-                Block::Video { path, alt } => valid_asset(path, ".mp4") && nonempty(alt),
+                Block::Warning { text } => nonempty(text),
+                Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => valid_asset(path, ".png") && nonempty(alt),
+                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => valid_asset(path, ".mp4") && nonempty(alt),
                 Block::Stepref { step, label } => ids.contains(step) && nonempty(label),
                 Block::Guideref { guide, label } => identity(guide) && nonempty(label),
+                Block::Choice { alternatives } => !alternatives.is_empty() && alternatives.iter().all(|a|
+                    nonempty(&a.label) && a.target.as_ref().is_some_and(|target| target.complete(p))),
             };
             if !valid {
                 return Err(
-                    "Blocco non valido: testo strutturato o risorsa locale richiesta".into(),
+                    "Blocco non valido: completare testo ed etichetta del comando, testo dell’avviso o risorsa locale; controllare il testo strutturato".into(),
                 );
             }
         }
@@ -228,26 +393,38 @@ fn escape(text: &str) -> String {
 
 fn document_html(document: &Document) -> String {
     let Document::Doc { content } = document;
-    content
-        .iter()
-        .map(|Paragraph::Paragraph { content }| {
-            let mut paragraph = String::from("<p>");
-            for Text::Text { text, marks } in content {
-                let mut text = escape(text);
-                for mark in marks {
-                    let tag = match mark {
-                        Mark::Bold => "strong",
-                        Mark::Italic => "em",
-                        Mark::Code => "code",
-                    };
-                    text = format!("<{tag}>{text}</{tag}>");
-                }
-                paragraph.push_str(&text);
+    fn inline(content: &[Text]) -> String {
+        content.iter().map(|Text::Text { text, marks }| {
+            let mut text = escape(text);
+            for mark in marks {
+                text = match mark {
+                    Mark::Link { attrs } => format!("<a href=\"{}\" rel=\"noopener noreferrer\">{text}</a>", escape(&attrs.href)),
+                    _ => {
+                        let tag = match mark { Mark::Bold => "strong", Mark::Italic => "em", _ => "code" };
+                        format!("<{tag}>{text}</{tag}>")
+                    }
+                };
             }
-            paragraph.push_str("</p>");
-            paragraph
-        })
-        .collect()
+            text
+        }).collect()
+    }
+    fn nodes(content: &[Paragraph]) -> String {
+        content.iter().map(|node| {
+            let (tag, body) = match node {
+                Paragraph::Paragraph { content } => ("p", inline(content)),
+                Paragraph::Heading { attrs, content } => (if attrs.level == 2 { "h2" } else { "h3" }, inline(content)),
+                Paragraph::BulletList { content } => ("ul", nodes(content)),
+                Paragraph::OrderedList { attrs, content } => return format!("<ol start=\"{}\">{}</ol>", attrs.start, nodes(content)),
+                Paragraph::ListItem { content } => ("li", nodes(content)),
+                Paragraph::Table { content } => ("table", format!("<tbody>{}</tbody>", nodes(content))),
+                Paragraph::TableRow { content } => ("tr", nodes(content)),
+                Paragraph::TableCell { content, .. } => ("td", nodes(content)),
+                Paragraph::TableHeader { content, .. } => ("th", nodes(content)),
+            };
+            format!("<{tag}>{body}</{tag}>")
+        }).collect()
+    }
+    nodes(content)
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -278,13 +455,50 @@ fn checked_existing(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> 
         #[cfg(windows)]
         let link = {
             use std::os::windows::fs::MetadataExt;
-            link || metadata.file_attributes() & 0x400 != 0 // Reject reparse points, including junctions.
+            if metadata.file_attributes() & 0x400 != 0 {
+                use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+                use windows_sys::Win32::Storage::FileSystem::*;
+                let file = fs::OpenOptions::new().access_mode(0)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(&current)?;
+                let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+                if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileAttributeTagInfo,
+                    &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32) } == 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                !ready_cloud_path(info.FileAttributes, info.ReparseTag, metadata.is_dir())
+            } else { link }
         };
         if link {
             return Err("Collegamenti filesystem non consentiti".into());
         }
     }
     Ok(fs::canonicalize(path)?)
+}
+
+#[cfg(windows)]
+fn ready_cloud_path(attributes: u32, tag: u32, directory: bool) -> bool {
+    use windows_sys::Win32::Storage::CloudFilters::*;
+    // Only Microsoft's CLOUD..CLOUD_F family; never name-surrogates or unknown tags.
+    if tag & !0x0000_f000 != 0x9000_001a { return false; }
+    let state = unsafe { CfGetPlaceholderStateFromAttributeTag(attributes, tag) };
+    state != CF_PLACEHOLDER_STATE_INVALID && state & CF_PLACEHOLDER_STATE_PLACEHOLDER != 0
+        // A partial ancestor directory says nothing about the selected child's readiness.
+        && (directory || state & (CF_PLACEHOLDER_STATE_PARTIAL | CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK) == 0)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn cloud_tag_boundary_rejects_unknown_tags_surrogates_and_unready_files() {
+    use windows_sys::Win32::Storage::FileSystem::*;
+    for suffix in 0..=15 {
+        let tag = 0x9000_001a | (suffix << 12);
+        assert_eq!(ready_cloud_path(FILE_ATTRIBUTE_REPARSE_POINT, tag, false), [2, 3, 6, 7, 10, 11, 14, 15].contains(&suffix));
+        assert!(!ready_cloud_path(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, tag, false));
+        assert!(ready_cloud_path(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_DIRECTORY, tag, true));
+    }
+    for tag in [0xa000_000c, 0xa000_0003, 0x9000_001b, 0xb000_001a, 0] {
+        assert!(!ready_cloud_path(FILE_ATTRIBUTE_REPARSE_POINT, tag, true));
+    }
 }
 
 fn read_source(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -297,7 +511,7 @@ fn read_source(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn std::error::E
         .take(limit + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err("File oltre il limite della fixture (JSON 1 MiB, allegato 64 MiB)".into());
+        return Err("File oltre il limite consentito (JSON 1 MiB, allegato 64 MiB)".into());
     }
     Ok(bytes)
 }
@@ -337,34 +551,64 @@ fn publish_inner(
 
 fn prepare(project: &Path, catalog: bool) -> Result<(Project, BTreeMap<String, Vec<u8>>), Box<dyn std::error::Error>> {
     let p: Project = serde_json::from_slice(&read_source(&project.join("progetto.json"), 1024 * 1024)?)?;
+    prepare_project(p, project, catalog)
+}
+
+fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project, BTreeMap<String, Vec<u8>>), Box<dyn std::error::Error>> {
     validate(&p)?;
-    if !catalog && p.steps.iter().flat_map(|step| &step.blocks).any(|block| matches!(block, Block::Guideref { .. })) {
+    if !catalog && !guide_references(&p).is_empty() {
         return Err("Riferimenti tra guide richiedono un catalogo".into());
     }
     let mut artifacts = BTreeMap::new();
-    for step in &p.steps {
-        for block in &step.blocks {
-            if let Block::Image { path, .. } | Block::Video { path, .. } = block {
-                let bytes = read_source(&project.join(path), 64 * 1024 * 1024)?;
-                // shortcut: only vetted sample media are accepted, replace with validated media import when the editor is authorised
-                let valid = match block {
-                    Block::Image { .. } => {
-                        bytes == include_bytes!("../../fixtures/sample/risorse/schermata.png")
-                    }
-                    Block::Video { .. } => {
-                        bytes == include_bytes!("../../fixtures/sample/risorse/esempio.mp4")
-                    }
-                    _ => unreachable!(),
-                };
-                if !valid {
-                    return Err("Allegato non supportato: sono ammessi solo i media esatti del campione incluso".into());
+    for (s, step) in p.steps.iter().enumerate() {
+        for (b, block) in step.blocks.iter().enumerate() {
+            match block {
+                Block::Image { .. } | Block::Editedimage { .. } => {
+                    artifacts.insert(images::output_name(s,b), images::compose_block(block, project)?);
                 }
-                artifacts.insert(path.clone(), bytes);
+                Block::Video { path, .. } | Block::Editedvideo { path, .. } => {
+                    let bytes = videos::selected(block, project)?;
+                    artifacts.insert(path.clone(), bytes);
+                }
+                _ => {}
             }
         }
     }
-    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Verifica: {} ({})</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&p.verification.verifier), escape(&p.verification.date), escape(&p.tags.join(", ")));
-    html.push_str("<nav aria-label=\"Indice\"><ul>");
+    let verification = p.verification.as_ref().ok_or("Verifica mancante")?;
+    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Verifica: {} ({})</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&verification.verifier), escape(&verification.date), escape(&p.tags.join(", ")));
+    html.push_str(&content_html(&p));
+    html.push_str("<script src=\"reader.js\" defer></script></body></html>");
+    artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());
+    artifacts.insert("reader.css".into(), include_bytes!("reader.css").to_vec());
+    artifacts.insert("index.html".into(), html.into_bytes());
+    let references = guide_references(&p);
+    let manifest = serde_json::json!({"schema_version": 1, "guide_id": p.id, "revision": p.revision,
+        "references": references, "files": artifacts.keys().collect::<Vec<_>>()});
+    artifacts.insert(
+        "manifest.json".into(),
+        serde_json::to_vec_pretty(&manifest)?,
+    );
+    Ok((p, artifacts))
+}
+
+/// The publisher's content renderer, without verification or filesystem side effects.
+/// Preview is inert: no scripts, remote resources, forms or embedded objects.
+pub fn render_preview(project: &Project) -> Result<String, String> {
+    projects::validate_draft(project)?;
+    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), escape(&project.title), content_html(project)))
+}
+
+fn target_html(target: Option<&Target>, label: &str, p: &Project) -> String {
+    let label = if nonempty(label) { escape(label) } else { "Etichetta mancante".into() };
+    match target {
+        Some(Target::Step { id }) if p.steps.iter().any(|s| &s.id == id) => format!("<a href=\"#{}\">{label}</a>", escape(id)),
+        Some(Target::Guide { id }) if identity(id) => format!("<a href=\"../../../{}/index.html\">{label}</a>", escape(id)),
+        _ => format!("<span role=\"alert\">{label} — Destinazione mancante</span>"),
+    }
+}
+
+fn content_html(p: &Project) -> String {
+    let mut html = String::from("<nav aria-label=\"Indice\"><ul>");
     for step in &p.steps {
         html.push_str(&format!(
             "<li><a href=\"#{}\">{}</a></li>",
@@ -373,42 +617,44 @@ fn prepare(project: &Path, catalog: bool) -> Result<(Project, BTreeMap<String, V
         ));
     }
     html.push_str("</ul></nav><main>");
-    for step in &p.steps {
+    for (step_index, step) in p.steps.iter().enumerate() {
         html.push_str(&format!("<section id=\"{}\"><h2>{}</h2><label><input type=\"checkbox\" autocomplete=\"off\"> Completato (solo questa consultazione)</label>", escape(&step.id), escape(&step.title)));
         for (index, block) in step.blocks.iter().enumerate() {
             match block {
-                Block::Text { document } => html.push_str(&document_html(document)),
+                Block::Text { document, .. } => html.push_str(&document_html(document)),
+                Block::Warning { text } => html.push_str(&format!("<aside class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
                 Block::Command { text, label } => html.push_str(&format!("<div><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\">Puoi sempre selezionare il testo e premere Ctrl+C. Nessuna esecuzione automatica.</p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
-                Block::Image { path, alt } => html.push_str(&format!("<figure><a href=\"{}\"><img src=\"{}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(path), escape(path), escape(alt), escape(alt))),
-                Block::Video { path, alt } => html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt))),
-                Block::Stepref { step, label } => html.push_str(&format!("<a href=\"#{}\">{}</a>", escape(step), escape(label))),
-                Block::Guideref { guide, label } => html.push_str(&format!("<a href=\"../../../{}/index.html\">{}</a>", escape(guide), escape(label))),
+                Block::Image { alt, .. } | Block::Editedimage { alt, .. } => {
+                    let path = images::output_name(step_index, index);
+                    html.push_str(&format!("<figure><a href=\"{path}\"><img src=\"{path}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
+                }
+                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt))),
+                Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p)),
+                Block::Guideref { guide, label } => html.push_str(&target_html(Some(&Target::Guide { id: guide.clone() }), label, p)),
+                Block::Choice { alternatives } => {
+                    html.push_str("<aside aria-label=\"Scelta condizionale\"><h3>Scelta condizionale</h3><p>Decide il lettore; nessuna condizione eseguita automaticamente.</p><ul>");
+                    if alternatives.is_empty() { html.push_str("<li role=\"alert\">Alternative mancanti</li>"); }
+                    for alternative in alternatives {
+                        html.push_str(&format!("<li>{}</li>", target_html(alternative.target.as_ref(), &alternative.label, p)));
+                    }
+                    html.push_str("</ul></aside>");
+                }
             }
         }
         html.push_str(&format!(
             "<p>Risultato atteso: {}</p>",
             escape(&step.expected)
         ));
+        if let Some(target) = &step.error_path {
+            html.push_str(&target_html(Some(target), "In caso di errore: percorso alternativo", p));
+        }
         if let Some(alternative) = &step.alternative {
-            html.push_str(&format!(
-                "<a href=\"#{}\">In caso di errore: percorso alternativo</a>",
-                escape(alternative)
-            ));
+            html.push_str(&target_html(Some(&Target::Step { id: alternative.clone() }), "In caso di errore: percorso alternativo (legacy)", p));
         }
         html.push_str("</section>");
     }
-    html.push_str("</main><script src=\"reader.js\" defer></script></body></html>");
-    artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());
-    artifacts.insert("reader.css".into(), include_bytes!("reader.css").to_vec());
-    artifacts.insert("index.html".into(), html.into_bytes());
-    let references: Vec<_> = p.steps.iter().flat_map(|step| &step.blocks).filter_map(|block| match block { Block::Guideref { guide, .. } => Some(guide.as_str()), _ => None }).collect();
-    let manifest = serde_json::json!({"schema_version": 1, "guide_id": p.id, "revision": p.revision,
-        "references": references, "files": artifacts.keys().collect::<Vec<_>>()});
-    artifacts.insert(
-        "manifest.json".into(),
-        serde_json::to_vec_pretty(&manifest)?,
-    );
-    Ok((p, artifacts))
+    html.push_str("</main>");
+    html
 }
 
 fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Result<(), Box<dyn std::error::Error>> {
@@ -479,11 +725,21 @@ struct CatalogGuide {
     current: String,
     versions: Vec<String>,
     references: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    withdrawn: bool,
+}
+
+fn is_false(value: &bool) -> bool { !value }
+
+fn guide_pointer(guide: &CatalogGuide) -> String {
+    if guide.withdrawn {
+        "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><title>Guida ritirata</title></head><body><h1>Guida ritirata</h1><p>Questa guida non è più disponibile nel catalogo operativo. Non usare le versioni precedenti o le copie offline per eseguire la procedura; contattare il responsabile della manutenzione.</p></body></html>".into()
+    } else { pointer(&guide.current) }
 }
 
 fn catalog_html(state: &CatalogState) -> String {
     let mut html = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
-    for (id, guide) in &state.guides {
+    for (id, guide) in state.guides.iter().filter(|(_, guide)| !guide.withdrawn) {
         html.push_str(&format!("<li data-title=\"{}\" data-tags=\"{}\"><a href=\"guides/{}/index.html\">{}</a></li>", escape(&guide.title), escape(&guide.tags.join(" ")), id, escape(&guide.title)));
     }
     html.push_str("</ul><script src=\"catalog.js\" defer></script></body></html>");
@@ -545,22 +801,41 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     if project.starts_with(&catalog) || catalog.starts_with(&project) {
         return Err("Sorgenti e catalogo devono essere separati".into());
     }
+    // Preserve recovery before source validation for existing API callers.
     recover_inner(&catalog)?;
     let (p, artifacts) = prepare(&project, true)?;
-    let references: Vec<String> = p.steps.iter().flat_map(|step| &step.blocks).filter_map(|block| match block { Block::Guideref { guide, .. } => Some(guide.clone()), _ => None }).collect();
+    catalog_artifacts(&catalog, p, artifacts)
+}
+
+fn catalog_artifacts(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec<u8>>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let catalog = absolute(catalog)?;
+    checked_existing(catalog.parent().ok_or("Catalogo senza cartella padre")?)?;
+    recover_inner(&catalog)?;
+    let references = guide_references(&p);
     let existing = match fs::symlink_metadata(&catalog) {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
     };
-    let mut state = if existing {
+    let mut state = if existing { read_catalog(&catalog)? } else {
+        CatalogState { schema_version: 1, guides: BTreeMap::new() }
+    };
+    publish_catalog_state(&catalog, p, artifacts, references, existing, &mut state)
+}
+
+fn read_catalog(catalog: &Path) -> Result<CatalogState, Box<dyn std::error::Error>> {
+    let state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
+    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() { return Err("Stato del catalogo incoerente".into()); }
+    validate_catalog_files(catalog, &state, None)?;
+    Ok(state)
+}
+
+fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
         checked_existing(&catalog)?;
         if !fs::metadata(&catalog)?.is_dir() { return Err("Catalogo non regolare".into()); }
         only_entries(&catalog, &["catalog-state.json", "catalog.js", "index.html", "guides"])?;
         if !generated_text_matches(&read_source(&catalog.join("catalog.js"), 1024 * 1024)?, include_bytes!("catalog.js")) { return Err("Catalogo non riconosciuto".into()); }
-        let state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
-        if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() { return Err("Stato del catalogo incoerente".into()); }
-        if state.guides.values().flat_map(|guide| &guide.references).any(|id| !state.guides.contains_key(id)) {
+        if state.guides.values().filter(|guide| !guide.withdrawn).flat_map(|guide| &guide.references).any(|id| !state.guides.get(id).is_some_and(|target| !target.withdrawn)) {
             return Err("Destinazione pubblicata mancante".into());
         }
         let ids: Vec<_> = state.guides.keys().map(String::as_str).collect();
@@ -569,7 +844,7 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
             if !identity(id) || guide.versions.is_empty() || !guide.versions.contains(&guide.current) || !nonempty(&guide.title) || !guide.tags.iter().all(|tag| nonempty(tag)) || guide.references.iter().any(|r| !identity(r)) { return Err("Stato della guida non valido".into()); }
             let dir = catalog.join("guides").join(id);
             only_entries(&dir, &["index.html", "versions"])?;
-            if read_source(&dir.join("index.html"), 4096)? != pointer(&guide.current).as_bytes() { return Err("Destinazione stabile incoerente".into()); }
+            if transitioning != Some(id.as_str()) && read_source(&dir.join("index.html"), 4096)? != guide_pointer(guide).as_bytes() { return Err("Destinazione stabile incoerente".into()); }
             let versions: Vec<_> = guide.versions.iter().map(String::as_str).collect();
             if versions.iter().any(|v| !identity(v)) || versions.iter().collect::<HashSet<_>>().len() != versions.len() { return Err("Versioni non valide".into()); }
             known_entries(&dir.join("versions"), &versions)?;
@@ -606,21 +881,24 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
                         return Err("Artefatto pubblicato non regolare".into());
                     }
                 }
-                if version == &guide.current && manifest["references"] != serde_json::json!(guide.references) { return Err("Riferimenti incoerenti".into()); }
+                if version == &guide.current {
+                    if manifest["references"] != serde_json::json!(guide.references) { return Err("Riferimenti incoerenti".into()); }
+                    validate_current_artifacts(&revision, &names)?;
+                }
             }
         }
-        state
-    } else {
-        CatalogState { schema_version: 1, guides: BTreeMap::new() }
-    };
+        Ok(())
+}
+
+fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec<u8>>, references: Vec<String>, existing: bool, state: &mut CatalogState) -> Result<PathBuf, Box<dyn std::error::Error>> {
     for target in &references {
-        if !state.guides.contains_key(target) { return Err(format!("Guida destinazione non pubblicata: {target}").into()); }
+        if !state.guides.get(target).is_some_and(|guide| !guide.withdrawn) { return Err(format!("Guida destinazione non pubblicata: {target}").into()); }
     }
     let mut versions = state.guides.get(&p.id).map(|g| g.versions.clone()).unwrap_or_default();
     let next = versions.iter().filter_map(|v| v.rsplit_once("-v")?.1.parse::<usize>().ok()).max().unwrap_or(0).checked_add(1).ok_or("Numero versione oltre limite")?;
     let version = format!("r{}-v{}", p.revision, next);
     versions.push(version.clone());
-    state.guides.insert(p.id.clone(), CatalogGuide { title: p.title.clone(), tags: p.tags.clone(), current: version.clone(), versions, references });
+    state.guides.insert(p.id.clone(), CatalogGuide { title: p.title.clone(), tags: p.tags.clone(), current: version.clone(), versions, references, withdrawn: false });
     let html = catalog_html(&state);
     let state_bytes = serde_json::to_vec_pretty(&state)?;
     if state_bytes.len() > 1024 * 1024 || html.len() > 8 * 1024 * 1024 {
@@ -642,21 +920,14 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
         (catalog.join("index.html"), html.into_bytes(), previous_index),
         (catalog.join("catalog-state.json"), state_bytes, previous_state),
     ];
-    let journal = journal_path(&catalog)?;
     let record = Operation {
-        catalog: catalog.clone(), guide: p.id.clone(), version: version.clone(),
+        catalog: catalog.to_path_buf(), guide: p.id.clone(), version: version.clone(),
         old: updates.iter().map(|(_, _, old)| old.clone()).collect(),
         new: updates.iter().map(|(_, new, _)| new.clone()).collect(),
         artifacts: artifacts.clone(),
+        withdrawal: false,
     };
-    let record_bytes = serde_json::to_vec(&record)?;
-    if record_bytes.len() > 1024 * 1024 * 1024 {
-        return Err("Operazione locale oltre il limite supportato (1 GiB)".into());
-    }
-    let mut file = tempfile::NamedTempFile::new_in(journal.parent().ok_or("Cartella locale mancante")?)?;
-    file.write_all(&record_bytes)?;
-    file.as_file().sync_all()?;
-    file.persist_noclobber(&journal)?;
+    let journal = write_operation(&record)?;
     if !existing {
         fs::create_dir(&catalog)?;
         fs::create_dir(catalog.join("guides"))?;
@@ -681,32 +952,78 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
         return Err(error);
     }
     let mut applied = 0;
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        for (path, bytes, _) in &updates {
-            replace_file(path, bytes)?;
-            applied += 1;
-            #[cfg(debug_assertions)]
-            if applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("controls")) {
-                return Err("Errore operativo simulato".into());
-            }
-            #[cfg(debug_assertions)]
-            if applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("controls")) {
-                std::process::abort();
-            }
-        }
-        Ok(())
-    })();
+    let result = apply_controls(&updates, &mut applied);
     if let Err(error) = result {
         // A failed replacement leaves its old file intact; roll back only completed swaps.
-        for (path, _, previous) in updates[..applied].iter().rev() {
-            if let Some(bytes) = previous { replace_file(path, bytes)?; } else { fs::remove_file(path)?; }
-        }
+        rollback_controls(&updates, applied)?;
         discard_revision(&revision_dir, &guide, new_guide)?;
         recover_inner(&catalog)?;
         return Err(error);
     }
     fs::remove_file(&journal)?;
     Ok(catalog.join("index.html"))
+}
+
+type ControlUpdate = (PathBuf, Vec<u8>, Option<Vec<u8>>);
+
+fn write_operation(record: &Operation) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let journal = journal_path(&record.catalog)?;
+    let record_bytes = serde_json::to_vec(record)?;
+    if record_bytes.len() > 1024 * 1024 * 1024 { return Err("Operazione locale oltre il limite supportato (1 GiB)".into()); }
+    let mut file = tempfile::NamedTempFile::new_in(journal.parent().ok_or("Cartella locale mancante")?)?;
+    file.write_all(&record_bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(&journal)?;
+    Ok(journal)
+}
+
+fn apply_controls(updates: &[ControlUpdate], applied: &mut usize) -> Result<(), Box<dyn std::error::Error>> {
+    for (path, bytes, _) in updates {
+        replace_file(path, bytes)?;
+        *applied += 1;
+        #[cfg(debug_assertions)]
+        if (*applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("controls")))
+            || (*applied == updates.len() && std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("complete-controls"))) { return Err("Errore operativo simulato".into()); }
+        #[cfg(debug_assertions)]
+        if (*applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("controls")))
+            || (*applied == updates.len() && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("complete-controls"))) { std::process::abort(); }
+    }
+    Ok(())
+}
+
+fn rollback_controls(updates: &[ControlUpdate], applied: usize) -> Result<(), Box<dyn std::error::Error>> {
+    for (path, _, previous) in updates[..applied].iter().rev() {
+        if let Some(bytes) = previous { replace_file(path, bytes)?; } else { fs::remove_file(path)?; }
+    }
+    Ok(())
+}
+
+fn withdraw_catalog(catalog: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if !identity(id) { return Err("ID guida non valido".into()); }
+    let catalog = checked_existing(catalog)?;
+    recover_inner(&catalog)?;
+    let mut state = read_catalog(&catalog)?;
+    let guide = state.guides.get(id).ok_or("Guida non pubblicata")?;
+    if guide.withdrawn { return Err("Guida già ritirata".into()); }
+    let inbound: Vec<_> = state.guides.iter().filter(|(other, guide)| other.as_str() != id && !guide.withdrawn && guide.references.iter().any(|target| target == id)).map(|(id, _)| id.as_str()).collect();
+    if !inbound.is_empty() { return Err(format!("Ritiro bloccato: guide pubblicate con riferimenti entranti: {}", inbound.join(", ")).into()); }
+    let version = guide.current.clone();
+    let paths = [catalog.join("guides").join(id).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    let old = paths.iter().map(|path| read_source(path, 8 * 1024 * 1024).map(Some)).collect::<Result<Vec<_>, _>>()?;
+    state.guides.get_mut(id).unwrap().withdrawn = true;
+    let new = vec![guide_pointer(&state.guides[id]).into_bytes(), catalog_html(&state).into_bytes(), serde_json::to_vec_pretty(&state)?];
+    if new[2].len() > 1024 * 1024 { return Err("Catalogo oltre il limite di lettura supportato".into()); }
+    let record = Operation { catalog: catalog.clone(), guide: id.into(), version, old, new, artifacts: BTreeMap::new(), withdrawal: true };
+    let journal = write_operation(&record)?;
+    let updates: Vec<_> = paths.into_iter().zip(record.new.iter().cloned()).zip(record.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
+    let mut applied = 0;
+    let result = apply_controls(&updates, &mut applied).and_then(|_| fs::remove_file(&journal).map_err(Into::into));
+    if let Err(error) = result {
+        rollback_controls(&updates, applied)?;
+        recover_inner(&catalog)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -718,6 +1035,8 @@ struct Operation {
     old: Vec<Option<Vec<u8>>>,
     new: Vec<Vec<u8>>,
     artifacts: BTreeMap<String, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    withdrawal: bool,
 }
 
 // Journal contract: OS-local app data/runbook-publisher/<hash>.json, never inside the synced catalog.
@@ -805,6 +1124,37 @@ fn clear_cleanup_pending(catalog: &Path) -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
+fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> Result<(), Box<dyn std::error::Error>> {
+    let before: CatalogState = serde_json::from_slice(operation.old[2].as_deref().ok_or("Stato precedente mancante")?)?;
+    let after: CatalogState = serde_json::from_slice(&operation.new[2])?;
+    let old = before.guides.get(&operation.guide).ok_or("Guida precedente mancante")?;
+    let mut expected = before.clone();
+    expected.guides.get_mut(&operation.guide).unwrap().withdrawn = true;
+    if before.schema_version != 1 || after.schema_version != 1 || old.withdrawn || operation.version != old.current
+        || !operation.artifacts.is_empty() || expected.guides != after.guides
+        || before.guides.iter().any(|(id, guide)| id != &operation.guide && !guide.withdrawn && guide.references.contains(&operation.guide))
+        || operation.old[0].as_deref() != Some(guide_pointer(old).as_bytes())
+        || operation.old[1].as_deref() != Some(catalog_html(&before).as_bytes())
+        || operation.new[0] != guide_pointer(&expected.guides[&operation.guide]).as_bytes()
+        || operation.new[1] != catalog_html(&expected).as_bytes() {
+        return Err("Operazione di ritiro locale non riconosciuta".into());
+    }
+    let paths = [catalog.join("guides").join(&operation.guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    for (i, path) in paths.iter().enumerate() {
+        let actual = read_source(path, 8 * 1024 * 1024)?;
+        if Some(actual.as_slice()) != operation.old[i].as_deref() && actual != operation.new[i] {
+            return Err("File operativo modificato: recupero del ritiro sospeso".into());
+        }
+        clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
+    }
+    validate_catalog_files(catalog, &before, Some(&operation.guide))?;
+    // An interrupted withdrawal never returned success: restore the last operational state.
+    let updates: Vec<_> = paths.into_iter().zip(operation.new.iter().cloned()).zip(operation.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
+    rollback_controls(&updates, updates.len())?;
+    fs::remove_file(journal)?;
+    Ok(())
+}
+
 fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let catalog = absolute(catalog)?;
     let parent = checked_existing(catalog.parent().ok_or("Catalogo senza cartella padre")?)?;
@@ -821,6 +1171,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
         || operation.old.len() != 3 || operation.new.len() != 3 {
         return Err("Operazione locale non valida".into());
     }
+    if operation.withdrawal { return recover_withdrawal(&catalog, &journal, &operation); }
     let base = catalog.join("guides").join(&operation.guide);
     let revision = base.join("versions").join(&operation.version);
     let valid_files = operation.artifacts.keys().all(|name| name == "index.html" || name == "reader.css" || name == "reader.js" || name == "manifest.json" || valid_asset(name, ".png") || valid_asset(name, ".mp4"));
@@ -845,13 +1196,13 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             None => CatalogState { schema_version: 1, guides: BTreeMap::new() },
         };
         let mut expected = before.guides.clone();
-        if state.schema_version != 1 || before.schema_version != 1 || guide.current != operation.version
+        if state.schema_version != 1 || before.schema_version != 1 || guide.withdrawn || guide.current != operation.version
             || operation.old[2].is_some() != operation.old[1].is_some()
             || operation.old[2].is_some() != operation.old[0].is_some() && before.guides.contains_key(&operation.guide)
             || operation.new[0] != pointer(&operation.version).as_bytes()
             || operation.new[1] != catalog_html(&state).as_bytes()
             || operation.old[1].as_ref().is_some_and(|html| html != catalog_html(&before).as_bytes())
-            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != pointer(&old.current).as_bytes())) {
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes())) {
             return Err("Operazione parziale incoerente".into());
         }
         expected.insert(operation.guide.clone(), guide.clone());
@@ -936,10 +1287,11 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
     let media: Vec<_> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
     only_entries(&revision.join("risorse"), &media)?;
+    validate_current_artifacts(&revision, &names)?;
     for name in &names { checked_existing(&revision.join(name))?; }
     let state: CatalogState = serde_json::from_slice(&operation.new[2])?;
     let guide = state.guides.get(&operation.guide).ok_or("Guida non presente")?;
-    if state.schema_version != 1 || guide.current != operation.version
+    if state.schema_version != 1 || guide.withdrawn || guide.current != operation.version
         || !guide.versions.contains(&operation.version)
         || operation.new[0] != pointer(&operation.version).as_bytes()
         || operation.new[1] != catalog_html(&state).as_bytes() {
@@ -948,7 +1300,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let before = if let Some(old_state) = &operation.old[2] {
         let before: CatalogState = serde_json::from_slice(old_state)?;
         if before.schema_version != 1 || operation.old[1].as_ref().is_none_or(|html| html != catalog_html(&before).as_bytes())
-            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|pointer_bytes| pointer_bytes != pointer(&old.current).as_bytes())) {
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|pointer_bytes| pointer_bytes != guide_pointer(old).as_bytes())) {
             return Err("Stato precedente incoerente".into());
         }
         before
@@ -992,6 +1344,26 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let html = read_source(&revision.join("index.html"), 8 * 1024 * 1024)?;
+    if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>")
+        || !generated_text_matches(&read_source(&revision.join("reader.js"), 1024 * 1024)?, include_bytes!("reader.js"))
+        || !generated_text_matches(&read_source(&revision.join("reader.css"), 1024 * 1024)?, include_bytes!("reader.css")) {
+        return Err("Pubblicazione corrente incompleta".into());
+    }
+    for name in names {
+        if name.starts_with("risorse/") {
+            let actual = read_source(&revision.join(name), 64 * 1024 * 1024)?;
+            if name.ends_with(".png") {
+                validate_image(&actual)?;
+            } else {
+                videos::validate(&actual)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Delete only recognized older publications after explicit consent. A refusal leaves all files intact.
 /// OneDrive may propagate deletions before new files; local success is not remote availability or backup.
 /// Requires exclusive catalog access; retry after a partial I/O failure is safe.
@@ -1015,7 +1387,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         return Err("Versioni non valide".into());
     }
     let base = catalog.join("guides").join(guide_id);
-    if read_source(&base.join("index.html"), 4096)? != pointer(&guide.current).as_bytes() {
+    if read_source(&base.join("index.html"), 4096)? != guide_pointer(guide).as_bytes() {
         return Err("Destinazione stabile incoerente".into());
     }
     let versions = base.join("versions");
@@ -1035,23 +1407,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
     only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
     let media: Vec<_> = names.iter().filter_map(|name| name.strip_prefix("risorse/")).collect();
     only_entries(&current_dir.join("risorse"), &media)?;
-    let html = read_source(&current_dir.join("index.html"), 8 * 1024 * 1024)?;
-    if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>")
-        || !generated_text_matches(&read_source(&current_dir.join("reader.js"), 1024 * 1024)?, include_bytes!("reader.js"))
-        || !generated_text_matches(&read_source(&current_dir.join("reader.css"), 1024 * 1024)?, include_bytes!("reader.css")) {
-        return Err("Pubblicazione corrente incompleta".into());
-    }
-    for name in &names {
-        if name.starts_with("risorse/") {
-            let actual = read_source(&current_dir.join(name), 64 * 1024 * 1024)?;
-            let expected: &[u8] = if name.ends_with(".png") {
-                include_bytes!("../../fixtures/sample/risorse/schermata.png")
-            } else {
-                include_bytes!("../../fixtures/sample/risorse/esempio.mp4")
-            };
-            if actual != expected { return Err("Allegato corrente incompleto".into()); }
-        }
-    }
+    validate_current_artifacts(&current_dir, &names)?;
     let previous = guide.versions.clone();
     let current = guide.current.clone();
     for version in &previous {
@@ -1066,7 +1422,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         checked_existing(&revision)?;
         if fs::symlink_metadata(revision.join("manifest.json")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             && fs::read_dir(&revision)?.next().is_none() {
-            fs::remove_dir(&revision)?;
+            remove_publication_directory(&revision)?;
             state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
             replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
             continue;
@@ -1102,18 +1458,67 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
             let path = revision.join(name);
             if fs::symlink_metadata(&path).is_ok() {
                 checked_existing(&path)?;
-                fs::remove_file(path)?;
+                remove_publication_file(&path)?;
                 #[cfg(debug_assertions)]
                 if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("cleanup")) {
                     std::process::abort();
                 }
             }
         }
-        if fs::symlink_metadata(&resources).is_ok() { fs::remove_dir(resources)?; }
-        fs::remove_file(revision.join("manifest.json"))?;
-        fs::remove_dir(&revision)?;
+        if fs::symlink_metadata(&resources).is_ok() { remove_publication_directory(&resources)?; }
+        remove_publication_file(&revision.join("manifest.json"))?;
+        remove_publication_directory(&revision)?;
         state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
         replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+    }
+    Ok(())
+}
+
+fn remove_publication_file(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    checked_existing(path)?;
+    #[cfg(not(windows))]
+    { fs::remove_file(path)?; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::DeleteFileW;
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // Unlike this toolchain's remove_file, DeleteFileW preserves readonly file protection.
+        if unsafe { DeleteFileW(name.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
+fn remove_publication_directory(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    checked_existing(path)?;
+    #[cfg(not(windows))]
+    { fs::remove_dir(path)?; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let directory = fs::OpenOptions::new().access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path)?;
+        let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandleEx(directory.as_raw_handle(), FileAttributeTagInfo,
+            &mut info as *mut _ as *mut _, std::mem::size_of_val(&info) as u32) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+            || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                && !ready_cloud_path(info.FileAttributes, info.ReparseTag, true)) {
+            return Err("Directory di pubblicazione non regolare".into());
+        }
+        // Directory readonly is customization metadata; never ignore readonly on a file.
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        if unsafe { SetFileInformationByHandle(directory.as_raw_handle(), FileDispositionInfoEx,
+            &disposition as *const _ as *const _, std::mem::size_of_val(&disposition) as u32) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
     }
     Ok(())
 }
@@ -1134,6 +1539,38 @@ fn pending_file(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(path.with_file_name(format!(".runbook-{}.pending", path.file_name().ok_or("File mancante")?.to_string_lossy())))
 }
 
+fn rename_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    { fs::rename(source, target) }
+    #[cfg(windows)]
+    {
+        use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let source_name: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        if unsafe { SetFileAttributesW(source_name.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let file = fs::OpenOptions::new().access_mode(DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(source)?;
+        let name: Vec<u16> = target.as_os_str().encode_wide().collect();
+        let size = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+        // Align the variable-length FILE_RENAME_INFO header and its trailing UTF-16 name.
+        let mut storage = vec![0u64; size.div_ceil(8)];
+        // Atomic name replacement permits share-delete readers; deny-delete/readonly/ACL errors still fail.
+        unsafe {
+            let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+            const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 1;
+            const FILE_RENAME_POSIX_SEMANTICS: u32 = 2;
+            (*info).Anonymous.Flags = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(), name.len());
+            if SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfoEx, info.cast(), size as u32) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
 fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     let pending = pending_file(path)?;
     let mut claimed = false;
@@ -1152,7 +1589,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Err
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&pending, path)?;
+        rename_file(&pending, path)?;
         Ok(())
     })();
     if claimed && result.is_err() && fs::symlink_metadata(&pending).is_ok() {

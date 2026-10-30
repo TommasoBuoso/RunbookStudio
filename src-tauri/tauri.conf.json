@@ -10,9 +10,9 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{"title": "RunbookStudio · campione offline", "width": 900, "height": 680}],
+    "windows": [{"title": "RunbookStudio", "width": 900, "height": 680}],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; base-uri 'none'",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; media-src data:; object-src 'none'; base-uri 'none'",
       "capabilities": [{
         "identifier": "recording-events",
         "description": "Ricezione degli eventi delle sole finestre annotazioni e barra.",

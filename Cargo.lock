@@ -2655,9 +2655,15 @@ dependencies = [
 name = "runbook-publisher"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "png",
+ "runbook-recorder",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "windows-capture",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2665,9 +2671,11 @@ name = "runbook-recorder"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "runbook-publisher",
  "serde",
  "windows 0.62.2",
  "windows-capture",
+ "windows-future",
 ]
 
 [[package]]

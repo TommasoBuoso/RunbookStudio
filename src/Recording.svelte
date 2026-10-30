@@ -3,9 +3,14 @@
   import { invoke } from '@tauri-apps/api/core';
   import type { Area } from './area-selection';
 
-  let { compact = false }: { compact?: boolean } = $props();
+  import type { Project } from './projects';
+  type RecordingTarget = { projectId: string; revision: number; stepId: string; index: number };
+  let { compact = false, target, oncomplete, onclose }: { compact?: boolean; target?: RecordingTarget; oncomplete?: (project: Project) => void; onclose?: () => void } = $props();
+  let delivered = '';
+  let started = false;
+  let previousPath: string | null = null;
   type Monitor = { id: string; name: string; x: number; y: number; width: number; height: number; scale_factor: number };
-  type Status = { phase: 'idle' | 'recording' | 'paused' | 'failed' | 'finished'; elapsed_ms: number; path: string | null; error: string | null };
+  type Status = { phase: 'idle' | 'recording' | 'paused' | 'failed' | 'finished' | 'cancelled'; elapsed_ms: number; path: string | null; error: string | null; project?: Project | null; linked?: boolean; needs_finalization?: boolean; can_trim?: boolean };
   let monitors = $state<Monitor[]>([]);
   let monitorId = $state('');
   let identifying = $state(false);
@@ -25,17 +30,21 @@
   let startSeconds = $state(0);
   let endSeconds = $state(0);
   let active = $derived(status.phase === 'recording' || status.phase === 'paused');
-  const phaseLabel = { idle: 'Pronto', recording: 'Registrazione', paused: 'In pausa', failed: 'Non riuscita', finished: 'Completata' };
+  const phaseLabel = { idle: 'Pronto', recording: 'Registrazione', paused: 'In pausa', failed: 'Non riuscita', finished: 'Completata', cancelled: 'Annullata — file conservato' };
 
   async function refresh() {
     const next = await invoke<Status>('recording_status');
-    if (next.phase === 'finished' && (status.phase !== 'finished' || next.path !== status.path)) {
+    if ((next.phase === 'finished' || next.can_trim) && (next.elapsed_ms !== status.elapsed_ms || next.path !== status.path)) {
       startSeconds = 0;
       endSeconds = next.elapsed_ms / 1000;
     }
     status = next;
     pollError = '';
     loaded = true;
+    if (started && target && next.path !== previousPath && next.phase === 'finished' && next.project && next.path !== delivered) {
+      delivered = next.path || '';
+      oncomplete?.(next.project);
+    }
   }
 
   async function command(name: string, args?: Record<string, unknown>) {
@@ -45,7 +54,8 @@
       await invoke(name, args);
       await refresh();
       if (name === 'trim_recording') notice = 'Taglio completato; originale conservato dal registratore.';
-    } catch (cause) { error = String(cause); }
+      return true;
+    } catch (cause) { error = String(cause); return false; }
     finally { busy = false; }
   }
 
@@ -55,7 +65,8 @@
       error = 'L’area deve essere all’interno del monitor, con coordinate intere e larghezza e altezza positive e pari (H.264).';
       return;
     }
-    await command('start_recording', { monitorId, area: areaEnabled ? { x, y, width, height } : null, microphone });
+    previousPath = status.path;
+    started = await command('start_recording', { monitorId, area: areaEnabled ? { x, y, width, height } : null, microphone, target: target ?? null });
     identifying = false;
   }
 
@@ -151,15 +162,18 @@
     <span role="status">{phaseLabel[status.phase]} · {(status.elapsed_ms / 1000).toFixed(1)} s</span>
     {#if status.phase === 'recording'}<button disabled={busy} onclick={() => command('pause_recording')}>Pausa</button>{/if}
     {#if status.phase === 'paused'}<button disabled={busy} onclick={() => command('resume_recording')}>Riprendi</button>{/if}
-    {#if active || status.phase === 'failed'}<button disabled={busy} onclick={() => command('stop_recording')}>Termina e salva</button>{/if}
-    {#if busy}<span role="status">Operazione in corso…</span>{/if}
+    {#if active || (status.phase === 'failed' && status.needs_finalization !== false)}<button disabled={busy} onclick={() => command('stop_recording')}>Termina e salva</button>{/if}
+    {#if active}<button disabled={busy} onclick={() => command('stop_recording', { cancel: true })}>Annulla registrazione — conserva file</button>{/if}
+    {#if onclose && !active && status.needs_finalization !== true}<button disabled={busy} onclick={onclose}>Torna al progetto</button>{/if}
+    {#if busy}<span role="status">Operazione in corso… attendere finalizzazione e associazione; non chiudere.</span>{/if}
   </div>
   {#if error || status.error || pollError}<p role="alert">{error || status.error || pollError}</p>{/if}
   {#if !compact && status.path}
     <p>File gestito dal registratore: <code>{status.path}</code></p>
-    {#if status.phase === 'finished'}
+    {#if (status.phase === 'finished' && !status.linked) || status.can_trim}
       <fieldset disabled={busy}>
         <legend>Taglia soltanto inizio e fine (originale conservato)</legend>
+        {#if status.linked}<p>Il filmato integrale resta privato fuori dal progetto nel percorso indicato. Il taglio (massimo 64 MiB) viene associato alla destinazione originaria.</p>{/if}
         <label>Inizio da conservare (secondi)<input type="number" min="0" step="0.001" bind:value={startSeconds} /></label>
         <label>Fine da conservare (secondi)<input type="number" min="0" step="0.001" bind:value={endSeconds} /></label>
         <button onclick={trim}>Salva taglio</button>

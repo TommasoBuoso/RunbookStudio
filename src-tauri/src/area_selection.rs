@@ -83,6 +83,7 @@ pub async fn select_recording_area(
     recording: tauri::State<'_, crate::recording::Recording>,
     selection: tauri::State<'_, AreaSelection>,
     monitor_id: String,
+    screenshot: Option<bool>,
 ) -> SelectionResult {
     if window.label() != "main" {
         return Err("Selezionare l’area dalla finestra principale".into());
@@ -110,18 +111,19 @@ pub async fn select_recording_area(
     }
 
     let opened = (|| -> Result<(), String> {
+        crate::recording::close_monitor_numbers(&app)?;
         let selector = tauri::WebviewWindowBuilder::new(
             &app,
             LABEL,
             tauri::WebviewUrl::App(
                 format!(
-                    "index.html?view=area-selection&width={}&height={}",
-                    monitor.width, monitor.height
+                    "index.html?view=area-selection&width={}&height={}&screenshot={}",
+                    monitor.width, monitor.height, screenshot.unwrap_or(false)
                 )
                 .into(),
             ),
         )
-        .title("Seleziona area registrazione")
+        .title("Seleziona area")
         .transparent(true)
         .decorations(false)
         .shadow(false)

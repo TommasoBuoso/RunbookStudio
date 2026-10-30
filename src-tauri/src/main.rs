@@ -5,6 +5,8 @@ use tauri::Manager;
 mod area_selection;
 mod overlay;
 mod recording;
+mod recording_recovery;
+mod projects;
 
 static SAMPLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -80,6 +82,7 @@ fn main() {
     #[cfg(windows)]
     require_webview2();
     if let Err(error) = tauri::Builder::default()
+        .manage(projects::Projects::default())
         .manage(recording::Recording::default())
         .manage(area_selection::AreaSelection::default())
         .setup(|_| {
@@ -96,7 +99,8 @@ fn main() {
                     area_selection::cancel_on_close(window.app_handle(), &state);
                 } else {
                     let state = window.state::<recording::Recording>();
-                    if window.label() == "recording-toolbar" || recording::protect_close(&state) {
+                    if window.label() == "recording-toolbar" || recording::protect_close(&state)
+                        || (window.label() == "main" && projects::protect_close(&window.state::<projects::Projects>())) {
                         // Finalizzare con «Termina e salva», non distruggere i controlli durante la cattura.
                         api.prevent_close();
                     }
@@ -104,10 +108,39 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            projects::set_project_dirty,
+            projects::choose_archive,
+            projects::list_projects,
+            projects::create_project,
+            projects::open_project,
+            projects::save_project,
+            projects::resume_projects,
+            projects::project_recovery,
+            projects::preserve_local_project,
+            projects::resolve_project_recovery,
+            projects::leave_recovered_project,
+            projects::preview_project,
+            projects::project_image_source,
+            projects::import_project_image,
+            projects::create_project_annotation_layer,
+            projects::import_project_video,
+            projects::trim_project_video,
+            projects::project_video_source,
+            projects::project_video_info,
+            projects::capture_project_image,
+            projects::publication_readiness,
+            projects::guide_options,
+            projects::project_publication_status,
+            projects::confirm_and_publish,
+            projects::retry_publication,
+            projects::withdraw_project,
+            projects::cleanup_project_publications,
             publish_sample,
             cleanup_sample,
             area_selection::select_recording_area,
             area_selection::finish_area_selection,
+            recording_recovery::recording_recovery,
+            recording_recovery::retry_project_recording,
             recording::list_monitors,
             recording::identify_monitors,
             recording::start_recording,

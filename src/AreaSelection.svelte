@@ -27,7 +27,7 @@
 
   function up(event: PointerEvent) {
     if (!start || busy) return;
-    const area = selectionArea(start, point(event), { width: window.innerWidth, height: window.innerHeight }, monitor);
+    const area = selectionArea(start, point(event), { width: window.innerWidth, height: window.innerHeight }, monitor, params.get('screenshot') !== 'true');
     start = end = null;
     if (area) void finish(area);
   }
@@ -35,7 +35,7 @@
 
 <svelte:window onkeydown={event => { if (event.key === 'Escape') { event.preventDefault(); void finish(null); } }} />
 
-<svg class="area-selection" width="100%" height="100%" role="img" aria-label="Trascina per selezionare l’area da registrare; Esc annulla"
+<svg class="area-selection" width="100%" height="100%" role="img" aria-label="Trascina per selezionare l’area; Esc annulla"
   onpointerdown={down} onpointermove={event => { if (start) end = point(event); }} onpointerup={up} onpointercancel={() => { start = end = null; }}>
   <defs>
     <mask id="selection-mask">

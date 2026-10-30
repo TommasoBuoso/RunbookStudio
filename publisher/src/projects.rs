@@ -1,0 +1,1274 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+type Result<T> = std::result::Result<T, String>;
+const LIMIT: u64 = 1024 * 1024;
+
+// The application boundary excludes overlapping local operations, even through another open handle.
+static ACTIVE: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+struct ArchiveOperation(PathBuf);
+impl ArchiveOperation {
+    fn begin(root: &Path) -> Result<Self> {
+        let root = fs::canonicalize(checked_existing(root).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
+        if !active.get_or_insert_with(HashSet::new).insert(root.clone()) {
+            return Err("Operazione in corso: archivio temporaneamente in sola lettura".into());
+        }
+        Ok(Self(root))
+    }
+}
+impl Drop for ArchiveOperation {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            if let Some(active) = active.as_mut() {
+                active.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// One local writer per project. Paths are owned by the archive, never supplied by the UI.
+pub struct Archive {
+    root: PathBuf,
+}
+
+#[derive(Serialize)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub title: String,
+    pub error: Option<String>,
+    pub recovery: bool,
+}
+
+#[derive(Serialize)]
+pub struct GuideOption {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationStatus {
+    #[serde(default)]
+    pub withdrawn: Option<bool>,
+    #[serde(default)]
+    pub previous_versions: bool,
+    #[serde(default)]
+    pub coherence_review: Vec<String>,
+    pub verified: bool,
+    pub published: bool,
+    pub error: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedVerification {
+    directory: String,
+    status: PublicationStatus,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recovery {
+    local: String,
+    archive: Option<String>,
+    conflict: bool,
+}
+
+/// An exact saved destination, not an index into whichever project is open later.
+pub struct ImageCaptureOrigin {
+    project: Project,
+    step: String,
+    index: usize,
+    replace: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoImportOrigin {
+    project: Project,
+    step: String,
+    index: usize,
+}
+
+#[derive(Clone)]
+pub struct OpenProject {
+    path: PathBuf,
+    project: Project,
+    original: Vec<u8>,
+    recovery_only: bool,
+}
+
+impl Archive {
+    pub fn open(root: &Path) -> Result<Self> {
+        let root = checked_existing(root).map_err(|e| e.to_string())?;
+        let _operation = ArchiveOperation::begin(&root)?;
+        if !root.is_dir() {
+            return Err("Scegliere una cartella di archivio".into());
+        }
+        for area in ["progetti", "pubblicato"] {
+            let path = root.join(area);
+            match fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            checked_existing(&path).map_err(|e| e.to_string())?;
+            if !path.is_dir() {
+                return Err("Area archivio non regolare".into());
+            }
+        }
+        // Reuse catalog recovery on archive reopen; source-conflict recovery remains separate.
+        recover_inner(&root.join("pubblicato/catalogo")).map_err(|e| e.to_string())?;
+        Ok(Self { root })
+    }
+
+    pub fn cleanup_previous(&self, guide_id: &str, confirmed: bool) -> Result<()> {
+        let _operation = ArchiveOperation::begin(&self.root)?;
+        super::cleanup_previous(&self.root.join("pubblicato/catalogo"), guide_id, confirmed)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn list(&self) -> Result<Vec<ProjectSummary>> {
+        let _operation = ArchiveOperation::begin(&self.root)?;
+        let source = checked_existing(&self.root.join("progetti")).map_err(|e| e.to_string())?;
+        let mut projects = Vec::new();
+        for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let result = self.open_project_unlocked(&id);
+            projects.push(match result {
+                Ok(opened) => ProjectSummary {
+                    id,
+                    title: opened.project.title,
+                    error: None,
+                    recovery: false,
+                },
+                Err(error) => ProjectSummary {
+                    title: id.clone(),
+                    id: id.clone(),
+                    error: Some(error),
+                    recovery: self.open_recovery_unlocked(&id).is_ok(),
+                },
+            });
+        }
+        projects.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+        Ok(projects)
+    }
+
+    pub fn create(&self) -> Result<OpenProject> {
+        let _operation = ArchiveOperation::begin(&self.root)?;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let id = format!(
+            "guida-{timestamp:x}-{:x}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let parent = checked_existing(&self.root.join("progetti")).map_err(|e| e.to_string())?;
+        let path = parent.join(&id);
+        fs::create_dir(&path).map_err(|e| e.to_string())?;
+        let project = Project {
+            schema_version: 3,
+            id,
+            revision: 1,
+            title: String::new(),
+            tags: vec![],
+            authors: vec![],
+            maintainer: String::new(),
+            verification: None,
+            steps: vec![Step {
+                id: "primo".into(),
+                title: String::new(),
+                expected: String::new(),
+                alternative: None,
+                error_path: None,
+                blocks: vec![Block::Text {
+                    id: Some("testo-primo".into()),
+                    document: Document::Doc { content: vec![] },
+                }],
+            }],
+        };
+        let bytes = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
+        write_new(&path.join("progetto.json"), &bytes)?;
+        Ok(OpenProject {
+            path,
+            project,
+            original: bytes,
+            recovery_only: false,
+        })
+    }
+
+    pub fn open_recovery(&self, id: &str) -> Result<OpenProject> {
+        let _operation = ArchiveOperation::begin(&self.root)?;
+        self.open_recovery_unlocked(id)
+    }
+
+    fn open_recovery_unlocked(&self, id: &str) -> Result<OpenProject> {
+        if !identity(id) {
+            return Err("ID progetto non valido".into());
+        }
+        let path =
+            checked_existing(&self.root.join("progetti").join(id)).map_err(|e| e.to_string())?;
+        let record = recovery_record(&path)?.ok_or("Nessuna bozza da recuperare")?;
+        let project: Project = serde_json::from_slice(
+            &read_source(&path.join(record.local).join("progetto.json"), LIMIT)
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        validate_draft(&project)?;
+        if project.id != id {
+            return Err("Identità recupero diversa dal progetto".into());
+        }
+        Ok(OpenProject {
+            path,
+            project,
+            original: vec![],
+            recovery_only: true,
+        })
+    }
+
+    pub fn open_project(&self, id: &str) -> Result<OpenProject> {
+        let _operation = ArchiveOperation::begin(&self.root)?;
+        self.open_project_unlocked(id)
+    }
+
+    fn open_project_unlocked(&self, id: &str) -> Result<OpenProject> {
+        if !identity(id) {
+            return Err("ID progetto non valido".into());
+        }
+        let path =
+            checked_existing(&self.root.join("progetti").join(id)).map_err(|e| e.to_string())?;
+        let original =
+            read_source(&path.join("progetto.json"), LIMIT).map_err(|e| e.to_string())?;
+        let project: Project = serde_json::from_slice(&original).map_err(|e| e.to_string())?;
+        validate_draft(&project)?;
+        if project.id != id {
+            return Err("ID progetto diverso dalla cartella".into());
+        }
+        Ok(OpenProject {
+            path,
+            project,
+            original,
+            recovery_only: false,
+        })
+    }
+}
+
+/// Durable recorder-owned output and immutable destination; never follows the current UI selection.
+pub struct ProjectRecording {
+    directory: PathBuf,
+    archive: PathBuf,
+    origin: VideoImportOrigin,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordingOrigin {
+    archive: PathBuf,
+    origin: VideoImportOrigin,
+}
+
+impl ProjectRecording {
+    pub fn load(directory: &Path) -> Result<Self> {
+        let directory = checked_existing(directory).map_err(|e| e.to_string())?;
+        let record: RecordingOrigin = serde_json::from_slice(&read_source(&directory.join("destinazione.json"), LIMIT * 2)
+            .map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        validate_draft(&record.origin.project)?;
+        let blocks = &record.origin.project.steps.iter().find(|step| step.id == record.origin.step)
+            .ok_or("Destinazione registrazione non valida")?.blocks;
+        if record.origin.index > blocks.len() { return Err("Posizione registrazione non valida".into()); }
+        Ok(Self { directory, archive: record.archive, origin: record.origin })
+    }
+
+    pub fn directory(&self) -> &Path { &self.directory }
+    pub fn archive(&self) -> &Path { &self.archive }
+    pub fn output(&self) -> PathBuf { self.directory.join("registrazione.mp4") }
+    pub fn project(&self) -> &Project { &self.origin.project }
+    pub fn step(&self) -> &str { &self.origin.step }
+    pub fn index(&self) -> usize { self.origin.index }
+    pub fn owns(&self, opened: &OpenProject) -> bool {
+        fs::canonicalize(&opened.path).ok().zip(fs::canonicalize(self.archive.join("progetti").join(&self.origin.project.id)).ok())
+            .is_some_and(|(opened, origin)| opened == origin)
+    }
+
+    fn input(&self) -> Result<PathBuf> {
+        checked_existing(&self.output()).map_err(|e| e.to_string())
+    }
+
+    pub fn info(&self) -> Result<runbook_recorder::VideoInfo> {
+        runbook_recorder::inspect(&self.input()?)
+    }
+
+    /// Called only after the native encoder reports successful finalization.
+    pub fn finalized(&self) -> Result<()> {
+        let output = self.input()?;
+        runbook_recorder::inspect(&output)?;
+        fs::OpenOptions::new().write(true).open(output).and_then(|file| file.sync_all()).map_err(|e| e.to_string())?;
+        write_new(&self.directory.join("finalizzata"), b"ok")
+    }
+
+    pub fn complete_trim(&self, start_ms: u64, end_ms: u64) -> Result<Project> {
+        if self.directory.join("associata").exists() { return Err("Registrazione già associata; riaprire il progetto di origine".into()); }
+        read_source(&self.directory.join("finalizzata"), 2).map_err(|_| "Finalizzazione non confermata: conservare i file di recupero".to_string())?;
+        let input = self.input()?;
+        let selected = tempfile::Builder::new().prefix("taglio-").tempdir_in(&self.directory).map_err(|e| e.to_string())?.keep();
+        let output = selected.join("taglio.mp4");
+        runbook_recorder::trim_bounded(&input, start_ms, end_ms, &output, 64 * 1024 * 1024)
+            .map_err(|e| format!("{e}. Registrazione integrale conservata: {}", self.output().display()))?;
+        self.complete_file(&output)
+    }
+
+    pub fn complete(&self) -> Result<Project> {
+        self.complete_file(&self.output())
+    }
+
+    fn complete_file(&self, source: &Path) -> Result<Project> {
+        if self.directory.join("associata").exists() { return Err("Registrazione già associata; riaprire il progetto di origine".into()); }
+        read_source(&self.directory.join("finalizzata"), 2).map_err(|_| "Finalizzazione non confermata: conservare i file di recupero".to_string())?;
+        let archive = Archive::open(&self.archive)?;
+        let mut opened = archive.open_project(&self.origin.project.id)?;
+        // Reconstruct only the captured origin, never a destination supplied during completion.
+        let origin = VideoImportOrigin { project: self.origin.project.clone(), step: self.origin.step.clone(), index: self.origin.index };
+        opened.complete_video_import_file(origin, source).map_err(|e|
+            format!("{e}. Registrazione integrale conservata fuori dal progetto: {}. Se supera 64 MiB, selezionare un intervallo nel recupero registrazioni", self.output().display()))?;
+        write_new(&self.directory.join("associata"), b"ok").map_err(|error|
+            format!("Video salvato nel progetto {}; riaprirlo. Ricevuta non salvata: {error}", opened.project.id))?;
+        Ok(opened.project)
+    }
+}
+
+impl OpenProject {
+    pub fn begin_recording(&self, step: &str, index: usize, recordings: &Path) -> Result<ProjectRecording> {
+        let origin = self.begin_video_import(step, index)?;
+        let archive = fs::canonicalize(self.path.parent().and_then(Path::parent).ok_or("Archivio mancante")?).map_err(|e| e.to_string())?;
+        let recordings = checked_existing(recordings).map_err(|e| e.to_string())?;
+        let directory = tempfile::Builder::new().prefix("sessione-").tempdir_in(recordings).map_err(|e| e.to_string())?.keep();
+        let bytes = serde_json::to_vec_pretty(&RecordingOrigin { archive, origin }).map_err(|e| e.to_string())?;
+        write_new(&directory.join("destinazione.json"), &bytes)?;
+        ProjectRecording::load(&directory)
+    }
+
+    pub fn begin_video_import(&self, step: &str, index: usize) -> Result<VideoImportOrigin> {
+        self.unchanged()?;
+        let blocks = &self.project.steps.iter().find(|item| item.id == step)
+            .ok_or("Passaggio video non più disponibile")?.blocks;
+        if index > blocks.len() { return Err("Posizione video non più disponibile".into()); }
+        Ok(VideoImportOrigin { project: self.project.clone(), step: step.into(), index })
+    }
+
+    pub fn complete_video_import_file(&mut self, origin: VideoImportOrigin, source: &Path) -> Result<()> {
+        let bytes = read_source(source, 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        self.complete_video_import(origin, &bytes)
+    }
+
+    pub fn complete_video_import(&mut self, origin: VideoImportOrigin, bytes: &[u8]) -> Result<()> {
+        if self.project != origin.project { return Err("Destinazione video modificata: reinserire nel punto desiderato; file esterno non modificato".into()); }
+        let operation = self.operation()?;
+        self.unchanged()?;
+        let (normalized, duration) = videos::normalize(bytes, 0, None)?;
+        let binding = Some(videos::binding(bytes, 0, duration, &normalized));
+        let original = self.store_video(bytes)?;
+        let path = self.store_video(&normalized)?;
+        let mut candidate = self.project.clone();
+        candidate.steps.iter_mut().find(|item| item.id == origin.step).unwrap().blocks.insert(origin.index,
+            Block::Editedvideo { path, original, alt: String::new(), start_ms: 0, end_ms: duration, binding });
+        drop(operation);
+        self.save(candidate).map_err(|error| format!("{error}. Video conservati nelle risorse del progetto; riaprire o recuperare la bozza"))
+    }
+
+    /// Times are absolute in the retained original; every result gets a new owned filename.
+    pub fn trim_video(&mut self, step: &str, index: usize, start_ms: u64, end_ms: u64) -> Result<()> {
+        let operation = self.operation()?;
+        self.unchanged()?;
+        let mut candidate = self.project.clone();
+        let block = candidate.steps.iter_mut().find(|item| item.id == step)
+            .and_then(|step| step.blocks.get_mut(index)).ok_or("Blocco video non più disponibile")?;
+        let (original, alt) = match block {
+            Block::Video { path, alt } => (path.clone(), alt.clone()),
+            Block::Editedvideo { original, alt, .. } => (original.clone(), alt.clone()),
+            _ => return Err("Blocco non video".into()),
+        };
+        let captured = read_source(&self.path.join(&original), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        let (trimmed, _) = videos::normalize(&captured, start_ms, Some(end_ms))?;
+        let binding = Some(videos::binding(&captured, start_ms, end_ms, &trimmed));
+        let path = self.store_video(&trimmed)?;
+        *block = Block::Editedvideo { path, original, alt, start_ms, end_ms, binding };
+        drop(operation);
+        self.save(candidate).map_err(|error| format!("{error}. Originale e taglio conservati nelle risorse del progetto; recuperare la bozza"))
+    }
+
+    fn store_video(&self, bytes: &[u8]) -> Result<String> {
+        let directory = self.path.join("risorse");
+        match fs::create_dir(&directory) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(e.to_string()),
+        }
+        let directory = checked_existing(&directory).map_err(|e| e.to_string())?;
+        let mut file = tempfile::Builder::new().prefix("video-").suffix(".mp4").tempfile_in(directory).map_err(|e| e.to_string())?;
+        file.write_all(bytes).and_then(|()| file.as_file().sync_all()).map_err(|e| e.to_string())?;
+        let name = file.path().file_name().unwrap().to_string_lossy().into_owned();
+        file.keep().map_err(|e| e.to_string())?;
+        Ok(format!("risorse/{name}"))
+    }
+
+    pub fn video_info(&self, path: &str) -> Result<runbook_recorder::VideoInfo> {
+        let block = self.project.steps.iter().flat_map(|s| &s.blocks).find(|block|
+            matches!(block, Block::Video { path: selected, .. } | Block::Editedvideo { path: selected, .. } if selected == path))
+            .ok_or("Video non selezionato nel progetto")?;
+        let original = match block { Block::Editedvideo { original, .. } => original, _ => path };
+        let bytes = read_source(&self.path.join(original), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        videos::info(&bytes)
+    }
+
+    /// Only a selected video owned by this project may enter a browser; never a caller-supplied file.
+    pub fn video_source(&self, path: &str) -> Result<String> {
+        use base64::Engine;
+        if !valid_asset(path, ".mp4") { return Err("Video non selezionato nel progetto".into()); }
+        let block = self.project.steps.iter().flat_map(|s| &s.blocks).find(|block|
+            matches!(block, Block::Video { path: selected, .. } | Block::Editedvideo { path: selected, .. } if selected == path))
+            .ok_or("Video non selezionato nel progetto")?;
+        let bytes = videos::selected(block, &self.path)?;
+        Ok(format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    pub fn begin_image_capture(&self, step: &str, index: usize, replace: bool) -> Result<ImageCaptureOrigin> {
+        self.unchanged()?;
+        let blocks = &self.project.steps.iter().find(|item| item.id == step)
+            .ok_or("Passaggio cattura non più disponibile")?.blocks;
+        if index > blocks.len() || (replace && !matches!(blocks.get(index), Some(Block::Image { .. } | Block::Editedimage { .. }))) {
+            return Err("Blocco cattura non più disponibile".into());
+        }
+        Ok(ImageCaptureOrigin { project: self.project.clone(), step: step.into(), index, replace })
+    }
+
+    /// The caller retains the captured PNG until this succeeds; stale destinations never receive it.
+    pub fn complete_image_capture(&mut self, origin: ImageCaptureOrigin, bytes: &[u8]) -> Result<()> {
+        if self.project != origin.project {
+            return Err("Destinazione cattura modificata: progetto, passaggio o revisione non più disponibili".into());
+        }
+        self.unchanged()?;
+        let path = self.import_image(bytes)?;
+        let mut project = self.project.clone();
+        let blocks = &mut project.steps.iter_mut().find(|item| item.id == origin.step)
+            .ok_or("Passaggio cattura non più disponibile")?.blocks;
+        if origin.replace {
+            let alt = match &blocks[origin.index] { Block::Image { alt,.. } | Block::Editedimage { alt,.. } => alt.clone(), _ => return Err("Blocco non immagine".into()) };
+            // Replacement never applies old coordinates or layers to a different original.
+            blocks[origin.index] = Block::Image { path, alt };
+        } else {
+            blocks.insert(origin.index, Block::Image { path, alt: String::new() });
+        }
+        self.save(project)
+    }
+
+    /// Import file bytes without trusting its name, extension or MIME type.
+    pub fn import_image_file(&self, source: &Path) -> Result<String> {
+        let bytes = read_source(source, 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        self.import_image(&bytes)
+    }
+
+    /// Store a private derived cache from the same immutable object/Canvas capture.
+    pub fn create_annotation_layer(&self, objects: &[ImageObject], bytes: &[u8]) -> Result<String> {
+        self.import_image(&images::annotation_layer(bytes, objects)?)
+    }
+
+    pub fn import_image(&self, bytes: &[u8]) -> Result<String> {
+        let _operation = self.operation()?;
+        self.unchanged()?;
+        validate_image(bytes)?;
+        let directory = self.path.join("risorse");
+        match fs::create_dir(&directory) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
+            Err(e) => return Err(e.to_string()),
+        }
+        let directory = checked_existing(&directory).map_err(|e| e.to_string())?;
+        let mut file = tempfile::Builder::new().prefix("immagine-").suffix(".png")
+            .tempfile_in(directory).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        let name = file.path().file_name().unwrap().to_string_lossy().into_owned();
+        file.keep().map_err(|e| e.to_string())?;
+        // Resources are append-only: undo, recovery and verification may still need unused images.
+        Ok(format!("risorse/{name}"))
+    }
+
+    /// Original pixels are private authoring input, never a publication resource.
+    pub fn image_source(&self, path: &str) -> Result<String> {
+        use base64::Engine;
+        let _operation = self.operation()?;
+        if !valid_asset(path, ".png") { return Err("Percorso immagine non sicuro".into()); }
+        let bytes = read_source(&self.path.join(path), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        validate_image(&bytes)?;
+        Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    /// Only validated images owned by this open project can enter the inert preview.
+    pub fn preview(&self, project: &Project) -> Result<String> {
+        use base64::Engine;
+        if project.id != self.project.id { return Err("Progetto anteprima diverso da quello aperto".into()); }
+        let mut html = render_preview(project)?;
+        html = html.replace("default-src 'none'; style-src", "default-src 'none'; img-src data:; media-src data:; style-src");
+        for (s, step) in project.steps.iter().enumerate() {
+            for (b, block) in step.blocks.iter().enumerate() {
+                if let Block::Video { path, .. } | Block::Editedvideo { path, .. } = block {
+                    #[cfg(debug_assertions)]
+                    test_gate("RUNBOOK_PREVIEW_TEST_GATE")?;
+                    let bytes = videos::selected(block, &self.path)?;
+                    let data = format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+                    html = html.replace(&format!("src=\"{path}\""), &format!("src=\"{data}\""));
+                }
+                if matches!(block, Block::Image { .. } | Block::Editedimage { .. }) {
+                    let bytes = images::compose_block(block, &self.path)?;
+                    let data = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+                    let path = images::output_name(s,b);
+                    html = html.replace(&format!("src=\"{path}\""), &format!("src=\"{data}\""));
+                    html = html.replace(&format!("href=\"{path}\""), &format!("href=\"{data}\""));
+                }
+            }
+        }
+        Ok(html)
+    }
+
+    fn operation(&self) -> Result<ArchiveOperation> {
+        ArchiveOperation::begin(self.path.parent().unwrap().parent().unwrap())
+    }
+
+    fn catalog(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("pubblicato/catalogo")
+    }
+
+    fn unchanged(&self) -> Result<()> {
+        if self.recovery_only {
+            return Err(
+                "Sorgente archivio non supportato o non leggibile: recupero in sola lettura".into(),
+            );
+        }
+        if read_source(&self.path.join("progetto.json"), LIMIT).map_err(|e| e.to_string())?
+            != self.original
+        {
+            return Err(
+                "Progetto modificato esternamente: riaprire e verificare la revisione corrente"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn guide_options(&self) -> Result<Vec<GuideOption>> {
+        let _operation = self.operation()?;
+        let catalog = self.catalog();
+        match fs::symlink_metadata(&catalog) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.to_string()),
+            Ok(_) => {}
+        }
+        let state = read_catalog(&catalog).map_err(|e| e.to_string())?;
+        Ok(state.guides.into_iter()
+            .filter(|(id, guide)| id != &self.project.id && !guide.withdrawn)
+            .map(|(id, guide)| GuideOption { id, title: guide.title })
+            .collect())
+    }
+
+    fn check_references(&self, p: &Project) -> Result<()> {
+        let references = guide_references(p);
+        if references.is_empty() {
+            return Ok(());
+        }
+        let state = read_catalog(&self.catalog())
+            .map_err(|e| format!("Guide destinazione non pubblicate o catalogo non valido: {e}"))?;
+        for target in references {
+            if !state
+                .guides
+                .get(&target)
+                .is_some_and(|guide| !guide.withdrawn)
+            {
+                return Err(format!("Guida destinazione non pubblicata: {target}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Readiness uses the same validation and media preparation as publication, without attesting.
+    pub fn readiness(&self, verifier: &str, date: &str) -> Vec<String> {
+        let _operation = match self.operation() {
+            Ok(guard) => guard,
+            Err(e) => return vec![e],
+        };
+        let mut candidate = self.project.clone();
+        candidate.verification = Some(Verification {
+            revision: candidate.revision,
+            verifier: verifier.into(),
+            date: date.into(),
+        });
+        self.unchanged()
+            .and_then(|_| self.check_references(&candidate))
+            .and_then(|_| {
+                prepare_project(candidate, &self.path, true)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .err()
+            .into_iter()
+            .collect()
+    }
+
+    fn saved_verification(
+        &self,
+    ) -> Result<(SavedVerification, Project, BTreeMap<String, Vec<u8>>)> {
+        self.unchanged()?;
+        let saved: SavedVerification = serde_json::from_slice(
+            &read_source(&self.path.join(".verifica.json"), LIMIT).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let suffix = saved
+            .directory
+            .strip_prefix(".verifica-")
+            .ok_or("Snapshot verifica non valido")?;
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("Snapshot verifica non valido".into());
+        }
+        let snapshot = self.path.join(&saved.directory);
+        if read_source(&snapshot.join("progetto.json"), LIMIT).map_err(|e| e.to_string())?
+            != self.original
+        {
+            return Err("Serve una nuova conferma: revisione diversa dalla verifica".into());
+        }
+        for name in images::input_paths(&self.project) {
+            let captured = read_source(&snapshot.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+            if read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())? != captured {
+                return Err("Risorse modificate: serve una nuova conferma della verifica".into());
+            }
+        }
+        // Rebuild only from captured inputs; snapshot HTML and generated rasters are never trusted.
+        let (p, artifacts) = prepare_project(self.project.clone(), &snapshot, true).map_err(|e| e.to_string())?;
+        Ok((saved, p, artifacts))
+    }
+
+    pub fn publication_status(&self) -> Result<PublicationStatus> {
+        let _operation = self.operation()?;
+        Ok(self.publication_status_unlocked())
+    }
+
+    fn publication_status_unlocked(&self) -> PublicationStatus {
+        let mut status = match self.saved_verification() {
+            Ok((mut saved, _, _)) => {
+                saved.status.verified = true;
+                saved.status
+            }
+            Err(_) => PublicationStatus::default(),
+        };
+        self.refresh_catalog_status(&mut status);
+        status
+    }
+
+    fn refresh_catalog_status(&self, status: &mut PublicationStatus) {
+        status.previous_versions = false;
+        status.coherence_review.clear();
+        match read_catalog(&self.catalog()) {
+            Ok(state) => {
+                status.withdrawn = state.guides.get(&self.project.id).map(|guide| guide.withdrawn);
+                status.previous_versions = state.guides.get(&self.project.id).is_some_and(|guide| guide.versions.len() > 1);
+                if status.published && status.withdrawn == Some(false) {
+                    status.coherence_review = state.guides.iter()
+                        .filter(|(id, guide)| *id != &self.project.id && !guide.withdrawn && guide.references.contains(&self.project.id))
+                        .map(|(id, guide)| format!("{} ({id})", guide.title))
+                        .collect();
+                }
+                if status.withdrawn == Some(true) {
+                    status.published = false;
+                    status.path = None;
+                } else if status.published && status.withdrawn.is_none() {
+                    status.published = false;
+                    status.path = None;
+                    status.error = Some("Pubblicazione non disponibile nel catalogo operativo".into());
+                }
+            }
+            Err(error) => {
+                if status.published {
+                    status.error = Some(format!("Pubblicazione non disponibile: {error}"));
+                }
+                status.published = false;
+                status.path = None;
+            }
+        }
+    }
+
+    /// Manual withdrawal changes catalog controls only, never sources or retained versions.
+    pub fn withdraw(&mut self, confirmed: bool) -> Result<PublicationStatus> {
+        let _operation = self.operation()?;
+        if confirmed {
+            #[cfg(debug_assertions)]
+            operation_test_gate()?;
+            withdraw_catalog(&self.catalog(), &self.project.id).map_err(|e| e.to_string())?;
+        }
+        Ok(self.publication_status_unlocked())
+    }
+
+    /// Persist the exact verified source and captured resources before recording its attestation.
+    pub fn confirm_and_publish(
+        &mut self,
+        verifier: &str,
+        date: &str,
+        independently_tested: bool,
+    ) -> Result<PublicationStatus> {
+        let _operation = self.operation()?;
+        if !independently_tested {
+            return Err("Confermare la prova indipendente della guida".into());
+        }
+        self.unchanged()?;
+        let mut candidate = self.project.clone();
+        candidate.verification = Some(Verification {
+            revision: candidate.revision,
+            verifier: verifier.into(),
+            date: date.into(),
+        });
+        self.check_references(&candidate)?;
+        validate(&candidate).map_err(|e| e.to_string())?;
+        let bytes = serde_json::to_vec_pretty(&candidate).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Progetto oltre il limite di 1 MiB".into());
+        }
+        let snapshot = tempfile::Builder::new()
+            .prefix(".verifica-")
+            .tempdir_in(checked_existing(&self.path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        fs::create_dir(snapshot.path().join("risorse")).map_err(|e| e.to_string())?;
+        for name in images::input_paths(&candidate) {
+            let captured = read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+            write_new(&snapshot.path().join(name), &captured)?;
+        }
+        // Validate precisely the captured bytes, not another read of live inputs.
+        prepare_project(candidate.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
+        write_new(&snapshot.path().join("progetto.json"), &bytes)?;
+        let directory = snapshot
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let _ = snapshot.keep();
+        let saved = SavedVerification {
+            directory,
+            status: PublicationStatus {
+                verified: true,
+                error: Some("Pubblicazione non completata; riprovare".into()),
+                ..Default::default()
+            },
+        };
+        let metadata = self.path.join(".verifica.json");
+        let previous = match fs::symlink_metadata(&metadata) {
+            Ok(_) => Some(read_source(&metadata, LIMIT).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        self.persist_verification(&saved)?;
+        let commit = self.unchanged().and_then(|_| {
+            replace_file(&self.path.join("progetto.json"), &bytes).map_err(|e| e.to_string())
+        });
+        if let Err(error) = commit {
+            // A failed source replacement must not invalidate the previous bound attestation.
+            let rollback = match previous {
+                Some(previous) => replace_file(&metadata, &previous).map_err(|e| e.to_string()),
+                None => fs::remove_file(&metadata).map_err(|e| e.to_string()),
+            };
+            rollback.map_err(|e| {
+                format!("{error}. Ripristino verifica precedente non riuscito: {e}")
+            })?;
+            return Err(error);
+        }
+        self.original = bytes;
+        self.project = candidate;
+        // Once attestation is committed, failures must still return authoritative server metadata.
+        match self.publish_verified() {
+            Ok(status) => Ok(status),
+            Err(error) => {
+                let mut status = self.publication_status_unlocked();
+                status.error = Some(error);
+                Ok(status)
+            }
+        }
+    }
+
+    fn persist_verification(&self, saved: &SavedVerification) -> Result<()> {
+        checked_existing(&self.path).map_err(|e| e.to_string())?;
+        let path = self.path.join(".verifica.json");
+        if fs::symlink_metadata(&path).is_ok() {
+            checked_existing(&path).map_err(|e| e.to_string())?;
+        }
+        replace_file(
+            &path,
+            &serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn retry_publication(&mut self) -> Result<PublicationStatus> {
+        let _operation = self.operation()?;
+        self.publish_verified()
+    }
+
+    fn publish_verified(&mut self) -> Result<PublicationStatus> {
+        let (mut saved, p, artifacts) = self
+            .saved_verification()
+            .map_err(|e| format!("Serve una nuova conferma della verifica: {e}"))?;
+        #[cfg(debug_assertions)]
+        operation_test_gate()?;
+        let result = catalog_artifacts(&self.catalog(), p, artifacts).map_err(|e| e.to_string());
+        saved.status.verified = true;
+        saved.status.published = result.is_ok();
+        saved.status.path = result.as_ref().ok().map(|p| p.display().to_string());
+        saved.status.error = result.err();
+        self.refresh_catalog_status(&mut saved.status);
+        if let Err(error) = self.persist_verification(&saved) {
+            saved.status.error = Some(format!(
+                "Stato pubblicazione non salvato: {error}. {}",
+                saved
+                    .status
+                    .error
+                    .as_deref()
+                    .unwrap_or("Pubblicazione locale completata")
+            ));
+        }
+        if self.saved_verification().is_err() {
+            saved.status.verified = false;
+            saved.status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire e verificare la bozza. La pubblicazione contiene soltanto gli artefatti verificati.".into());
+        }
+        Ok(saved.status)
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    fn recovery(&self) -> Result<Option<Recovery>> {
+        recovery_record(&self.path)
+    }
+
+    fn persist_recovery(&self, recovery: &Recovery) -> Result<()> {
+        let path = self.path.join(".recupero.json");
+        if fs::symlink_metadata(&path).is_ok() {
+            checked_existing(&path).map_err(|e| e.to_string())?;
+        }
+        replace_file(
+            &path,
+            &serde_json::to_vec(recovery).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn snapshot(&self, project: &Project, bytes: &[u8], previous: Option<&str>) -> Result<String> {
+        let directory = tempfile::Builder::new()
+            .prefix(".recupero-")
+            .tempdir_in(checked_existing(&self.path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        fs::create_dir(directory.path().join("risorse")).map_err(|e| e.to_string())?;
+        let preserved = previous
+            .map(|directory| self.read_recovery(directory))
+            .transpose()?
+            .map(|p| images::input_paths(&p))
+            .unwrap_or_default();
+        for path in images::input_paths(project) {
+            let origin = if preserved.contains(&path) {
+                self.path.join(previous.unwrap())
+            } else {
+                self.path.clone()
+            };
+            if let Some(resource) = recovery_resource(&origin.join(&path))? {
+                write_new(&directory.path().join(path), &resource)?;
+            }
+        }
+        write_new(&directory.path().join("progetto.json"), bytes)?;
+        let name = directory
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let _ = directory.keep();
+        Ok(name)
+    }
+
+    /// Checkpoint only content; callers cannot restore an obsolete attestation or choose a revision.
+    pub fn preserve_local(&self, mut project: Project) -> Result<()> {
+        let _operation = self.operation()?;
+        if project.id != self.project.id {
+            return Err("Identità recupero diversa dal progetto".into());
+        }
+        project.schema_version = 3;
+        project.revision = self
+            .project
+            .revision
+            .checked_add(1)
+            .ok_or("Revisioni esaurite")?;
+        project.verification = None;
+        validate_draft(&project)?;
+        let bytes = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Progetto oltre il limite di 1 MiB".into());
+        }
+        let previous = self.recovery()?;
+        let local = self.snapshot(
+            &project,
+            &bytes,
+            previous.as_ref().map(|r| r.local.as_str()),
+        )?;
+        self.persist_recovery(&Recovery {
+            local,
+            archive: previous.as_ref().and_then(|r| r.archive.clone()),
+            conflict: previous.is_some_and(|r| r.conflict),
+        })
+    }
+
+    pub fn recovery_conflict(&self) -> Result<bool> {
+        let _operation = self.operation()?;
+        Ok(self.recovery_only || self.recovery()?.is_some_and(|r| r.conflict))
+    }
+
+    pub fn recovery_available(&self) -> Result<bool> {
+        let _operation = self.operation()?;
+        Ok(self.recovery()?.is_some())
+    }
+
+    pub fn recovery_project(&self) -> Result<Project> {
+        let _operation = self.operation()?;
+        let recovery = self.recovery()?.ok_or("Nessuna bozza da recuperare")?;
+        self.read_recovery(&recovery.local)
+    }
+
+    fn read_recovery(&self, directory: &str) -> Result<Project> {
+        let p: Project = serde_json::from_slice(
+            &read_source(&self.path.join(directory).join("progetto.json"), LIMIT)
+                .map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        validate_draft(&p)?;
+        if p.id != self.project.id {
+            return Err("Identità recupero diversa dal progetto".into());
+        }
+        Ok(p)
+    }
+
+    /// Explicit selection preserves both sources; it never merges content or replaces media in place.
+    pub fn resolve_recovery(&mut self, local: bool) -> Result<()> {
+        let _operation = self.operation()?;
+        let mut recovery = self.recovery()?.ok_or("Nessuna bozza da recuperare")?;
+        let path = self.path.join("progetto.json");
+        let external_bytes = read_source(&path, LIMIT).map_err(|e| e.to_string())?;
+        let external: Project =
+            serde_json::from_slice(&external_bytes).map_err(|e| e.to_string())?;
+        validate_draft(&external)?;
+        if external.id != self.project.id {
+            return Err("Identità archivio diversa dal progetto".into());
+        }
+        if !local && recovery.archive.is_none() {
+            // Keep the local version reachable even after choosing the archive version.
+            recovery.conflict = false;
+            self.persist_recovery(&recovery)?;
+            self.original = external_bytes;
+            self.project = external;
+            self.recovery_only = false;
+            return Ok(());
+        }
+        let directory = if local {
+            recovery.local.clone()
+        } else {
+            recovery.archive.clone().unwrap()
+        };
+        let mut selected = self.read_recovery(&directory)?;
+        if !local && external_bytes != self.original {
+            return Err("Nuove modifiche esterne: ripristino archivio sospeso. Riaprire il progetto corrente; la bozza locale è conservata".into());
+        }
+        let archive_snapshot = if local {
+            Some(self.snapshot(&external, &external_bytes, None)?)
+        } else {
+            recovery.archive.clone()
+        };
+        // New asset names leave the archive version's resources intact, including on failure.
+        let suffix = directory.strip_prefix(".recupero-").unwrap();
+        let mut mapping = BTreeMap::new();
+        for (resource_index, resource) in images::input_paths(&selected).into_iter().enumerate() {
+                let bytes = recovery_resource(&self.path.join(&directory).join(&*resource))?;
+                let extension = Path::new(&*resource).extension().unwrap().to_string_lossy();
+                let target = format!("risorse/recupero-{suffix}-{resource_index}.{extension}");
+                let parent = self.path.join("risorse");
+                if !parent.exists() {
+                    fs::create_dir(&parent).map_err(|e| e.to_string())?;
+                }
+                checked_existing(&parent).map_err(|e| e.to_string())?;
+                match fs::symlink_metadata(self.path.join(&target)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(bytes) = bytes {
+                            write_new(&self.path.join(&target), &bytes)?;
+                        }
+                    }
+                    _ => {
+                        if recovery_resource(&self.path.join(&target))? != bytes {
+                            return Err("Risorsa recuperata modificata esternamente: nessuna sovrascrittura".into());
+                        }
+                    }
+                }
+                mapping.insert(resource, target);
+        }
+        images::remap_inputs(&mut selected, &mapping);
+        selected.schema_version = 3;
+        selected.revision = external
+            .revision
+            .max(selected.revision)
+            .checked_add(1)
+            .ok_or("Revisioni esaurite")?;
+        selected.verification = None;
+        validate_draft(&selected)?;
+        recovery.archive = archive_snapshot;
+        let bytes = serde_json::to_vec_pretty(&selected).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Progetto oltre il limite di 1 MiB".into());
+        }
+        recovery.conflict = false;
+        self.persist_recovery(&recovery)?;
+        if let Err(error) = self.commit_source(&bytes, &external_bytes) {
+            if read_source(&path, LIMIT).ok().as_ref() != Some(&external_bytes) {
+                recovery.conflict = true;
+                if let Err(preservation) = self.persist_recovery(&recovery) {
+                    return Err(format!("{error}. Stato recupero non salvato: {preservation}"));
+                }
+            }
+            return Err(error);
+        }
+        self.project = selected;
+        self.original = bytes;
+        self.recovery_only = false;
+        Ok(())
+    }
+
+    fn commit_source(&self, bytes: &[u8], expected: &[u8]) -> Result<()> {
+        let path = self.path.join("progetto.json");
+        let parent = checked_existing(&self.path).map_err(|e| e.to_string())?;
+        let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        staging.write_all(bytes).map_err(|e| e.to_string())?;
+        staging.as_file().sync_all().map_err(|e| e.to_string())?;
+        #[cfg(debug_assertions)]
+        save_test_gate()?;
+        if read_source(&path, LIMIT).ok().as_deref() != Some(expected) {
+            return Err("Conflitto durante il salvataggio: nessuna sovrascrittura; bozza locale conservata. Scegliere la versione da riaprire".into());
+        }
+        // shortcut: external processes cannot join this lock; use coordinated storage if multiwriter is required.
+        rename_file(staging.path(), &path).map_err(|e| format!("{e}. Destinazione salvataggio: {}", path.display()))?;
+        Ok(())
+    }
+
+    /// Incomplete content is persistible, but identity, schema and local paths remain checked.
+    /// Replacing the file is atomic on the same volume; interrupted staging never replaces it.
+    pub fn save(&mut self, mut project: Project) -> Result<()> {
+        let _operation = self.operation()?;
+        if self.recovery_only {
+            return Err(
+                "Sorgente archivio non supportato o non leggibile: nessuna sovrascrittura".into(),
+            );
+        }
+        if project.id != self.project.id
+            || !(project.schema_version == self.project.schema_version || project.schema_version == 3)
+            || project.revision != self.project.revision
+            || project.verification != self.project.verification
+        {
+            return Err("Identità, schema e verifica non modificabili dal salvataggio".into());
+        }
+        validate_draft(&project)?;
+        for block in project.steps.iter().flat_map(|step| &step.blocks) {
+            if matches!(block, Block::Editedimage { .. }) {
+                images::compose_block(block, &self.path)?;
+            }
+        }
+        if self.recovery()?.is_some_and(|r| r.conflict) {
+            return Err("Conflitto: salvataggi sospesi, nessuna sovrascrittura. Scegliere la versione da riaprire".into());
+        }
+        if project == self.project
+            && read_source(&self.path.join("progetto.json"), LIMIT)
+                .ok()
+                .as_ref()
+                == Some(&self.original)
+        {
+            return Ok(());
+        }
+        project.schema_version = 3;
+        project.revision = project
+            .revision
+            .checked_add(1)
+            .ok_or("Revisioni esaurite")?;
+        project.verification = None;
+        let bytes = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("Progetto oltre il limite di 1 MiB".into());
+        }
+        let path = self.path.join("progetto.json");
+        let current = read_source(&path, LIMIT).map_err(|e| e.to_string());
+        let conflict = current.as_ref().ok() != Some(&self.original);
+        let recovery = Recovery {
+            local: self.snapshot(&project, &bytes, None)?,
+            archive: None,
+            conflict,
+        };
+        self.persist_recovery(&recovery)?;
+        if conflict {
+            return Err(format!("Progetto modificato esternamente o non leggibile: nessuna sovrascrittura. Bozza locale recuperabile: {}. Riaprire la versione desiderata senza fusione automatica.", self.path.join(&recovery.local).join("progetto.json").display()));
+        }
+        if let Err(error) = self.commit_source(&bytes, &self.original) {
+            if read_source(&path, LIMIT).ok().as_ref() != Some(&self.original) {
+                if let Err(preservation) = self.persist_recovery(&Recovery {
+                    conflict: true,
+                    ..recovery
+                }) {
+                    return Err(format!("{error}. Stato recupero non salvato: {preservation}"));
+                }
+            }
+            return Err(error);
+        }
+        self.original = bytes;
+        self.project = project;
+        // Housekeeping must not turn a committed save into stale client metadata.
+        if fs::remove_file(self.path.join(".recupero.json")).is_ok() {
+            let _ = fs::remove_dir_all(self.path.join(recovery.local));
+        }
+        Ok(())
+    }
+}
+
+fn recovery_resource(path: &Path) -> Result<Option<Vec<u8>>> {
+    // Missing media is valid in an incomplete draft; existing links and unreadable media are not.
+    let parent = path.parent().ok_or("Cartella risorse mancante")?;
+    match fs::symlink_metadata(parent) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+        Ok(_) => {
+            checked_existing(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        // Preserve even externally corrupted draft media; preview and publication decode before use.
+        Ok(_) => read_source(path, 64 * 1024 * 1024)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+fn recovery_record(source: &Path) -> Result<Option<Recovery>> {
+    let path = source.join(".recupero.json");
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        Ok(_) => {
+            let record: Recovery =
+                serde_json::from_slice(&read_source(&path, LIMIT).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            for directory in std::iter::once(&record.local).chain(record.archive.iter()) {
+                let suffix = directory
+                    .strip_prefix(".recupero-")
+                    .ok_or("Recupero non valido")?;
+                if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                    return Err("Percorso recupero non valido".into());
+                }
+            }
+            Ok(Some(record))
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+fn save_test_gate() -> Result<()> {
+    test_gate("RUNBOOK_SAVE_TEST_GATE")
+}
+
+#[cfg(debug_assertions)]
+fn operation_test_gate() -> Result<()> {
+    test_gate("RUNBOOK_PROJECT_TEST_GATE")
+}
+
+#[cfg(debug_assertions)]
+fn test_gate(variable: &str) -> Result<()> {
+    // Deterministic integration-test barrier while archive exclusion is held.
+    if let Some(address) = std::env::var_os(variable) {
+        let address: std::net::SocketAddr = address
+            .to_string_lossy()
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        if !address.ip().is_loopback() {
+            return Err("Barriera di test non locale".into());
+        }
+        let mut gate = std::net::TcpStream::connect(address).map_err(|e| e.to_string())?;
+        gate.write_all(b"ready").map_err(|e| e.to_string())?;
+        gate.read_exact(&mut [0]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("Cartella progetto mancante")?;
+    let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    staging.write_all(bytes).map_err(|e| e.to_string())?;
+    staging.as_file().sync_all().map_err(|e| e.to_string())?;
+    staging.persist_noclobber(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn validate_draft(p: &Project) -> Result<()> {
+    if !matches!(p.schema_version, 1 | 2 | 3) {
+        return Err("Versione schema non supportata; progetto non modificato".into());
+    }
+    if p.schema_version == 1 && p.verification.is_none() {
+        return Err("Schema legacy richiede la verifica; usare schema 2 per le bozze".into());
+    }
+    if p.revision == 0 || !identity(&p.id) {
+        return Err("Identità o revisione non valida".into());
+    }
+    let mut ids = HashSet::new();
+    let mut block_ids = HashSet::new();
+    for step in &p.steps {
+        if !identity(&step.id) || !ids.insert(&step.id) {
+            return Err("ID passaggio non valido o duplicato".into());
+        }
+        if step.alternative.as_ref().is_some_and(|id| !identity(id)) {
+            return Err("ID percorso alternativo non valido".into());
+        }
+        if step.error_path.as_ref().is_some_and(|target| !target.safe()) {
+            return Err("Percorso di errore non sicuro".into());
+        }
+        for block in &step.blocks {
+            if let Block::Text { id: Some(id), .. } = block {
+                if !identity(id) || !block_ids.insert(id) {
+                    return Err("ID blocco non valido o duplicato".into());
+                }
+            }
+            let safe = match block {
+                Block::Text { document, .. } => safe_document(document),
+                Block::Image { path, .. } => valid_asset(path, ".png"),
+                Block::Editedimage { path, edit, .. } => p.schema_version == 3 && valid_asset(path, ".png") && edit.safe(),
+                Block::Video { path, .. } => valid_asset(path, ".mp4"),
+                Block::Editedvideo { path, original, start_ms, end_ms, .. } => p.schema_version == 3 && valid_asset(path, ".mp4") && valid_asset(original, ".mp4") && path != original && start_ms < end_ms,
+                Block::Stepref { step, .. } => identity(step),
+                Block::Guideref { guide, .. } => identity(guide),
+                Block::Choice { alternatives } => alternatives.iter().all(|a| a.target.as_ref().is_none_or(Target::safe)),
+                _ => true,
+            };
+            if !safe {
+                return Err("Testo strutturato, percorso o riferimento non sicuro".into());
+            }
+        }
+    }
+    Ok(())
+}

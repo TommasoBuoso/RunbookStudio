@@ -13,7 +13,8 @@ fn main() -> Result<(), String> {
         .keep();
     let catalog = directory.join("catalogo");
     runbook_publisher::publish_to_catalog(&project.join("sample"), &catalog)?;
-    let html = runbook_publisher::publish_to_catalog(&project.join("linked-sample"), &catalog)?;
+    runbook_publisher::publish_to_catalog(&project.join("linked-sample"), &catalog)?;
+    let html = runbook_publisher::publish_to_catalog(&project.join("choice-sample"), &catalog)?;
     println!("{}", html.display());
     Ok(())
 }

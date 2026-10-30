@@ -1,0 +1,41 @@
+export type TextMark = { type: 'bold' | 'italic' | 'code' } | { type: 'link'; attrs: { href: string } };
+type InlineText = { type: 'text'; text: string; marks?: TextMark[] };
+export type DocumentNode =
+  | { type: 'paragraph'; content?: InlineText[] }
+  | { type: 'heading'; attrs: { level: 2 | 3 }; content?: InlineText[] }
+  | { type: 'bulletList' | 'listItem' | 'table' | 'tableRow'; content: DocumentNode[] }
+  | { type: 'orderedList'; attrs: { start: number }; content: DocumentNode[] }
+  | { type: 'tableCell' | 'tableHeader'; attrs?: { colspan: 1; rowspan: 1; colwidth: null; align: null }; content: DocumentNode[] };
+export type Document = { type: 'doc'; content: DocumentNode[] };
+export type Target = { type: 'step' | 'guide'; id: string };
+export type Alternative = { label: string; target: Target | null };
+export type GuideOption = { id: string; title: string };
+export type ImageRect = { x: number; y: number; width: number; height: number };
+export type ImageArrowDirection = 'up' | 'down' | 'left' | 'right' | 'up-left' | 'up-right' | 'down-left' | 'down-right';
+export type ImageObject = ImageRect & { id: string; kind: 'arrow' | 'rectangle' | 'text'; direction?: ImageArrowDirection; text?: string };
+export type ImageEdit = { version: 1; objects: ImageObject[]; layer: string | null; crop: ImageRect | null; masks: ImageRect[] };
+export type ImageBlock = { type: 'image'; path: string; alt: string } | { type: 'editedimage'; path: string; alt: string; edit: ImageEdit };
+export type VideoBlock = { type: 'video'; path: string; alt: string } | { type: 'editedvideo'; path: string; original: string; alt: string; start_ms: number; end_ms: number; binding?: string | null };
+export type Block =
+  | { type: 'text'; id?: string; document: Document }
+  | ImageBlock
+  | VideoBlock
+  | { type: 'command'; text: string; label: string }
+  | { type: 'warning'; text: string }
+  | { type: 'stepref'; step: string; label: string }
+  | { type: 'guideref'; guide: string; label: string }
+  | { type: 'choice'; alternatives: Alternative[] };
+export type Project = {
+  schema_version: number;
+  id: string;
+  revision: number;
+  title: string;
+  tags: string[];
+  authors: string[];
+  maintainer: string;
+  verification: { revision: number; verifier: string; date: string } | null;
+  steps: { id: string; title: string; blocks: Block[]; expected: string; alternative: string | null; error_path?: Target | null }[];
+};
+export type ProjectSummary = { id: string; title: string; error: string | null; recovery: boolean };
+export type PublicationStatus = { coherence_review?: string[]; previous_versions?: boolean; withdrawn: boolean | null; verified: boolean; published: boolean; error: string | null; path: string | null };
+export type ArchiveView = { root: string; projects: ProjectSummary[] };

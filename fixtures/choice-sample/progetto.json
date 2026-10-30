@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "choice-sample",
+  "revision": 1,
+  "title": "Scegliere un percorso",
+  "tags": ["esempio", "percorsi"],
+  "authors": ["autore-campione"],
+  "maintainer": "manutentore-campione",
+  "verification": { "revision": 1, "verifier": "verificatore-campione", "date": "2026-06-01" },
+  "steps": [
+    {
+      "id": "controlla",
+      "title": "Controlla",
+      "expected": "Il lettore sceglie il percorso osservato.",
+      "alternative": null,
+      "error_path": { "type": "guide", "id": "offline-sample" },
+      "blocks": [
+        { "type": "choice", "alternatives": [
+          { "label": "Se pronto", "target": { "type": "step", "id": "fine" } },
+          { "label": "Se serve aiuto", "target": { "type": "guide", "id": "offline-sample" } }
+        ] }
+      ]
+    },
+    {
+      "id": "fine",
+      "title": "Fine",
+      "expected": "Consultazione completata.",
+      "alternative": null,
+      "blocks": [{ "type": "warning", "text": "Esempio didattico: nessuna operazione automatica." }]
+    }
+  ]
+}

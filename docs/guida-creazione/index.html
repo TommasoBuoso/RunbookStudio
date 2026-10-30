@@ -12,10 +12,10 @@
   <header>
     <p>RunbookStudio · Guida all’autore</p>
     <h1>Creare una guida completa: testo, immagini e video</h1>
-    <p>Revisione 1 · Stato: bozza, verifica indipendente non eseguita.</p>
+    <p>Revisione 2 · Stato: bozza, verifica indipendente non eseguita.</p>
     <p>Obiettivo: trasformare una registrazione in passaggi che un collega possa eseguire senza il tuo aiuto.</p>
     <p><strong>Prima di iniziare:</strong> questa è una guida HTML dimostrativa, realizzata manualmente nello stile del lettore RunbookStudio, non una pubblicazione certificata dall’app. Riutilizza stile e checklist del lettore e include media locali.</p>
-    <p><strong>Limite attuale dell’app:</strong> puoi registrare e tagliare un video, ma non ancora creare un progetto dall’interfaccia, comporre passaggi o importare immagini e filmati. <strong>Pubblica catalogo campione</strong> pubblica soltanto le due guide di esempio, non i tuoi contenuti. Non esiste ancora un percorso completo di creazione nell’app.</p>
+    <p><strong>Disponibile nell’app:</strong> archivio, Nuova guida, passaggi con testo formattato, immagini, video, comandi, avvisi e scelte, autosalvataggio, anteprima, annulla/ripristina e conferma verifica/pubblicazione. <strong>Pubblica catalogo campione</strong> resta soltanto uno strumento dimostrativo: per i tuoi contenuti usa il progetto della guida. Compatibilità hardware, RDP, microfono e sincronizzazione aziendale richiedono prove nell’ambiente effettivo.</p>
   </header>
   <nav aria-label="Indice">
     <h2>Indice</h2>
@@ -56,14 +56,14 @@
     <section id="immagini">
       <h2>3. Prepara le immagini</h2>
       <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
-      <p>In attesa dell’importazione nell’editor, prepara le schermate con lo Strumento di cattura di Windows (<kbd>Win</kbd> + <kbd>Maiusc</kbd> + <kbd>S</kbd>) e salvale come PNG in una cartella di lavoro.</p>
+      <p>Nel punto scelto del passaggio usa <strong>Importa immagine</strong>, <strong>Incolla immagine</strong> o <strong>Cattura immagine</strong>. Supportati PNG statici: massimo 64 MiB compressi/decodificati e 16384 pixel per lato; non JPEG, SVG o PNG animati.</p>
       <ol>
         <li>Usa dati di prova e chiudi notifiche, chat e finestre riservate prima della cattura.</li>
-        <li>Ritaglia la zona utile lasciando il contesto necessario per orientarsi.</li>
-        <li>Evidenzia il controllo da usare e aggiungi una didascalia che ne riporti il nome.</li>
-        <li>Conserva l’originale separato dalla copia annotata; controlla che la copia distribuita non esponga informazioni riservate.</li>
+        <li>Apri <strong>Modifica immagine</strong>: ritaglia la zona utile e oscura i dati riservati con copertura piena.</li>
+        <li>Aggiungi frecce, rettangoli o testo, poi <strong>Applica immagine</strong>; compila la descrizione testuale del blocco.</li>
+        <li>Il progetto conserva originali e livelli modificabili privati. Condividi soltanto la pubblicazione composta e oscurata, non i sorgenti del progetto.</li>
       </ol>
-      <p>L’immagine del passaggio 1 mostra come combinare i contenuti: non documenta pulsanti di un editor già disponibile.</p>
+      <p>L’immagine del passaggio 1 è uno schema didattico, non una schermata dell’app.</p>
       <p><strong>Risultato atteso:</strong> ogni immagine è leggibile, pertinente e accompagnata da una descrizione testuale.</p>
     </section>
     <section id="video">
@@ -71,13 +71,13 @@
       <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p><strong>Questa parte è disponibile in RunbookStudio su Windows.</strong> La compatibilità della cattura va comunque verificata sul tuo PC, soprattutto con RDP.</p>
       <ol>
-        <li>Apri l’app e scegli il <strong>Monitor</strong>; usa <strong>Identifica monitor</strong> se hai più schermi.</li>
+        <li>Nel passaggio premi <strong>Registra video</strong> prima o dopo il blocco desiderato. Scegli il <strong>Monitor</strong>; usa <strong>Identifica monitor</strong> se hai più schermi.</li>
         <li>Se serve, attiva <strong>Registra soltanto un’area</strong> e premi <strong>Seleziona area con il mouse</strong>. La regolazione precisa usa pixel fisici relativi al monitor; larghezza e altezza devono essere pari per H.264.</li>
         <li>Attiva <strong>Microfono</strong> soltanto se necessario. L’audio di sistema non viene registrato.</li>
         <li>Premi <strong>Avvia registrazione</strong>. Dalla barra usa le annotazioni per evidenziare l’azione; <kbd>Esc</kbd> restituisce l’input all’applicazione.</li>
         <li>Usa <strong>Pausa</strong> e <strong>Riprendi</strong> per le attese, quindi <strong>Termina e salva</strong>, non la X.</li>
-        <li>Apri manualmente il file MP4 indicato dall’app. Controlla immagine, audio, durata, assenza della barra e assenza di informazioni riservate.</li>
-        <li>Per eliminare inizio e fine, indica l’intervallo in secondi e premi <strong>Salva taglio</strong>. L’originale resta conservato: controlla il nuovo file prima di usarlo.</li>
+        <li>Dopo la finalizzazione riuscita il video viene associato automaticamente al punto originario. Compila <strong>Descrizione video</strong> e usa il player: controlla immagine, eventuale audio, durata, assenza della barra e di informazioni riservate.</li>
+        <li>Imposta <strong>Inizio/Fine video (secondi)</strong>, riferiti all’originale, e premi <strong>Applica taglio</strong>. L’originale privato resta nel progetto. Se la cattura supera 64 MiB, seleziona un intervallo prima dell’associazione nel registratore o in <strong>Recupero registrazioni</strong>: il filmato integrale resta privato fuori dal progetto, nel percorso mostrato, mai sovrascritto.</li>
       </ol>
       <p>Le annotazioni sono incorporate nel filmato e non modificabili dopo il salvataggio. Vengono catturate anche notifiche e finestre sovrapposte. Un file <code>.incomplete.mp4</code> non è una registrazione riuscita.</p>
       <figure>
@@ -92,40 +92,36 @@
     <section id="componi">
       <h2>5. Assembla testo, immagini e video</h2>
       <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
-      <p><strong>Non ancora disponibile nell’interfaccia RunbookStudio.</strong> Non cercare un pulsante «Nuova guida» o «Importa»: questa versione non li offre. Modificare il JSON campione non abilita i tuoi media: il publisher accetta soltanto i due allegati dimostrativi esatti.</p>
-      <p>Per preparare i contenuti ora, conserva separatamente testo e originali. Per ottenere un HTML dimostrativo come questo serve, al momento, una composizione manuale dei file, esterna all’editor.</p>
-      <p>Per riutilizzare questa guida come base, copia <strong>tutta la cartella</strong> <code>guida-creazione</code> fuori dal repository, modifica la copia di <code>index.html</code> con un editor di testo e sostituisci i media nella sottocartella <code>risorse</code>. Aggiorna titoli, istruzioni, descrizioni delle immagini, didascalie e percorsi. Non modificare un catalogo gestito dal publisher.</p>
-      <pre><code>mia-guida/
-  index.html             ← testo, indice e passaggi
-  reader.css             ← aspetto del lettore
-  reader.js              ← checklist temporanea
-  risorse/
-    struttura.svg        ← sostituisci con la tua immagine
-    esempio.mp4          ← sostituisci con il tuo video</code></pre>
-      <p>Nei blocchi immagine e video dell’HTML, il percorso <code>src</code> deve corrispondere al file locale, per esempio <code>risorse/schermata.png</code> o <code>risorse/apertura.mp4</code>. Aggiorna anche il collegamento all’immagine originale e quello al video diretto. Mantieni <code>controls</code> nel video, un testo <code>alt</code> significativo nell’immagine e le istruzioni complete nel testo.</p>
-      <p>Usa nomi di file semplici, collegamenti relativi e nessuna risorsa Internet. Inserisci un’immagine quando aiuta a riconoscere qualcosa e un video quando serve mostrare una sequenza: non occorrono entrambi in ogni passaggio.</p>
-      <p><strong>Risultato atteso:</strong> aprendo <code>index.html</code> dalla copia locale vedi istruzioni, immagini e video. Questa composizione manuale non crea un progetto modificabile dall’app e non viene aggiunta al catalogo automaticamente.</p>
+      <ol>
+        <li>Premi <strong>Scegli archivio</strong> e seleziona la cartella prevista; poi <strong>Nuova guida</strong>. Compila titolo, tag, autori e responsabile della manutenzione.</li>
+        <li>Aggiungi e seleziona i passaggi. Per ciascuno compila titolo, azione mediante blocchi, risultato atteso ed eventuale percorso di errore.</li>
+        <li>Inserisci testo, immagini, video, comandi letterali, avvisi e scelte nei punti desiderati; riordina con i pulsanti. Il testo offre grassetto, corsivo, sottotitoli, elenchi, link e tabelle semplici fuori da elenchi e altre tabelle. Nessun comando viene eseguito dall’app.</li>
+        <li>Per video esterni usa <strong>Importa video</strong>: MP4 H.264, AAC facoltativo, massimo 64 MiB; il progetto ne conserva una copia. Le istruzioni essenziali devono restare anche nel testo.</li>
+        <li>Controlla l’anteprima, usa <strong>Annulla/Ripristina</strong> per correggere e attendi <strong>Salvato</strong>. Puoi riaprire dall’elenco progetti; salvare non pubblica. Bozze incomplete sono ammesse, ma non pubblicabili.</li>
+      </ol>
+      <p>Il progetto modificabile è in <code>progetti/&lt;id&gt;/</code>; la pubblicazione sarà in <code>pubblicato/catalogo/</code>. Non modificare JSON o HTML gestiti a mano. Questa pagina dimostrativa non è un progetto importabile: usala come guida alle operazioni.</p>
+      <p><strong>Risultato atteso:</strong> una bozza riapribile con tutti i blocchi e materiali posseduti dal progetto, senza dipendere dai file esterni. Originali e livelli privati possono ancora contenere informazioni sensibili.</p>
     </section>
     <section id="verifica">
       <h2>6. Fai verificare la guida</h2>
       <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Chiedi a un collega diverso dall’autore di eseguire la guida senza suggerimenti. Per procedure delicate usa un ambiente sicuro o una revisione guidata senza azioni distruttive.</p>
       <ul>
-        <li>Aprire l’HTML in Edge da una cartella locale, anche senza connessione.</li>
+        <li>Provare realmente le istruzioni con l’anteprima dell’app, non limitarsi ad aprirla; dopo la pubblicazione controllare anche l’HTML offline in Edge.</li>
         <li>Controllare indice, immagini ingrandibili, video e collegamenti.</li>
         <li>Verificare che il testo basti anche senza ascoltare l’audio.</li>
         <li>Provare il percorso in caso di errore e confrontare ogni risultato atteso.</li>
-        <li>Registrare revisione, nome del verificatore, data ed esito nel materiale di lavoro; aggiornare lo stato nell’HTML solo dopo la verifica reale.</li>
+        <li>Dopo la prova, compilare <strong>Verificatore</strong> e <strong>Data verifica</strong>, attestare la prova indipendente e premere <strong>Conferma verifica e pubblica</strong>. Il verificatore deve differire da tutti gli autori; le identità sono dichiarative, senza login.</li>
       </ul>
       <p><strong>Risultato atteso:</strong> una versione verificata da un collega. Le spunte di questa pagina, da sole, non costituiscono una verifica.</p>
     </section>
     <section id="distribuisci">
       <h2>7. Distribuisci e aggiorna</h2>
       <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
-      <p>Per questa guida manuale, il responsabile distribuisce l’intera cartella dopo la verifica, mantenendo separati originali di lavoro e copia destinata ai lettori. Non basta inviare il solo file HTML.</p>
+      <p>Per le guide create nell’app, il responsabile distribuisce tutto <code>pubblicato/catalogo/</code>, non i sorgenti in <code>progetti/</code>. Non basta inviare il solo HTML. Per trasferire questa pagina dimostrativa conserva invece tutta la cartella <code>guida-creazione/</code>, con i suoi media locali.</p>
       <p>Su SharePoint/OneDrive trasferisci tutta la cartella e attendi la sincronizzazione. Sul PC del lettore rendi disponibili localmente tutti i file, quindi apri <code>index.html</code> nel browser. Non fare affidamento sull’anteprima HTML di SharePoint.</p>
       <p>Prima di sostituire una copia già distribuita, conserva quella verificata precedente e controlla la nuova da un altro PC. Il successo locale non prova che OneDrive abbia completato la sincronizzazione; OneDrive non è un backup.</p>
-      <p>Una modifica alle istruzioni produce una nuova bozza: aggiorna la revisione e ripeti la verifica. Il pulsante <strong>Pubblica catalogo campione</strong> non pubblica questa cartella manuale.</p>
+      <p>Modificare la guida nell’app produce una nuova bozza e conserva la precedente pubblicazione. Dopo una nuova prova indipendente ripeti <strong>Conferma verifica e pubblica</strong>. Se la pubblicazione fallisce, correggi la causa e usa <strong>Riprova pubblicazione</strong> senza modificare la revisione verificata. Ritiro e pulizia delle versioni richiedono consenso; non revocano copie offline già distribuite.</p>
       <p><strong>Risultato atteso:</strong> il collega consulta la guida completa offline, senza RunbookStudio installato.</p>
     </section>
   </main>

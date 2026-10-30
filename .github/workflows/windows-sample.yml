@@ -25,11 +25,39 @@ jobs:
           rustc -vV
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
-      - name: Test annotation behavior
-        run: bun test src/annotations.test.ts
+      - name: Prepare Windows Media Foundation prerequisite
+        run: |
+          $mediaDlls = @('mfplat.dll', 'mfreadwrite.dll')
+          if ($mediaDlls | Where-Object { !(Test-Path (Join-Path $env:windir "System32/$_")) }) {
+            $enabled = Install-WindowsFeature Server-Media-Foundation
+            if (!$enabled.Success -or $enabled.RestartNeeded -eq 'Yes') {
+              throw 'Runner needs Media Foundation preinstalled without a pending restart'
+            }
+          }
+          $mediaDlls | ForEach-Object {
+            if (!(Test-Path (Join-Path $env:windir "System32/$_"))) { throw "Missing Windows media runtime: $_" }
+          }
+          if (!(Test-Path (Join-Path $env:windir 'System32/cldapi.dll'))) {
+            throw 'Runner needs the Windows Cloud Files API (cldapi.dll)'
+          }
+      - name: Test annotation and area-selection behavior
+        run: bun test src/annotations.test.ts src/area-selection.test.ts
+      - name: Install Edge for observable UI and offline reader tests
+        run: ./node_modules/.bin/playwright install msedge
+      - name: Test production UI and real offline publications
+        run: bun run test:ui --timeout 60000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: edge-ui-validation
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Test publisher and recorder
         run: cargo test --locked -p runbook-publisher -p runbook-recorder
-      - name: Build desktop sample
+      - name: Check frontend and build desktop sample
         run: bun run tauri build --debug --no-bundle -- --locked
       - name: Test native focus safety
         run: cargo test --locked -p runbook-studio
@@ -39,7 +67,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
           if (!(Test-Path target/debug/runbook-studio.exe)) { throw 'Executable missing' }
           Get-ChildItem fixtures -File -Recurse | ForEach-Object {
-            $relative = [IO.Path]::GetRelativePath((Get-Location).Path, $_.FullName)
+            $relative = Resolve-Path -Relative $_.FullName
             $copy = Join-Path target/debug $relative
             if (!(Test-Path $copy)) { throw "Resource missing: $relative" }
             if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $copy).Hash) {

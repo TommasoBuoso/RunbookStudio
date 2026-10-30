@@ -1,3 +1,4 @@
+mod support;
 use runbook_publisher::publish;
 use serde_json::{json, Value};
 use std::{
@@ -22,7 +23,7 @@ fn project_copy(root: &Path) -> PathBuf {
 #[test]
 fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
     let cases = [
-        ("/schema_version", json!(2)),
+        ("/schema_version", json!(4)),
         ("/revision", json!(0)),
         ("/verification", Value::Null),
         ("/verification/revision", json!(2)),
@@ -116,7 +117,7 @@ fn truncated_png_and_mp4_headers_are_not_publishable_media() {
         let result = publish(&project, &destination);
         assert_eq!(fs::read(project.join(name)).unwrap(), bytes);
         if let Err(error) = &result {
-            assert!(error.contains("campione"), "{error}");
+            assert!(error.contains(if name.ends_with(".png") { "PNG" } else { "MP4" }), "{error}");
             assert!(!destination.exists());
         }
         result.is_err()
@@ -142,7 +143,7 @@ fn late_filesystem_failure_preserves_sources_and_previous_publication() {
         "reader.js",
         "reader.css",
         "manifest.json",
-        "risorse/schermata.png",
+        "risorse/immagine-0-1.png",
         "risorse/esempio.mp4",
     ]
     .map(|name| (name, fs::read(previous.join(name)).unwrap()));
@@ -341,19 +342,16 @@ fn reader_has_local_media_navigation_and_manual_copy_fallback() {
         "type=\"checkbox\"",
         "<video controls",
         "src=\"risorse/esempio.mp4\"",
-        "href=\"risorse/schermata.png\"",
+        "href=\"risorse/immagine-0-1.png\"" ,
         "<button",
         "Ctrl+C",
         "reader.js",
     ] {
         assert!(html.contains(text), "Missing {text}");
     }
-    for resource in ["risorse/schermata.png", "risorse/esempio.mp4"] {
-        assert_eq!(
-            fs::read(destination.join(resource)).unwrap(),
-            fs::read(fixture().join(resource)).unwrap()
-        );
-    }
+    support::assert_sample_pixels(&fs::read(destination.join("risorse/immagine-0-1.png")).unwrap());
+    assert!(!destination.join("risorse/schermata.png").exists());
+    assert_eq!(fs::read(destination.join("risorse/esempio.mp4")).unwrap(), fs::read(fixture().join("risorse/esempio.mp4")).unwrap());
     let script = fs::read_to_string(destination.join("reader.js")).unwrap();
     assert!(script.contains("navigator.clipboard"));
     assert!(script.contains("catch"));

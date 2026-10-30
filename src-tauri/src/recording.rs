@@ -12,6 +12,39 @@ pub struct Session {
     output: Option<PathBuf>,
     completed_duration: Option<u64>,
     failure: Option<String>,
+    link: Option<runbook_publisher::ProjectRecording>,
+    associated: Option<runbook_publisher::Project>,
+    cancelled: bool,
+    encoder_finished: bool,
+    receipt_pending: bool,
+}
+
+impl Session {
+    fn finish(&mut self, cancel: bool, complete: impl FnOnce(&runbook_publisher::ProjectRecording) -> Result<runbook_publisher::Project, String>) -> Result<(), String> {
+        if !self.recorder.needs_finalization() && (!self.encoder_finished || self.associated.is_some() || self.cancelled) {
+            return Err(self.failure.clone().unwrap_or_else(|| "Nessuna cattura attiva: usare Recupero registrazioni; file conservati".into()));
+        }
+        let result = (|| {
+            if self.recorder.needs_finalization() {
+                self.recorder.stop()?;
+                self.encoder_finished = true;
+                self.receipt_pending = self.link.is_some();
+            }
+            let info = runbook_recorder::inspect(self.output.as_deref().ok_or("File registrazione mancante")?)?;
+            self.completed_duration = Some(info.duration_ms);
+            if let Some(link) = &self.link {
+                if self.receipt_pending {
+                    link.finalized()?;
+                    self.receipt_pending = false;
+                }
+                if !cancel { self.associated = Some(complete(link)?); }
+            }
+            self.cancelled = cancel;
+            Ok(())
+        })();
+        self.failure = result.as_ref().err().cloned();
+        result
+    }
 }
 pub type Recording = Arc<Mutex<Session>>;
 
@@ -32,6 +65,10 @@ pub struct Status {
     elapsed_ms: u64,
     path: Option<String>,
     error: Option<String>,
+    project: Option<runbook_publisher::Project>,
+    linked: bool,
+    needs_finalization: bool,
+    can_trim: bool,
 }
 
 fn controller(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -45,19 +82,34 @@ fn controller(window: &tauri::WebviewWindow) -> Result<(), String> {
 pub fn protect_close(state: &Recording) -> bool {
     state
         .try_lock()
-        .map(|session| session.recorder.needs_finalization())
+        .map(|session| needs_finalization(&session))
         .unwrap_or(true)
 }
 
 pub(super) fn needs_finalization(session: &Session) -> bool {
-    session.recorder.needs_finalization()
+    session.recorder.needs_finalization() || session.receipt_pending
+}
+
+pub(super) fn capture_image(session: &mut Session, monitor_id: usize, area: Option<Area>) -> Result<Vec<u8>, String> {
+    session.recorder.capture_image(monitor_id, area)
+}
+
+pub(super) fn recovered(session: &mut Session, link: &runbook_publisher::ProjectRecording, project: &runbook_publisher::Project) {
+    if session.link.as_ref().is_some_and(|current| current.directory() == link.directory()) {
+        session.associated = Some(project.clone());
+        session.cancelled = false;
+        session.failure = None;
+    }
 }
 
 fn view(session: &Session) -> Status {
     let status = session.recorder.status();
-    let error = session.failure.clone().or(status.error);
+    let error = session.failure.clone().or(status.error).or_else(|| {
+        (status.state == RecordingState::Completed && session.link.is_some() && session.associated.is_none() && !session.cancelled)
+            .then(|| "Associazione non completata: usare Recupero registrazioni".into())
+    });
     Status {
-        phase: if error.is_some() { "failed" } else { match status.state {
+        phase: if error.is_some() { "failed" } else if session.cancelled { "cancelled" } else { match status.state {
             RecordingState::Idle => "idle", RecordingState::Recording => "recording",
             RecordingState::Paused => "paused", RecordingState::Completed => "finished",
             RecordingState::Failed => "failed",
@@ -65,6 +117,10 @@ fn view(session: &Session) -> Status {
         elapsed_ms: session.completed_duration.unwrap_or(status.elapsed_ms),
         path: session.output.as_ref().map(|path| path.display().to_string()),
         error: error.map(|error| format!("{error}. I dati disponibili restano nella cartella indicata; un file incompleto non è una registrazione riuscita.")),
+        project: session.associated.clone(),
+        linked: session.link.is_some(),
+        needs_finalization: needs_finalization(session),
+        can_trim: session.encoder_finished && !session.receipt_pending && session.associated.is_none() && !session.cancelled,
     }
 }
 
@@ -84,8 +140,8 @@ pub async fn list_monitors(
     controller(&window)?;
     let desktop = window.available_monitors().map_err(|e| e.to_string())?;
     state
-        .lock()
-        .map_err(|e| e.to_string())?
+        .try_lock()
+        .map_err(|_| "Operazione in corso".to_string())?
         .recorder
         .monitors()?
         .into_iter()
@@ -114,7 +170,7 @@ pub async fn list_monitors(
         .collect()
 }
 
-fn close_monitor_numbers(app: &tauri::AppHandle) -> Result<(), String> {
+pub(super) fn close_monitor_numbers(app: &tauri::AppHandle) -> Result<(), String> {
     let mut errors = Vec::new();
     for (label, window) in app.webview_windows() {
         if label.starts_with("monitor-number-") {
@@ -151,7 +207,7 @@ pub async fn identify_monitors(
         return Err("Configurazione monitor cambiata; riaprire l’app".into());
     }
     let session = state.lock().map_err(|e| e.to_string())?;
-    if session.recorder.needs_finalization() { return Err("Terminare la registrazione prima di identificare i monitor".into()); }
+    if needs_finalization(&session) { return Err("Terminare la registrazione prima di identificare i monitor".into()); }
     let result = (|| -> Result<(), String> {
         for (index, monitor) in monitors.iter().enumerate() {
             let number = index + 1;
@@ -194,6 +250,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn close_waits_for_the_recording_operation_to_release_its_finalization_guard() {
+        let state = Recording::default();
+        assert!(!protect_close(&state));
+        let operation = state.lock().unwrap();
+        assert!(protect_close(&state));
+        drop(operation);
+        assert!(!protect_close(&state));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires unlocked desktop; records only an interior ROI of its own opaque window, no microphone"]
+    fn native_stop_receipt_failure_retries_without_recapture_and_all_guards_agree() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        struct Window(usize, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Window { fn drop(&mut self) {
+            unsafe { PostMessageW(self.0 as _, WM_APP, 0, 0); }
+            self.1.take().unwrap().join().unwrap();
+        } }
+        let mut recorder = Recorder::default();
+        let monitor = recorder.monitors().unwrap().remove(0);
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let (x, y) = (monitor.x, monitor.y);
+        let thread = std::thread::spawn(move || unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(WS_EX_TOPMOST, class.as_ptr(), class.as_ptr(), WS_POPUP | WS_VISIBLE | 6,
+                x + 40, y + 40, 300, 300, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            send.send(hwnd as usize).unwrap();
+            let mut message = std::mem::zeroed();
+            while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                if message.message == WM_APP { break; }
+                TranslateMessage(&message); DispatchMessageW(&message);
+            }
+            DestroyWindow(hwnd);
+        });
+        let window = Window(receive.recv().unwrap(), Some(thread));
+        assert_ne!(window.0, 0);
+        let root = tempfile::tempdir().unwrap();
+        let recordings = tempfile::tempdir().unwrap();
+        let archive = runbook_publisher::Archive::open(root.path()).unwrap();
+        let project = archive.create().unwrap();
+        let link = project.begin_recording(&project.project().steps[0].id, 1, recordings.path()).unwrap();
+        let output = link.output();
+        eprintln!("controlled window ready; starting native ROI, microphone disabled");
+        recorder.start(StartOptions { monitor_id: monitor.id, area: Some(Area { x: 80, y: 80, width: 128, height: 128 }), microphone: false }, output.clone()).unwrap();
+        eprintln!("native started");
+        std::thread::park_timeout(std::time::Duration::from_secs(2));
+        recorder.pause().unwrap();
+        std::thread::park_timeout(std::time::Duration::from_millis(400));
+        recorder.resume().unwrap();
+        eprintln!("native pause/resume complete; stopping with obstructed receipt");
+        let state = Arc::new(Mutex::new(Session { recorder, output: Some(output.clone()), link: Some(link), ..Session::default() }));
+        let receipt = state.lock().unwrap().link.as_ref().unwrap().directory().join("finalizzata");
+        std::fs::create_dir(&receipt).unwrap();
+        let error = state.lock().unwrap().finish(false, |link| link.complete()).unwrap_err();
+        assert!(!error.is_empty());
+        eprintln!("native stop returned primary error: {error}");
+        let captured = std::fs::read(&output).unwrap();
+        let info = runbook_recorder::inspect(&output).unwrap();
+        assert!(!info.has_audio);
+        assert_eq!((info.width, info.height), (128, 128));
+        assert!((1700..2300).contains(&info.duration_ms), "pause must not extend video: {info:?}");
+        assert!(protect_close(&state));
+        { let s = state.lock().unwrap(); assert!(needs_finalization(&s)); assert!(view(&s).needs_finalization); assert!(s.encoder_finished); }
+        std::fs::remove_dir(receipt).unwrap();
+        state.lock().unwrap().finish(false, |link| link.complete()).unwrap();
+        assert!(state.lock().unwrap().finish(false, |link| link.complete()).is_err());
+        assert!(!protect_close(&state));
+        let s = state.lock().unwrap();
+        assert!(!needs_finalization(&s)); assert!(!view(&s).needs_finalization);
+        assert_eq!(view(&s).phase, "finished"); assert!(s.associated.is_some());
+        assert_eq!(std::fs::read(output).unwrap(), captured);
+        assert_eq!(archive.open_project(&project.project().id).unwrap().project().steps[0].blocks.len(), 2);
+    }
+
+    #[test]
     fn monitor_number_is_centered_in_physical_pixels_with_mixed_dpi() {
         for (x, y, scale, expected) in [
             (0, 0, 1.0, (880, 460)),
@@ -215,6 +347,7 @@ pub async fn start_recording(
     monitor_id: String,
     area: Option<Area>,
     microphone: bool,
+    target: Option<crate::projects::RecordingTarget>,
 ) -> Result<(), String> {
     controller(&window)?;
     if window.label() != "main" {
@@ -229,7 +362,7 @@ pub async fn start_recording(
         let active_selection = selection.lock().map_err(|e| e.to_string())?;
         if active_selection.is_some() { return Err("Completare la selezione area prima di registrare".into()); }
         let mut session = state.lock().map_err(|e| e.to_string())?;
-        if session.recorder.needs_finalization() { return Err("Prima usare «Termina e salva» sulla registrazione precedente, anche se non riuscita. I dati di recupero restano conservati.".into()); }
+        if needs_finalization(&session) { return Err("Prima usare «Termina e salva» sulla registrazione precedente, anche se non riuscita. I dati di recupero restano conservati.".into()); }
         let monitor = session.recorder.monitors()?.into_iter().find(|monitor| monitor.id == id).ok_or("Monitor non disponibile")?;
         let desktop = window.available_monitors().map_err(|e| e.to_string())?;
         let scale = desktop.iter().find(|display| display.position().x == monitor.x && display.position().y == monitor.y
@@ -237,11 +370,23 @@ pub async fn start_recording(
             .ok_or("Configurazione monitor cambiata; riaprire l’app")?.scale_factor();
         let directory = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("registrazioni");
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let folder = tempfile::Builder::new().prefix("sessione-").tempdir_in(directory).map_err(|e| e.to_string())?.keep();
+        let link = target.map(|target| crate::projects::bind_recording(&app, target, &directory)).transpose()?;
+        let folder = match &link {
+            Some(link) => link.directory().to_path_buf(),
+            None => tempfile::Builder::new().prefix("sessione-").tempdir_in(directory).map_err(|e| e.to_string())?.keep(),
+        };
         let output = folder.join("registrazione.mp4");
-        close_monitor_numbers(&app)?;
-        crate::overlay::open_recording_overlay(&app, tauri::PhysicalPosition::new(monitor.x, monitor.y), tauri::PhysicalSize::new(monitor.width, monitor.height), scale)?;
+        session.link = link;
+        session.associated = None;
+        session.cancelled = false;
+        session.encoder_finished = false;
+        session.receipt_pending = false;
+        session.output = Some(output.clone());
+        session.completed_duration = None;
+        session.failure = None;
         let result = (|| {
+            close_monitor_numbers(&app)?;
+            crate::overlay::open_recording_overlay(&app, tauri::PhysicalPosition::new(monitor.x, monitor.y), tauri::PhysicalSize::new(monitor.width, monitor.height), scale)?;
             crate::overlay::wait_overlay_ready()?;
             crate::overlay::ensure_toolbar_excluded(&app)?;
             window.hide().map_err(|e| e.to_string())?;
@@ -267,9 +412,10 @@ pub async fn recording_status(
 ) -> Result<Status, String> {
     controller(&window)?;
     let session = state.lock().map_err(|e| e.to_string())?;
-    let result = view(&session);
+    let mut result = view(&session);
+    if window.label() != "main" { result.project = None; }
     // Keep restoration serialized with start: a stale terminal poll must not close a new toolbar.
-    if matches!(result.phase, "failed" | "finished") {
+    if matches!(result.phase, "failed" | "finished" | "cancelled") {
         restore(&app)?;
     }
     Ok(result)
@@ -298,27 +444,19 @@ pub async fn stop_recording(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Recording>,
+    cancel: Option<bool>,
 ) -> Result<(), String> {
     controller(&window)?;
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let mut session = state.lock().map_err(|e| e.to_string())?;
-        let result = session.recorder.stop().and_then(|()| {
-            let info = runbook_recorder::inspect(
-                session
-                    .output
-                    .as_deref()
-                    .ok_or("File registrazione mancante")?,
-            )?;
-            session.completed_duration = Some(info.duration_ms);
-            session.failure = None;
-            Ok(())
-        });
-        if let Err(error) = &result {
-            session.failure = Some(error.clone());
-        }
+        let result = session.finish(cancel == Some(true), |link| Ok(crate::projects::complete_recording(&app, link, None)?.project));
         let restoration = restore(&app);
-        result.and(restoration)
+        match (result, restoration) {
+            (Err(error), Err(restore)) => Err(format!("{error}. Ripristino interfaccia: {restore}")),
+            (Err(error), _) => Err(error),
+            (Ok(()), result) => result,
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -326,6 +464,7 @@ pub async fn stop_recording(
 
 #[tauri::command]
 pub async fn trim_recording(
+    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: tauri::State<'_, Recording>,
     start_ms: u64,
@@ -335,6 +474,15 @@ pub async fn trim_recording(
     let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let mut session = state.lock().map_err(|e| e.to_string())?;
+        if let Some(link) = &session.link {
+            if !session.encoder_finished || session.receipt_pending || session.associated.is_some() || session.cancelled {
+                return Err("Completare la finalizzazione; per video già associati usare il taglio nel progetto".into());
+            }
+            let project = crate::projects::complete_recording(&app, link, Some((start_ms, end_ms)))?.project;
+            session.associated = Some(project);
+            session.failure = None;
+            return Ok(());
+        }
         if view(&session).phase != "finished" {
             return Err("Prima completare una registrazione valida".into());
         }

@@ -18,7 +18,7 @@ use windows::{
 };
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
-    encoder::{AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder},
+    encoder::VideoEncoder,
     frame::Frame,
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor as NativeMonitor,
@@ -67,8 +67,33 @@ fn clock_tick() -> Result<i64, String> {
     Ok((i128::from(value) * 10_000_000 / i128::from(frequency)) as i64)
 }
 
+enum Encoder {
+    Video(crate::video_sink::VideoSink),
+    Audio(VideoEncoder),
+}
+impl Encoder {
+    fn send_frame_buffer(&mut self, bytes: &[u8], tick: i64) -> Result<(), String> {
+        match self {
+            Self::Video(encoder) => encoder.send_frame_buffer(bytes, tick),
+            Self::Audio(encoder) => encoder.send_frame_buffer(bytes, tick).map_err(err),
+        }
+    }
+    fn send_audio_buffer(&mut self, bytes: &[u8], tick: i64) -> Result<(), String> {
+        match self {
+            Self::Audio(encoder) => encoder.send_audio_buffer(bytes, tick).map_err(err),
+            Self::Video(_) => Err("Audio disabled".into()),
+        }
+    }
+    fn finish(self) -> Result<(), String> {
+        match self {
+            Self::Video(encoder) => encoder.finish(),
+            Self::Audio(encoder) => encoder.finish().map_err(err),
+        }
+    }
+}
+
 struct Encoding {
-    encoder: Option<VideoEncoder>,
+    encoder: Option<Encoder>,
     origin: Instant,
     origin_tick: i64,
     timeline: Timeline,
@@ -199,6 +224,66 @@ mod tests {
     }
 }
 
+struct Screenshot {
+    area: Area,
+    sender: std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>,
+}
+impl GraphicsCaptureApiHandler for Screenshot {
+    type Flags = (Area, std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>);
+    type Error = Failure;
+    fn new(context: Context<Self::Flags>) -> Result<Self, Failure> {
+        Ok(Self { area: context.flags.0, sender: context.flags.1 })
+    }
+    fn on_frame_arrived(&mut self, frame: &mut Frame, control: InternalCaptureControl) -> Result<(), Failure> {
+        let result = (|| {
+            let a = self.area;
+            if a.x + a.width > frame.width() || a.y + a.height > frame.height() {
+                return Err("Monitor dimensions changed during screenshot".into());
+            }
+            let buffer = frame.buffer_crop(a.x, a.y, a.x + a.width, a.y + a.height).map_err(err)?;
+            let mut packed = Vec::new();
+            use windows_capture::encoder::{ImageEncoder, ImageEncoderPixelFormat, ImageFormat};
+            ImageEncoder::new(ImageFormat::Png, ImageEncoderPixelFormat::Bgra8).map_err(err)?
+                .encode(buffer.as_nopadding_buffer(&mut packed), a.width, a.height).map_err(err)
+        })();
+        let _ = self.sender.try_send(result);
+        control.stop();
+        Ok(())
+    }
+    fn on_closed(&mut self) -> Result<(), Failure> {
+        let _ = self.sender.try_send(Err("Screenshot source closed".into()));
+        Ok(())
+    }
+}
+
+pub fn capture_image(monitor_id: usize, area: Option<Area>) -> Result<Vec<u8>, String> {
+    let monitor = NativeMonitor::enumerate().map_err(err)?.into_iter()
+        .find(|m| m.index().ok() == Some(monitor_id)).ok_or("Selected monitor is no longer available")?;
+    let width = monitor.width().map_err(err)?;
+    let height = monitor.height().map_err(err)?;
+    let area = screenshot_area(area, width, height)?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let settings = Settings::new(monitor, CursorCaptureSettings::WithoutCursor,
+        DrawBorderSettings::WithoutBorder, SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Default, DirtyRegionSettings::Default, ColorFormat::Bgra8,
+        (area, sender));
+    let capture = Screenshot::start_free_threaded(settings).map_err(err)?;
+    let result = receiver.recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "No screenshot available within 5 seconds".to_string()).and_then(|value| value);
+    let stopped = capture.stop().map_err(err);
+    result.and_then(|bytes| stopped.map(|()| bytes))
+}
+
+fn screenshot_area(area: Option<Area>, width: u32, height: u32) -> Result<Area, String> {
+    let area = area.unwrap_or(Area { x: 0, y: 0, width, height });
+    if area.width == 0 || area.height == 0
+        || area.x.checked_add(area.width).is_none_or(|right| right > width)
+        || area.y.checked_add(area.height).is_none_or(|bottom| bottom > height) {
+        return Err("Screenshot area must fit the monitor and be nonempty".into());
+    }
+    Ok(area)
+}
+
 struct Capture {
     shared: Shared,
     area: Area,
@@ -215,16 +300,13 @@ impl GraphicsCaptureApiHandler for Capture {
     fn new(context: Context<Flags>) -> Result<Self, Failure> {
         let f = context.flags;
         let mut state = f.shared.lock().unwrap();
-        state.encoder = Some(VideoEncoder::new(
-            VideoSettingsBuilder::new(f.area.width, f.area.height).frame_rate(30),
-            AudioSettingsBuilder::default()
-                .disabled(!f.microphone)
-                .sample_rate(state.rate)
-                .channel_count(u32::from(state.channels))
-                .bit_per_sample(16),
-            ContainerSettingsBuilder::default(),
-            &f.staging,
-        )?);
+        state.encoder = Some(if f.microphone {
+            Encoder::Audio(crate::audio_encoder::new(
+                &f.staging, f.area.width, f.area.height, state.rate, state.channels,
+            )?)
+        } else {
+            Encoder::Video(crate::video_sink::VideoSink::new(&f.staging, f.area.width, f.area.height)?)
+        });
         drop(state);
         Ok(Self {
             shared: f.shared,
@@ -629,13 +711,18 @@ fn inspect_file(file: &StorageFile) -> Result<VideoInfo, String> {
         width: video.Width().map_err(err)?,
         height: video.Height().map_err(err)?,
         has_audio,
+        video_codec: video.Subtype().map_err(err)?.to_string(),
+        audio_codec: if has_audio {
+            Some(MediaEncodingProfile::CreateFromFileAsync(file).map_err(err)?.join().map_err(err)?
+                .Audio().map_err(err)?.Subtype().map_err(err)?.to_string())
+        } else { None },
     })
 }
 pub fn inspect(input: &Path) -> Result<VideoInfo, String> {
     let input = input.to_owned();
     mta(move || inspect_file(&storage_file(&input)?))
 }
-pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path) -> Result<(), String> {
+pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path, max_bytes: Option<u64>) -> Result<(), String> {
     let input = input.to_owned();
     let output = output.to_owned();
     mta(move || {
@@ -670,6 +757,7 @@ pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path) -> Result<(
                 profile.SetAudio(None).map_err(err)?;
             }
             let transcoder = MediaTranscoder::new().map_err(err)?;
+            transcoder.SetAlwaysReencode(true).map_err(err)?;
             transcoder
                 .SetTrimStartTime(windows::Foundation::TimeSpan {
                     Duration: (start_ms * 10_000) as i64,
@@ -691,11 +779,29 @@ pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path) -> Result<(
                     prepared.FailureReason().map_err(err)?
                 ));
             }
-            prepared
-                .TranscodeAsync()
-                .map_err(err)?
-                .join()
-                .map_err(err)?;
+            let operation = prepared.TranscodeAsync().map_err(err)?;
+            let exceeded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            if let Some(max) = max_bytes {
+                let staging = staging.clone();
+                let exceeded = exceeded.clone();
+                // shortcut: progress callbacks can overshoot the limit; use a bounded output stream for a hard cap.
+                operation.SetProgress(&windows_future::AsyncActionProgressHandler::new(move |action, _| {
+                    if fs::metadata(&staging).map_or(true, |metadata| metadata.len() > max) {
+                        if !exceeded.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            if let Some(action) = action.as_ref().cloned() {
+                                std::thread::spawn(move || { let _ = action.Cancel(); });
+                            }
+                        }
+                    }
+                    Ok(())
+                })).map_err(err)?;
+            }
+            let result = operation.join();
+            if exceeded.load(std::sync::atomic::Ordering::Relaxed)
+                || max_bytes.is_some_and(|max| fs::metadata(&staging).map_or(true, |metadata| metadata.len() > max)) {
+                return Err("Video oltre il limite di dimensione".into());
+            }
+            result.map_err(err)?;
             let info = inspect_file(&file)?;
             if info.duration_ms == 0
                 || info.width == 0

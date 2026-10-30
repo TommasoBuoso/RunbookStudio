@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import Recording from './Recording.svelte';
+  import Projects from './Projects.svelte';
   import Overlay from './Overlay.svelte';
   import Toolbar from './Toolbar.svelte';
   import AreaSelection from './AreaSelection.svelte';
@@ -54,7 +55,7 @@
   <Toolbar />
 {:else if view === 'monitor-number'}
   <div class="monitor-number" aria-label="Numero del monitor">{new URLSearchParams(location.search).get('number')}</div>
-{:else}
+{:else if view === 'sample'}
 <div class="application">
 <main>
   <h1>RunbookStudio</h1>
@@ -90,6 +91,15 @@
   <p>Ogni pubblicazione conserva una nuova copia con allegati propri. Nessuna pulizia automatica; chiudere questa finestra conserva le precedenti versioni.</p>
 </main>
 </div>
+{:else}
+  <div class="application">
+    <main class="authoring">
+      <h1>RunbookStudio</h1>
+      <Projects />
+      <details><summary>Registratore video</summary><Recording /></details>
+      <p><a href="?view=sample">Strumenti del catalogo campione</a></p>
+    </main>
+  </div>
 {/if}
 
 <style>
@@ -97,6 +107,7 @@
   .application { min-height: 100vh; background: #f4f6f9; }
   .monitor-number { height: 100vh; display: grid; place-items: center; background: #172b4d; color: white; font-size: 96px; font-weight: 700; box-shadow: inset 0 0 0 4px white; }
   main { max-width: 52rem; padding: 2rem; margin: auto; }
+  .authoring { max-width: 100rem; padding: 1rem; }
   button { font: inherit; padding: .8rem 1.2rem; cursor: pointer; }
   pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; background: white; padding: 1rem; }
   [role='alert'] { color: #a00000; }
