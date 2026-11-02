@@ -390,9 +390,6 @@ pub async fn start_recording(
             crate::overlay::wait_overlay_ready()?;
             crate::overlay::ensure_toolbar_excluded(&app)?;
             window.hide().map_err(|e| e.to_string())?;
-            session.output = Some(output.clone());
-            session.completed_duration = None;
-            session.failure = None;
             session.recorder.start(StartOptions { monitor_id: id, area, microphone }, output)
         })();
         if let Err(error) = result {

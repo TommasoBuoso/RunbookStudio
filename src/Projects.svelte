@@ -232,16 +232,8 @@
       if (project.id !== target.project || generation !== target.generation || edit !== target.edit) {
         throw new Error('Destinazione UI cambiata: cattura conservata nel progetto di origine; riaprirlo');
       }
-      project = result;
       selected = target.step;
-      busy = false;
-      changed();
-      // Native insertion already saved this exact revision; retain the normal content undo checkpoint.
-      clearTimeout(timer);
-      dirty = false;
-      sessionStorage.removeItem(localKey);
-      protectClose(false);
-      recovery = { available: false, conflict: false };
+      finishMedia(result);
     } catch (cause) { error = String(cause); }
     finally { captureRunning = false; await closeCapture(); }
   }
@@ -295,15 +287,20 @@
 
   function finishVideo(result: Project, target: ImageTarget) {
     if (result.id !== target.project || !videoCurrent(target)) throw new Error('Destinazione modificata: video conservato nel progetto di origine; riaprirlo o recuperare la bozza');
+    finishMedia(result);
+    focusBlock(target.index, 1, true);
+  }
+
+  function finishMedia(result: Project) {
     project = result;
     busy = false;
     changed();
+    // Native insertion already saved this revision; keep the content undo checkpoint, not another autosave.
     clearTimeout(timer);
     dirty = false;
     sessionStorage.removeItem(localKey);
     protectClose(false);
     recovery = { available: false, conflict: false };
-    focusBlock(target.index, 1, true);
   }
 
   async function importVideo(file: File | undefined, target: ImageTarget | null) {

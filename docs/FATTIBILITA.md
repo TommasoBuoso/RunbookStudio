@@ -1,4 +1,6 @@
-# Fattibilità tecnica — ricerca documentale
+# Fattibilità tecnica — ricerca documentale storica
+
+Ricerca precedente all’implementazione, conservata con le fonti originali. Proposte e prove mancanti riportate sotto valgono per quella fase; per l’implementazione vedere [architettura e limiti attuali](ARCHITETTURA.md), per gli esiti successivi il [rapporto di validazione](VALIDAZIONE-AUTONOMA-22.md).
 
 ## Esito e confini della verifica
 

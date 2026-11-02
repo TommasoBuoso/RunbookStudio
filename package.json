@@ -11,7 +11,8 @@
     "build": "bun run check && vite build",
     "tauri": "tauri",
     "test:ui": "bun run build && cargo build --locked -p runbook-publisher --examples && playwright test",
-    "test": "bun test src/annotations.test.ts src/area-selection.test.ts src/editor-document.test.ts && cargo test --locked --workspace"
+    "test:unit": "bun test src/annotations.test.ts src/area-selection.test.ts src/editor-document.test.ts",
+    "test": "bun run test:unit && cargo test --locked --workspace"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

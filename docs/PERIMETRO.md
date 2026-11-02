@@ -1,6 +1,6 @@
 # Perimetro della prima versione
 
-Stato: confermato dall'utente nell'intervista iniziale. Questo documento registra il perimetro approvato, non una proposta di funzionalità aggiuntive. Le scelte tecniche non risolte sono in [PROGETTAZIONE-TECNICA.md](PROGETTAZIONE-TECNICA.md).
+Stato: confermato dall'utente nell'intervista iniziale. Questo documento registra il perimetro approvato, non una proposta di funzionalità aggiuntive. Il testo conserva il perimetro e le questioni dell’intervista iniziale; implementazione e limiti correnti sono in [ARCHITETTURA.md](ARCHITETTURA.md), la [progettazione iniziale](PROGETTAZIONE-TECNICA.md) è storica.
 
 ## Obiettivo e destinatari
 
@@ -89,4 +89,4 @@ Il contenuto operativo essenziale è sempre leggibile nel testo: comandi, percor
 7. Una modifica richiede nuova verifica e non sostituisce prematuramente l'ultima versione pubblicata verificata.
 8. Il caso IP21 rappresenta condizioni di arresto, controlli intermedi e passaggio a una seconda guida senza automatizzare operazioni rischiose.
 
-Questi criteri sono concordati ma non ancora testati. Prestazioni, limiti di dimensione/durata e matrice dei sistemi supportati non sono stati fissati.
+Questi criteri sono stati concordati nell’intervista iniziale. Gli esiti successivi sono nel [rapporto di validazione #22–#23](VALIDAZIONE-AUTONOMA-22.md); limiti implementati e confini del supporto sono in [ARCHITETTURA.md](ARCHITETTURA.md). Il collaudo degli ambienti provati non certifica ogni configurazione.

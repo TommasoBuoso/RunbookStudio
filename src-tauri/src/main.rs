@@ -8,54 +8,6 @@ mod recording;
 mod recording_recovery;
 mod projects;
 
-static SAMPLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn sample_catalog(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("pubblicazioni")
-        .join("catalogo"))
-}
-
-#[tauri::command]
-async fn publish_sample(app: tauri::AppHandle) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = SAMPLE_LOCK.lock().map_err(|e| e.to_string())?;
-        let source = app
-            .path()
-            .resource_dir()
-            .map_err(|e| e.to_string())?
-            .join("fixtures");
-        let catalog = sample_catalog(&app)?;
-        std::fs::create_dir_all(catalog.parent().ok_or("Cartella padre mancante")?)
-            .map_err(|e| e.to_string())?;
-        runbook_publisher::recover_catalog(&catalog)?;
-        for fixture in ["sample", "linked-sample"] {
-            runbook_publisher::publish_to_catalog(&source.join(fixture), &catalog)
-                .map_err(|error| format!("{error}. Catalogo locale: {}", catalog.display()))?;
-        }
-        Ok(catalog.join("index.html").display().to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn cleanup_sample(app: tauri::AppHandle, confirmed: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = SAMPLE_LOCK.lock().map_err(|e| e.to_string())?;
-        let catalog = sample_catalog(&app)?;
-        for guide in ["offline-sample", "cartella-completa"] {
-            runbook_publisher::cleanup_previous(&catalog, guide, confirmed)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
 #[cfg(windows)]
 fn require_webview2() {
     if !matches!(tauri::webview_version(), Ok(version) if !version.trim().is_empty()) {
@@ -135,8 +87,6 @@ fn main() {
             projects::retry_publication,
             projects::withdraw_project,
             projects::cleanup_project_publications,
-            publish_sample,
-            cleanup_sample,
             area_selection::select_recording_area,
             area_selection::finish_area_selection,
             recording_recovery::recording_recovery,

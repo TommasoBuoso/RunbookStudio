@@ -1,6 +1,8 @@
-# Progettazione tecnica — questioni aperte
+# Progettazione tecnica iniziale — documento storico
 
-Stato: progettazione in corso. Stack approvato: Rust + Tauri + Svelte + TypeScript + Vite, con Bun come tooling di sviluppo; persistenza approvata in file JSON e allegati, schema dettagliato ancora aperto. Il [perimetro](PERIMETRO.md) è confermato e non viene ampliato da questo elenco.
+Documento conservato come traccia delle decisioni e delle domande iniziali. I riferimenti a scelte o prove «ancora aperte» descrivono quella fase, non lo stato corrente: vedere [architettura e limiti attuali](ARCHITETTURA.md) e [rapporto di validazione](VALIDAZIONE-AUTONOMA-22.md).
+
+Stato all’epoca: progettazione in corso. Stack approvato: Rust + Tauri + Svelte + TypeScript + Vite, con Bun come tooling di sviluppo; persistenza approvata in file JSON e allegati, schema dettagliato ancora aperto. Il [perimetro](PERIMETRO.md) è confermato e non viene ampliato da questo elenco.
 
 ## Decisioni confermate nella progettazione
 

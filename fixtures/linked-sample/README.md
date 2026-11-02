@@ -6,4 +6,4 @@ Pubblicare prima `fixtures/sample`, poi questa guida nello stesso catalogo. Il b
 
 Il titolo non determina il percorso. Per trasferire i collegamenti interguida serve l’intero catalogo. La singola versione HTML con le sue risorse resta leggibile isolatamente; non include le altre guide.
 
-L’esempio `cargo run --locked -p runbook-publisher --example publish_sample` e il pulsante desktop pubblicano entrambe le fixture, senza editor o pulizia automatica delle versioni.
+L’esempio `cargo run --locked -p runbook-publisher --example publish_sample` pubblica entrambe le fixture, senza editor o pulizia automatica delle versioni. Le fixture sono strumenti di sviluppo e test, non risorse dell’app distribuita.

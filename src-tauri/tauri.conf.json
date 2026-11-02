@@ -23,7 +23,6 @@
   },
   "bundle": {
     "active": false,
-    "resources": {"../fixtures/": "fixtures/"},
     "windows": {"webviewInstallMode": {"type": "skip"}}
   }
 }

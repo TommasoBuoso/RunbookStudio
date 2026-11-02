@@ -40,8 +40,8 @@ jobs:
           if (!(Test-Path (Join-Path $env:windir 'System32/cldapi.dll'))) {
             throw 'Runner needs the Windows Cloud Files API (cldapi.dll)'
           }
-      - name: Test annotation and area-selection behavior
-        run: bun test src/annotations.test.ts src/area-selection.test.ts
+      - name: Test frontend unit behavior
+        run: bun run test:unit
       - name: Install Edge for observable UI and offline reader tests
         run: ./node_modules/.bin/playwright install msedge
       - name: Test production UI and real offline publications
@@ -66,17 +66,8 @@ jobs:
           git diff --exit-code -- Cargo.lock bun.lock
           if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
           if (!(Test-Path target/debug/runbook-studio.exe)) { throw 'Executable missing' }
-          Get-ChildItem fixtures -File -Recurse | ForEach-Object {
-            $relative = Resolve-Path -Relative $_.FullName
-            $copy = Join-Path target/debug $relative
-            if (!(Test-Path $copy)) { throw "Resource missing: $relative" }
-            if ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $copy).Hash) {
-              throw "Resource changed: $relative"
-            }
-          }
           New-Item -ItemType Directory windows-sample | Out-Null
           Copy-Item target/debug/runbook-studio.exe windows-sample/
-          Copy-Item target/debug/fixtures windows-sample/fixtures -Recurse
       - uses: actions/upload-artifact@v4
         with:
           name: runbook-studio-windows-x64-debug

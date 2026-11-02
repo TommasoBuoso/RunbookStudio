@@ -38,5 +38,5 @@ export type Project = {
   steps: { id: string; title: string; blocks: Block[]; expected: string; alternative: string | null; error_path?: Target | null }[];
 };
 export type ProjectSummary = { id: string; title: string; error: string | null; recovery: boolean };
-export type PublicationStatus = { coherence_review?: string[]; previous_versions?: boolean; withdrawn: boolean | null; verified: boolean; published: boolean; error: string | null; path: string | null };
+export type PublicationStatus = { withdrawn: boolean | null; verified: boolean; published: boolean; error: string | null; path: string | null };
 export type ArchiveView = { root: string; projects: ProjectSummary[] };

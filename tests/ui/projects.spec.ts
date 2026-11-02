@@ -14,7 +14,8 @@ function publicationDialog(page: Page) {
 
 async function expectPublished(page: Page) {
   await expect(publicationDialog(page)).not.toBeVisible();
-  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('project_publication_status'))).toMatchObject({ verified: true, published: true, withdrawn: false });
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 }
 
 async function publicationCalls(page: Page) {
@@ -150,8 +151,7 @@ test.beforeEach(async ({ page }) => {
     let failVideoSource = false;
     const statuses = new Map<string, any>();
     const publicationInvocations: { command: string; args: any }[] = [];
-    const publicationCounts = new Map<string, number>();
-    let publishedCallers: string[] = [];
+    let readinessBlockers: string[] = JSON.parse(sessionStorage.getItem('mock-readiness') || '["Contenuto incompleto"]');
     let failPublication = false;
     let pausePublication = false;
     let releasePublication: (() => void) | undefined;
@@ -161,7 +161,7 @@ test.beforeEach(async ({ page }) => {
     (window as any).__TAURI_INTERNALS__ = {
       invoke: async (command: string, args: any, options: any) => {
         if (command === 'test_publication_calls') return structuredClone(publicationInvocations);
-        if (['confirm_and_publish', 'retry_publication', 'withdraw_project'].includes(command)) publicationInvocations.push({ command, args: structuredClone(args) });
+        if (['confirm_and_publish', 'retry_publication', 'withdraw_project', 'cleanup_project_publications', 'publish_sample', 'cleanup_sample'].includes(command)) publicationInvocations.push({ command, args: structuredClone(args) });
         if (command === 'set_project_dirty') return (window as any).__nativeSetProjectDirty(args);
         if (command === 'test_can_close') return !['recording', 'paused', 'finalizing'].includes(recording.phase) && await (window as any).__nativeCanClose();
         if (command === 'recording_status') return structuredClone(recording);
@@ -312,26 +312,17 @@ test.beforeEach(async ({ page }) => {
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
         if (command === 'guide_options') return destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [];
         if (command === 'project_publication_status') return structuredClone(statuses.get(opened) || emptyStatus());
-        if (command === 'publication_readiness') {
-          const p = projects.get(opened);
-          const blockers = !args.verifier || p.authors.includes(args.verifier) ? ['Verificatore diverso da tutti gli autori']
-            : !args.date ? ['Data verifica valida richiesta']
-            : !p.title || !p.authors.length || !p.maintainer || !p.steps.length || p.steps.some((s: any) => s.blocks.some((b: any) => b.type === 'command' ? !b.label.trim() || !b.text.trim() : b.type === 'warning' && !b.text.trim())) ? ['Contenuto incompleto'] : [];
-          return { blockers, warnings: [] };
-        }
+        if (command === 'test_readiness') { readinessBlockers = args.blockers; sessionStorage.setItem('mock-readiness', JSON.stringify(readinessBlockers)); return; }
+        if (command === 'publication_readiness') return { blockers: [...readinessBlockers], warnings: [] };
         if (command === 'test_publication') { failPublication = args.fail; pausePublication = args.pause; return; }
         if (command === 'test_release_publication') { releasePublication?.(); return; }
         if (command === 'confirm_and_publish' || command === 'retry_publication') {
           const p = projects.get(opened);
           if (command === 'confirm_and_publish') {
-            if (!args.independentlyTested || p.authors.includes(args.verifier)) throw new Error('Prova indipendente richiesta');
             p.verification = { revision: p.revision, verifier: args.verifier, date: args.date };
           }
           if (pausePublication) await new Promise<void>(resolve => releasePublication = resolve);
           const status = { verified: true, published: !failPublication, withdrawn: failPublication ? statuses.get(opened)?.withdrawn ?? null : false, error: failPublication ? 'Destinazione non scrivibile' : null, path: failPublication ? null : 'C:\\Archivio\\pubblicato\\catalogo\\index.html' };
-          if (!failPublication) publicationCounts.set(opened, (publicationCounts.get(opened) || 0) + 1);
-          (status as any).previous_versions = (publicationCounts.get(opened) || 0) > 1;
-          (status as any).coherence_review = failPublication ? [] : publishedCallers;
           statuses.set(opened, status);
           return { project: structuredClone(p), status };
         }
@@ -343,9 +334,7 @@ test.beforeEach(async ({ page }) => {
           statuses.set(opened, status);
           return structuredClone(status);
         }
-        if (command === 'cleanup_project_publications') { publicationCounts.set(opened, 1); statuses.get(opened).previous_versions = false; return; }
-        if (command === 'test_publication_count') return publicationCounts.get(opened) || 0;
-        if (command === 'test_published_callers') { publishedCallers = ['Guida A (guida-a)']; return; }
+        if (command === 'cleanup_project_publications') return;
         if (command === 'test_damage_catalog') { statuses.set(opened, { ...statuses.get(opened), published: false, path: null, error: 'Pubblicazione non disponibile: catalogo non valido' }); return; }
         if (command === 'test_hold_save') { holdSave = true; return; }
         if (command === 'test_release_save') { holdSave = false; releaseSave?.(); return; }
@@ -379,6 +368,16 @@ test.beforeEach(async ({ page }) => {
     };
   });
   await page.goto('/');
+});
+
+test('removed sample route opens normal projects without demo actions or IPC', async ({ page }) => {
+  await page.goto('/?view=sample');
+  await expect(page.getByRole('heading', { name: 'RunbookStudio', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /campione|sample/i })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await expect(page.getByLabel('Editor guida', { exact: true })).toBeVisible();
+  expect(await publicationCalls(page)).toEqual([]);
 });
 
 test('dark mode covers the app and editor, persists and switches back', async ({ page }) => {
@@ -1190,6 +1189,7 @@ test('accessible subheadings, lists, links and editable simple table survive reo
 
 test('rich text typing groups undo and formatting after publication creates an unverified draft', async ({ page }) => {
   await publishable(page);
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: ['Contenuto incompleto'] }));
   const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
   await editor.press('ControlOrMeta+a');
   await editor.press('ControlOrMeta+b');
@@ -1381,21 +1381,14 @@ test('resize all panels, toggle independently, and selected step actually scroll
 
 test('confirm independent verification once, read-only while publishing, retry after reopen', async ({ page }) => {
   await page.clock.install();
-  await page.getByRole('button', { name: 'Scegli archivio' }).click();
-  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
-  await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Pubblicabile');
-  await page.getByLabel('Autori (separati da virgola)').fill('mario, anna');
-  await page.getByLabel('Responsabile manutenzione').fill('collega');
-  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
-  await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
-  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await preparePublication(page, 'Pubblicabile');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: ['Verificatore diverso da tutti gli autori'] }));
   await page.getByLabel('Verificatore', { exact: true }).fill('anna');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   const confirm = page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true });
   await expect(confirm).toBeDisabled();
-  await expect(publicationDialog(page).getByText('Verificatore diverso da tutti gli autori', { exact: true })).toHaveCount(0);
+  await expect(confirm).toHaveAttribute('title', 'Verificatore diverso da tutti gli autori');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: [] }));
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await expect(confirm).toBeEnabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication', { fail: true, pause: true }));
@@ -1447,19 +1440,8 @@ test('confirm independent verification once, read-only while publishing, retry a
 });
 
 for (const fail of [false, true]) test(`undo after ${fail ? 'failed' : 'successful'} confirmation keeps authoritative metadata and creates a draft`, async ({ page }) => {
-  await page.getByRole('button', { name: 'Scegli archivio' }).click();
-  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
-  await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Verifica e annulla');
-  await page.getByLabel('Autori (separati da virgola)').fill('mario');
-  await page.getByLabel('Responsabile manutenzione').fill('collega');
-  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
+  await preparePublication(page, 'Verifica e annulla');
   const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
-  await editor.fill('Apri la console');
-  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await page.getByLabel('Verificatore', { exact: true }).fill('collega');
-  await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
   const confirm = page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true });
   await expect(confirm).toBeEnabled();
   await page.evaluate(fail => (window as any).__TAURI_INTERNALS__.invoke('test_publication', { fail, pause: false }), fail);
@@ -1487,18 +1469,7 @@ for (const fail of [false, true]) test(`undo after ${fail ? 'failed' : 'successf
 });
 
 test('manual withdrawal requires consent, shows errors in editor, survives reopen and allows republication', async ({ page }) => {
-  await page.getByRole('button', { name: 'Scegli archivio' }).click();
-  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
-  await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Da ritirare');
-  await page.getByLabel('Autori (separati da virgola)').fill('mario');
-  await page.getByLabel('Responsabile manutenzione').fill('collega');
-  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
-  await page.getByLabel('Azione testuale 1', { exact: true }).fill('Apri la console');
-  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await page.getByLabel('Verificatore', { exact: true }).fill('collega');
-  await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
+  await preparePublication(page, 'Da ritirare');
   const confirm = page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true });
   const withdraw = page.getByRole('button', { name: 'Ritira guida', exact: true });
   await expect(withdraw).toBeDisabled();
@@ -1515,7 +1486,7 @@ test('manual withdrawal requires consent, shows errors in editor, survives reope
   await withdraw.click();
   await expect(publicationDialog(page)).not.toBeVisible();
   await expect(page.getByRole('alert')).toContainText('Riferimenti entranti: altra-guida');
-  await expectPublished(page);
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await expect(withdraw).toBeEnabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_withdrawal_blocked', { blocked: false }));
@@ -1547,11 +1518,12 @@ test('manual withdrawal requires consent, shows errors in editor, survives reope
   await expect(withdraw).toBeEnabled();
 });
 
-async function publishable(page: import('@playwright/test').Page) {
+async function preparePublication(page: Page, title: string) {
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: [] }));
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Revisioni');
+  await page.getByLabel('Titolo guida', { exact: true }).fill(title);
   await page.getByLabel('Autori (separati da virgola)').fill('mario');
   await page.getByLabel('Responsabile manutenzione').fill('collega');
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Controlla');
@@ -1560,12 +1532,17 @@ async function publishable(page: import('@playwright/test').Page) {
   await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
   await page.getByLabel('Verificatore', { exact: true }).fill('collega');
   await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
+}
+
+async function publishable(page: Page) {
+  await preparePublication(page, 'Revisioni');
   await page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true }).click();
   await expectPublished(page);
 }
 
 test('new operational blocks invalidate verification while incomplete drafts still reopen', async ({ page }) => {
   await publishable(page);
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: ['Contenuto incompleto'] }));
   await insert(page, 'command', 0, false);
   await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toHaveCount(0);
@@ -1589,9 +1566,9 @@ test('new operational blocks invalidate verification while incomplete drafts sti
   await insert(page, 'warning', 0, false);
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await expect(publicationDialog(page).getByRole('checkbox')).toHaveCount(0);
   await expect(confirm).toBeDisabled();
   await publicationDialog(page).press('Escape');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: [] }));
   await page.getByLabel('Testo avviso 1', { exact: true }).fill('Non eseguire senza verifica');
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
@@ -1607,7 +1584,6 @@ test('new operational blocks invalidate verification while incomplete drafts sti
   await expect(page.getByText('Pubblicata localmente', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await expect(publicationDialog(page).getByRole('checkbox')).toHaveCount(0);
   await expect(confirm).toBeEnabled();
 });
 
@@ -1626,7 +1602,7 @@ test('unavailable publication on reopen retains verification and offers retry', 
   expect((await publicationCalls(page)).at(-1)).toEqual({ command: 'retry_publication', args: {} });
 });
 
-test('replacement preserves versions without a prompt; separate cleanup warns about OneDrive', async ({ page }) => {
+test('replacement publishes without a version prompt; separate cleanup warns about OneDrive', async ({ page }) => {
   await publishable(page);
   await openMetadata(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Nuova revisione');
@@ -1638,7 +1614,7 @@ test('replacement preserves versions without a prompt; separate cleanup warns ab
   await expect(dialog.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toHaveCount(0);
   await expect(page.getByRole('region', { name: 'Versioni precedenti', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^(Conserva|Elimina) versioni precedenti/ })).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(2);
+  expect((await publicationCalls(page)).map((call: any) => call.command)).toEqual(['confirm_and_publish', 'confirm_and_publish']);
   let warning = '';
   page.once('dialog', dialog => { warning = dialog.message(); return dialog.dismiss(); });
   await page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true }).click();
@@ -1648,10 +1624,10 @@ test('replacement preserves versions without a prompt; separate cleanup warns ab
   expect(warning).toMatch(/recupero/);
   expect(warning).toMatch(/non \u00e8 un backup/);
   expect(warning).toMatch(/sorgenti/);
-  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(2);
+  expect((await publicationCalls(page)).map((call: any) => call.command)).toEqual(['confirm_and_publish', 'confirm_and_publish']);
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_publication_count'))).toBe(1);
+  await expect.poll(async () => (await publicationCalls(page)).at(-1)).toEqual({ command: 'cleanup_project_publications', args: { confirmed: true } });
 });
 
 test('legacy error path can move and delete without losing its destination on undo', async ({ page }) => {
@@ -1785,22 +1761,6 @@ test('choice destinations retain identity through rename, deletion confirmation,
   await expect(choice.getByLabel('Alternativa 1 — destinazione', { exact: true })).toContainText('Rinominato');
   await expect(page.getByLabel('Percorso di errore — destinazione', { exact: true })).toHaveValue('soccorso');
 });
-
-test('republishing preserves coherence review data without adding dialog text', async ({ page }) => {
-  await publishable(page);
-  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_published_callers'));
-  await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida B aggiornata');
-  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true }).click();
-  await expectPublished(page);
-  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('project_publication_status'))).toMatchObject({ coherence_review: ['Guida A (guida-a)'] });
-  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
-  await expect(publicationDialog(page).getByRole('region', { name: 'Coerenza delle guide collegate', exact: true })).toHaveCount(0);
-  await expect(publicationDialog(page).getByText('Guida A (guida-a)', { exact: true })).toHaveCount(0);
-});
-
 
 test('video file imports at chosen position, plays, trims, reorders, undoes and reopens', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
