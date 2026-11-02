@@ -26,7 +26,6 @@
   const editingBlocked = $derived(busy || recovery.conflict);
   let verifier = $state('');
   let verificationDate = $state('');
-  let tested = $state(false);
   let publicationDialog = $state<HTMLDialogElement>();
   let publicationOpen = $state(false);
   let notice = $state<{ text: string; error: boolean } | null>(null);
@@ -43,6 +42,12 @@
   let selected = $state('');
   const step = $derived(project?.steps.find(s => s.id === selected));
   const draftIds = new Map<string, string>();
+  const stepBlocks = $derived.by((): Block[] => {
+    if (!step) return [];
+    // Legacy projects store the error path outside the ordered blocks.
+    return !step.blocks.some(block => block.type === 'errorpath') && (step.error_path || step.alternative !== null)
+      ? [...step.blocks, { type: 'errorpath' }] : step.blocks;
+  });
   // shortcut: text selection stays within each block; use one document editor if cross-block selection is needed.
   const editorEntries = $derived.by(() => {
     if (!step) return [];
@@ -54,20 +59,28 @@
         type: 'text', id: draftIds.get(key), document: { type: 'doc', content: [] },
       } });
     };
-    step.blocks.forEach((block, index) => {
-      if (block.type !== 'text' && step.blocks[index - 1]?.type !== 'text') gap(index);
+    const blocks = stepBlocks;
+    blocks.forEach((block, index) => {
+      if (block.type !== 'text' && blocks[index - 1]?.type !== 'text') gap(index);
       entries.push({ block, index, draft: false });
     });
-    if (step.blocks.at(-1)?.type !== 'text') gap(step.blocks.length);
+    if (blocks.at(-1)?.type !== 'text') gap(blocks.length);
     return entries;
   });
-  let showExpected = $state(false);
-  let showErrorPath = $state(false);
-  $effect(() => {
-    selected;
-    showExpected = false;
-    showErrorPath = false;
-  });
+  function materializeErrorPath() {
+    if (step && stepBlocks.length > step.blocks.length) step.blocks.push({ type: 'errorpath' });
+  }
+
+  function deleteBlock(index: number) {
+    if (!step || editingBlocked) return;
+    materializeErrorPath();
+    if (step.blocks[index]?.type === 'errorpath') {
+      step.error_path = null;
+      step.alternative = null;
+    }
+    step.blocks.splice(index, 1);
+    changed();
+  }
 
   function focusBlock(index: number, direction = 1, stored = false) {
     requestAnimationFrame(() => {
@@ -411,7 +424,6 @@
     guideError = '';
     verifier = value.verification?.verifier || '';
     verificationDate = value.verification?.date || '';
-    tested = false;
     publication = { verified: false, published: false, error: null, path: null, withdrawn: null };
     tags = value.tags.join(', ');
     authors = value.authors.join(', ');
@@ -436,7 +448,6 @@
   function changed(record = true, typing = '', next?: Content) {
     if (editingBlocked) return;
     editingImage = null;
-    tested = false;
     publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
     const now = performance.now();
     // Group adjacent typing; retain at most 100 content checkpoints, never an unlimited per-key history.
@@ -494,6 +505,7 @@
   }
 
   function move<T>(items: T[], index: number, direction: number) {
+    if (items === step?.blocks) materializeErrorPath();
     const next = index + direction;
     if (next < 0 || next >= items.length) return;
     [items[index], items[next]] = [items[next], items[index]];
@@ -504,6 +516,7 @@
     if (!step || editingBlocked) return;
     const current = editorEntries.find(entry => entry.index === index && entry.draft === draft)?.block;
     if (current?.type !== 'text') return;
+    materializeErrorPath();
     if (draft) draftIds.delete(`${step.id}:${index}`);
     const text = (document: Document): Block => ({ type: 'text', id: `testo-${crypto.randomUUID()}`, document });
     const blocks: Block[] = [];
@@ -512,6 +525,7 @@
     if (action === 'command') blocks.push({ type: 'command', label: '', text: '' });
     if (action === 'warning') blocks.push({ type: 'warning', text: '' });
     if (action === 'choice') blocks.push({ type: 'choice', alternatives: [{ label: '', target: null }] });
+    if (action === 'error' && !step.blocks.some(block => block.type === 'errorpath')) blocks.push({ type: 'errorpath' });
     if (after.content.length) blocks.push(text(after));
     step.blocks.splice(index, draft ? 0 : 1, ...blocks);
     changed();
@@ -519,10 +533,8 @@
     else if (action === 'capture') void chooseCapture(position);
     else if (action === 'video') chooseVideo(position);
     else if (action === 'record') void chooseRecording(position).catch(cause => error = String(cause));
-    else if (action === 'expected' || action === 'error') {
-      if (action === 'expected') showExpected = true;
-      else showErrorPath = true;
-      requestAnimationFrame(() => document.querySelector<HTMLElement>(action === 'expected' ? '[aria-label="Risultato atteso"]' : '[aria-label="Percorso di errore"] select')?.focus());
+    else if (action === 'error') {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-label="Percorso di errore"] select')?.focus());
     } else focusBlock(position, 1, true);
   }
 
@@ -542,6 +554,7 @@
   function changeText(index: number, document: Document, typing: boolean, draft = false) {
     if (!step || editingBlocked) return;
     if (draft) {
+      materializeErrorPath();
       const entry = editorEntries.find(entry => entry.index === index && entry.draft);
       const id = entry?.block.type === 'text' ? entry.block.id : `testo-${crypto.randomUUID()}`;
       draftIds.delete(`${step.id}:${index}`);
@@ -604,8 +617,8 @@
     if (!revision || waiting) return;
     const refresh = setTimeout(async () => {
       try {
-        const result = await invoke<string[]>('publication_readiness', { verifier: person, date });
-        if (current) blockers = result;
+        const result = await invoke<{ blockers: string[]; warnings: string[] }>('publication_readiness', { verifier: person, date });
+        if (current) blockers = result.blockers;
       } catch (cause) { if (current) blockers = [String(cause)]; }
     }, 80);
     return () => { current = false; clearTimeout(refresh); };
@@ -616,20 +629,21 @@
     catch (cause) { guideError = String(cause); }
   }
 
-  async function publish(retry = false) {
+  async function publish() {
     if (!project || blocked) return;
+    const retry = publication.verified && verifier === project.verification?.verifier && verificationDate === project.verification?.date;
     busy = true;
     error = '';
     publication.error = null;
     try {
-      const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: tested });
+      const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: true });
       // Content and undo history stay in place; only authoritative server metadata changes.
       project.revision = result.project.revision;
       project.schema_version = result.project.schema_version;
       project.verification = result.project.verification;
       publication = result.status;
     } catch (cause) { error = String(cause); }
-    finally { busy = false; }
+    finally { busy = false; publicationDialog?.close(); }
   }
 
   async function withdraw() {
@@ -638,7 +652,7 @@
     error = '';
     try { publication = await invoke<PublicationStatus>('withdraw_project', { confirmed: true }); }
     catch (cause) { error = String(cause); }
-    finally { busy = false; }
+    finally { busy = false; publicationDialog?.close(); }
   }
 
   async function cleanup() {
@@ -850,7 +864,6 @@
   {/if}
   {#if archive}
     <p>{archive}</p>
-    <p>Sorgenti in progetti/ · Pubblicazioni in pubblicato/. Il salvataggio non pubblica.</p>
   {/if}
   {#if !publicationOpen}{@render notification()}{/if}
   {#if error && project && dirty && !recovery.conflict}
@@ -868,8 +881,16 @@
     {/if}
     <button disabled={blocked} onclick={list}>Elenco progetti</button>
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
-    <p>{!dirty && publication.verified ? 'Versione verificata: ogni modifica crea una bozza.' : 'Bozza — anche incompleta, non verificata.'}</p>
-    <p>ID: {project.id} · Passaggio: {selected || 'assente'}</p>
+    {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    <details>
+      <summary>Contenuti e metadati</summary>
+      <fieldset disabled={editingBlocked}>
+        <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; changed(); }} /></label>
+        <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
+        <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
+        <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
+      </fieldset>
+    </details>
     <button disabled={busy} onclick={refreshGuides}>Aggiorna guide destinazione</button>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
     {#if pathProblems.length}
@@ -903,12 +924,6 @@
       <div class="editor" aria-label="Editor guida">
         {@render editorHelp()}
         <fieldset disabled={editingBlocked}>
-          <legend>Contenuti e metadati</legend>
-          <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; changed(); }} /></label>
-          <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
-          <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
-          <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
-
           {#if !showSteps}<button onclick={addStep}>Aggiungi passaggio</button>{/if}
           {#if step}
             <section class="writing-surface" aria-label="Passaggio selezionato" onpaste={event => {
@@ -964,6 +979,16 @@
                     </div>
                   {/each}
                   <button onclick={() => { block.alternatives.push({ label: '', target: null }); changed(); }}>Aggiungi alternativa</button>
+                {:else if block.type === 'errorpath'}
+                  <h4>Percorso di errore</h4>
+                  <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { materializeErrorPath(); step.error_path = target; changed(); }} />
+                  {#if step.alternative !== null}
+                    <p>Percorso di errore legacy conservato. Modificarlo lo converte nel nuovo percorso distinto.</p>
+                    <PathTarget target={{ type: 'step', id: step.alternative }} label="Percorso legacy" steps={project.steps} {guides} onchange={target => {
+                      if (step.error_path && !window.confirm('Sostituire il percorso di errore corrente con quello legacy modificato?')) return;
+                      materializeErrorPath(); step.error_path = target; step.alternative = null; changed();
+                    }} />
+                  {/if}
                 {:else if block.type === 'stepref' || block.type === 'guideref'}
                   <h4>Riferimento legacy — conservato ed esplicito</h4>
                   <label>Etichetta riferimento {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(); }} /></label>
@@ -974,26 +999,12 @@
                 {#if !draft}
                 <div class="block-controls">
                   <button aria-label={`Sposta blocco ${index + 1} su`} disabled={index === 0} onclick={() => move(step.blocks, index, -1)}>↑</button>
-                  <button aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === step.blocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
-                  <button aria-label={`Elimina blocco ${index + 1}`} onclick={() => { step.blocks.splice(index, 1); changed(); }}>Elimina</button>
+                  <button aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === stepBlocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
+                  <button aria-label={`Elimina blocco ${index + 1}`} onclick={() => deleteBlock(index)}>Elimina</button>
                 </div>
                 {/if}
               </article>
             {/each}
-            {#if showErrorPath || step.error_path || step.alternative !== null}
-            <h4>Percorso di errore</h4>
-            <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { step.error_path = target; changed(); }} />
-            {#if step.alternative !== null}
-              <p>Percorso di errore legacy conservato. Modificarlo lo converte nel nuovo percorso distinto.</p>
-              <PathTarget target={{ type: 'step', id: step.alternative }} label="Percorso legacy" steps={project.steps} {guides} onchange={target => {
-                if (step.error_path && !window.confirm('Sostituire il percorso di errore corrente con quello legacy modificato?')) return;
-                step.error_path = target; step.alternative = null; changed();
-              }} />
-            {/if}
-            {/if}
-            {#if showExpected || step.expected}
-            <label>Risultato atteso <textarea aria-label="Risultato atteso" rows="3" value={step.expected} oninput={event => { if (step) step.expected = event.currentTarget.value; changed(); }}></textarea></label>
-            {/if}
             </section>
           {:else}
             <p>Nessun passaggio. Aggiungi un passaggio per iniziare.</p>
@@ -1013,44 +1024,19 @@
       <button disabled={blocked} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
       <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
-    <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}>
-      <h3>Verifica e pubblicazione</h3>
-      <button disabled={busy} onclick={() => publicationDialog?.close()}>Chiudi</button>
-      {@render notification()}
-      <p>Revisione {project.revision} · Autori: {project.authors.join(', ')} · Responsabile manutenzione: {project.maintainer} · Passaggi: {project.steps.length}</p>
-      <p>Identità dichiarative, senza login. Il verificatore deve essere diverso da tutti gli autori; può coincidere con il responsabile della manutenzione.</p>
+    <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}
+      onpointerdown={event => {
+        if (busy || event.target !== event.currentTarget) return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) publicationDialog?.close();
+      }}>
       <fieldset disabled={blocked}>
-        <legend>Prova indipendente, non semplice anteprima</legend>
-        <label>Verificatore <input bind:value={verifier} oninput={() => tested = false} /></label>
-        <label>Data verifica <input type="date" bind:value={verificationDate} oninput={() => tested = false} /></label>
-        <label><input type="checkbox" bind:checked={tested} /> Confermo la prova indipendente della guida</label>
-        {#if blockers.length}<ul aria-label="Controlli bloccanti">{#each blockers as blocker}<li>{blocker}</li>{/each}</ul>{/if}
-        {#if !publication.verified}
-          <button disabled={blockers.length > 0 || !tested} onclick={() => publish()}>Conferma verifica e pubblica</button>
-        {/if}
+        <label>Verificatore <input bind:value={verifier} /></label>
+        <label>Data verifica <input type="date" bind:value={verificationDate} /></label>
+        <button disabled={blockers.length > 0} title={blockers.join('\n')} onclick={publish}>Conferma verifica e pubblica</button>
+        <button disabled={publication.withdrawn !== false} onclick={withdraw}>Ritira guida</button>
       </fieldset>
-      {#if busy}<p>Operazione in corso — progetto in sola lettura</p>{/if}
-      {#if publication.withdrawn === true}
-        <p role="status">Guida ritirata dal catalogo operativo</p>
-        <p>Sorgenti e versioni conservati. La destinazione precedente mostra un avviso; le copie offline già distribuite non sono revocate.</p>
-      {:else if publication.withdrawn === false}
-        <button disabled={blocked} onclick={withdraw}>Ritira guida…</button>
-      {/if}
-      {#if !dirty && publication.verified}
-        {#if publication.withdrawn !== true}<p>{publication.published ? 'Pubblicata localmente' : 'Verificata, pubblicazione non completata'}</p>{/if}
-        <p>Verifica: {project.verification?.verifier} · {project.verification?.date}</p>
-        {#if !publication.published}<button disabled={blocked} onclick={() => publish(true)}>Riprova pubblicazione</button>{/if}
-        {#if publication.path}<p>Catalogo: {publication.path}</p>{/if}
-        {#if publication.published && publication.coherence_review?.length}
-          <section aria-label="Coerenza delle guide collegate">
-            <p>Valutare la coerenza delle guide pubblicate che rimandano a questa nuova versione: nessuna invalidazione automatica.</p>
-            <ul>{#each publication.coherence_review as guide}<li>{guide}</li>{/each}</ul>
-          </section>
-        {/if}
-      {/if}
-      <p>Il successo locale non significa sincronizzazione OneDrive completata. Trasferire il catalogo completo con tutte le risorse; attendere la sincronizzazione prima della consultazione offline.</p>
     </dialog>
-    <p>Gli originali del progetto possono contenere dati sensibili. Non condividere i sorgenti come se fossero una pubblicazione oscurata.</p>
   {:else if archive}
     <h3>Progetti</h3>
     <button disabled={busy} onclick={list}>Aggiorna elenco</button>

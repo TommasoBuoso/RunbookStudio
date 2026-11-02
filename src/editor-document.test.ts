@@ -36,7 +36,8 @@ test('slash split permits empty sides but rejects cutting inside a paragraph', (
 
 test('actions searchable in English and Italian, case insensitive', () => {
   expect(matchingActions(' TITLE ').map(action => action.id)).toEqual(['title', 'subtitle']);
-  expect(matchingActions('risultato').map(action => action.id)).toEqual(['expected']);
+  expect(matchingActions('risultato')).toEqual([]);
+  expect(matchingActions('expected')).toEqual([]);
   expect(matchingActions('capture').map(action => action.id)).toEqual(['capture']);
   expect(matchingActions('inesistente')).toEqual([]);
 });

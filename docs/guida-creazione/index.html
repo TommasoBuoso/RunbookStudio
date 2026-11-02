@@ -10,11 +10,11 @@
 </head>
 <body>
   <header>
-    <p>RunbookStudio · Guida all’autore</p>
     <h1>Creare una guida completa: testo, immagini e video</h1>
+    <p>RunbookStudio · Guida all’autore</p>
     <p>Revisione 2 · Stato: bozza, verifica indipendente non eseguita.</p>
     <p>Obiettivo: trasformare una registrazione in passaggi che un collega possa eseguire senza il tuo aiuto.</p>
-    <p><strong>Prima di iniziare:</strong> questa è una guida HTML dimostrativa, realizzata manualmente nello stile del lettore RunbookStudio, non una pubblicazione certificata dall’app. Riutilizza stile e checklist del lettore e include media locali.</p>
+    <p><strong>Prima di iniziare:</strong> questa è una guida HTML dimostrativa, realizzata manualmente nello stile del lettore RunbookStudio, non una pubblicazione certificata dall’app. Riutilizza lo stile del lettore e include media locali.</p>
     <p><strong>Disponibile nell’app:</strong> archivio, Nuova guida, passaggi con testo formattato, immagini, video, comandi, avvisi e scelte, autosalvataggio, anteprima, annulla/ripristina e conferma verifica/pubblicazione. <strong>Pubblica catalogo campione</strong> resta soltanto uno strumento dimostrativo: per i tuoi contenuti usa il progetto della guida. Compatibilità hardware, RDP, microfono e sincronizzazione aziendale richiedono prove nell’ambiente effettivo.</p>
   </header>
   <nav aria-label="Indice">
@@ -28,34 +28,27 @@
       <li><a href="#verifica">Fai verificare la guida</a></li>
       <li><a href="#distribuisci">Distribuisci e aggiorna</a></li>
     </ol>
-    <p>Le spunte sono un promemoria temporaneo: non salvano progressi e non attestano la verifica.</p>
   </nav>
   <main>
     <section id="prepara">
       <h2>1. Definisci risultato e passaggi</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Prima di registrare, scrivi titolo, destinatari, prerequisiti e risultato finale. Scegli un obiettivo concreto: per esempio «Aprire il catalogo delle guide senza connessione Internet».</p>
       <p>Dividi la procedura in azioni brevi. Ogni passaggio deve contenere un’istruzione, un risultato osservabile e, quando serve, cosa fare se il risultato non compare.</p>
       <figure>
         <a href="risorse/struttura.svg"><img src="risorse/struttura.svg" width="960" height="330" alt="Schema di un passaggio: testo per l’azione, immagine per orientarsi, video per la sequenza, risultato atteso e gestione dell’errore."></a>
         <figcaption>Schema didattico, non schermata dell’editor. Apri l’immagine per ingrandire.</figcaption>
       </figure>
-      <p><strong>Risultato atteso:</strong> hai una scaletta comprensibile anche senza guardare un video.</p>
     </section>
     <section id="testo">
       <h2>2. Scrivi le istruzioni</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Indica cosa selezionare usando i nomi visibili sullo schermo. Evita «clicca qui» e descrivi nel testo anche le informazioni operative presenti nei media: la guida deve restare utilizzabile senza audio.</p>
       <h3>Esempio di passaggio</h3>
       <p><strong>Aprire il catalogo.</strong> Nella cartella ricevuta, apri <code>catalogo/index.html</code> con Edge. Conserva le sottocartelle nella posizione originale.</p>
-      <p><strong>Risultato atteso:</strong> il browser mostra l’elenco delle guide e il campo di ricerca.</p>
       <p><strong>Se non funziona:</strong> non spostare i singoli file; chiedi al responsabile una copia completa del catalogo, disponibile localmente.</p>
       <p>Per azioni delicate, inserisci l’avviso prima dell’azione e indica quando fermarsi. Non inserire password, token o dati personali negli esempi.</p>
-      <p><strong>Risultato atteso:</strong> ogni azione ha un esito verificabile e non dipende da spiegazioni a voce.</p>
     </section>
     <section id="immagini">
       <h2>3. Prepara le immagini</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Nel punto scelto del passaggio usa <strong>Importa immagine</strong>, <strong>Incolla immagine</strong> o <strong>Cattura immagine</strong>. Supportati PNG statici: massimo 64 MiB compressi/decodificati e 16384 pixel per lato; non JPEG, SVG o PNG animati.</p>
       <ol>
         <li>Usa dati di prova e chiudi notifiche, chat e finestre riservate prima della cattura.</li>
@@ -64,11 +57,9 @@
         <li>Il progetto conserva originali e livelli modificabili privati. Condividi soltanto la pubblicazione composta e oscurata, non i sorgenti del progetto.</li>
       </ol>
       <p>L’immagine del passaggio 1 è uno schema didattico, non una schermata dell’app.</p>
-      <p><strong>Risultato atteso:</strong> ogni immagine è leggibile, pertinente e accompagnata da una descrizione testuale.</p>
     </section>
     <section id="video">
       <h2>4. Registra e controlla il video</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p><strong>Questa parte è disponibile in RunbookStudio su Windows.</strong> La compatibilità della cattura va comunque verificata sul tuo PC, soprattutto con RDP.</p>
       <ol>
         <li>Nel passaggio premi <strong>Registra video</strong> prima o dopo il blocco desiderato. Scegli il <strong>Monitor</strong>; usa <strong>Identifica monitor</strong> se hai più schermi.</li>
@@ -87,42 +78,36 @@
         <figcaption>Esempio di blocco video locale: pattern di due secondi senza audio, già incluso nelle fixture del progetto. Non è una registrazione dell’app né un tutorial dei comandi. Tutte le istruzioni sono nel testo sopra.</figcaption>
       </figure>
       <p><a href="risorse/esempio.mp4">Apri il video direttamente</a> se il lettore incorporato non funziona. Se il file manca, richiedi la cartella completa.</p>
-      <p><strong>Risultato atteso:</strong> hai un MP4 controllato, dedicato alla sola sequenza utile.</p>
     </section>
     <section id="componi">
       <h2>5. Assembla testo, immagini e video</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <ol>
         <li>Premi <strong>Scegli archivio</strong> e seleziona la cartella prevista; poi <strong>Nuova guida</strong>. Compila titolo, tag, autori e responsabile della manutenzione.</li>
-        <li>Aggiungi e seleziona i passaggi. Per ciascuno compila titolo, azione mediante blocchi, risultato atteso ed eventuale percorso di errore.</li>
+        <li>Aggiungi e seleziona i passaggi. Per ciascuno compila titolo, azione mediante blocchi ed eventuale percorso di errore.</li>
         <li>Inserisci testo, immagini, video, comandi letterali, avvisi e scelte nei punti desiderati; riordina con i pulsanti. Il testo offre grassetto, corsivo, sottotitoli, elenchi, link e tabelle semplici fuori da elenchi e altre tabelle. Nessun comando viene eseguito dall’app.</li>
         <li>Per video esterni usa <strong>Importa video</strong>: MP4 H.264, AAC facoltativo, massimo 64 MiB; il progetto ne conserva una copia. Le istruzioni essenziali devono restare anche nel testo.</li>
         <li>Controlla l’anteprima, usa <strong>Annulla/Ripristina</strong> per correggere e attendi <strong>Salvato</strong>. Puoi riaprire dall’elenco progetti; salvare non pubblica. Bozze incomplete sono ammesse, ma non pubblicabili.</li>
       </ol>
       <p>Il progetto modificabile è in <code>progetti/&lt;id&gt;/</code>; la pubblicazione sarà in <code>pubblicato/catalogo/</code>. Non modificare JSON o HTML gestiti a mano. Questa pagina dimostrativa non è un progetto importabile: usala come guida alle operazioni.</p>
-      <p><strong>Risultato atteso:</strong> una bozza riapribile con tutti i blocchi e materiali posseduti dal progetto, senza dipendere dai file esterni. Originali e livelli privati possono ancora contenere informazioni sensibili.</p>
+      <p>Originali e livelli privati possono ancora contenere informazioni sensibili.</p>
     </section>
     <section id="verifica">
       <h2>6. Fai verificare la guida</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Chiedi a un collega diverso dall’autore di eseguire la guida senza suggerimenti. Per procedure delicate usa un ambiente sicuro o una revisione guidata senza azioni distruttive.</p>
       <ul>
         <li>Provare realmente le istruzioni con l’anteprima dell’app, non limitarsi ad aprirla; dopo la pubblicazione controllare anche l’HTML offline in Edge.</li>
         <li>Controllare indice, immagini ingrandibili, video e collegamenti.</li>
         <li>Verificare che il testo basti anche senza ascoltare l’audio.</li>
         <li>Provare il percorso in caso di errore e confrontare ogni risultato atteso.</li>
-        <li>Dopo la prova, compilare <strong>Verificatore</strong> e <strong>Data verifica</strong>, attestare la prova indipendente e premere <strong>Conferma verifica e pubblica</strong>. Il verificatore deve differire da tutti gli autori; le identità sono dichiarative, senza login.</li>
+        <li>Dopo la prova, compilare <strong>Verificatore</strong> e <strong>Data verifica</strong> e premere <strong>Conferma verifica e pubblica</strong>: il clic attesta la prova indipendente, senza checkbox separata. Il verificatore deve differire da tutti gli autori; le identità sono dichiarative, senza login.</li>
       </ul>
-      <p><strong>Risultato atteso:</strong> una versione verificata da un collega. Le spunte di questa pagina, da sole, non costituiscono una verifica.</p>
     </section>
     <section id="distribuisci">
       <h2>7. Distribuisci e aggiorna</h2>
-      <label><input type="checkbox" autocomplete="off"> Completato (solo questa consultazione)</label>
       <p>Per le guide create nell’app, il responsabile distribuisce tutto <code>pubblicato/catalogo/</code>, non i sorgenti in <code>progetti/</code>. Non basta inviare il solo HTML. Per trasferire questa pagina dimostrativa conserva invece tutta la cartella <code>guida-creazione/</code>, con i suoi media locali.</p>
       <p>Su SharePoint/OneDrive trasferisci tutta la cartella e attendi la sincronizzazione. Sul PC del lettore rendi disponibili localmente tutti i file, quindi apri <code>index.html</code> nel browser. Non fare affidamento sull’anteprima HTML di SharePoint.</p>
       <p>Prima di sostituire una copia già distribuita, conserva quella verificata precedente e controlla la nuova da un altro PC. Il successo locale non prova che OneDrive abbia completato la sincronizzazione; OneDrive non è un backup.</p>
-      <p>Modificare la guida nell’app produce una nuova bozza e conserva la precedente pubblicazione. Dopo una nuova prova indipendente ripeti <strong>Conferma verifica e pubblica</strong>. Se la pubblicazione fallisce, correggi la causa e usa <strong>Riprova pubblicazione</strong> senza modificare la revisione verificata. Ritiro e pulizia delle versioni richiedono consenso; non revocano copie offline già distribuite.</p>
-      <p><strong>Risultato atteso:</strong> il collega consulta la guida completa offline, senza RunbookStudio installato.</p>
+      <p>Modificare la guida nell’app produce una nuova bozza e conserva la precedente pubblicazione. Dopo una nuova prova indipendente ripeti <strong>Conferma verifica e pubblica</strong>. Se la pubblicazione fallisce, correggi la causa e riapri <strong>Pubblica</strong> e usa <strong>Conferma verifica e pubblica</strong> mantenendo verificatore e data, senza modificare la revisione verificata. Ritiro e pulizia delle versioni richiedono consenso; non revocano copie offline già distribuite.</p>
     </section>
   </main>
   <footer>

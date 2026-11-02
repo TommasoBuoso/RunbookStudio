@@ -34,10 +34,6 @@ fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
         ("/authors", json!([])),
         ("/title", json!("  ")),
         ("/steps", json!([])),
-        ("/steps/0/expected", json!("")),
-        ("/steps/1/id", json!("leggi")),
-        ("/steps/0/alternative", json!("missing")),
-        ("/steps/0/blocks", json!([])),
         (
             "/steps/0/blocks/0/document",
             json!({"type":"html","html":"<script>alert(1)</script>"}),
@@ -78,6 +74,76 @@ fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
             "Rejected input left a publication: {pointer}"
         );
         assert_eq!(fs::read(project.join("progetto.json")).unwrap(), source);
+    }
+}
+
+#[test]
+fn person_names_allow_capitals_and_spaces() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value = serde_json::from_slice(
+        &fs::read(project.join("progetto.json")).unwrap()
+    ).unwrap();
+    data["authors"] = json!(["Mario Rossi"]);
+    data["maintainer"] = json!("Anna Bianchi");
+    data["verification"]["verifier"] = json!("Luigi Verdi");
+    fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+    let path = publish(&project, &root.path().join("published")).unwrap();
+    let html = fs::read_to_string(path).unwrap();
+    for name in ["Mario Rossi", "Anna Bianchi", "Luigi Verdi"] {
+        assert!(html.contains(name));
+    }
+}
+
+#[test]
+fn person_names_reject_self_verification_duplicates_and_control_characters() {
+    for (pointer, replacement) in [
+        ("/verification/verifier", json!(" mario  ROSSI ")),
+        ("/authors", json!(["Mario Rossi", " mario  ROSSI "])),
+        ("/authors", json!(["Mario\nRossi"])),
+        ("/maintainer", json!("Anna\tBianchi")),
+        ("/verification/verifier", json!("Luigi\nVerdi")),
+        ("/verification/verifier", json!("   ")),
+    ] {
+        let root = TempDir::new().unwrap();
+        let project = project_copy(root.path());
+        let mut data: Value = serde_json::from_slice(
+            &fs::read(project.join("progetto.json")).unwrap()
+        ).unwrap();
+        data["authors"] = json!(["Mario Rossi"]);
+        data["maintainer"] = json!("Anna Bianchi");
+        data["verification"]["verifier"] = json!("Luigi Verdi");
+        *data.pointer_mut(pointer).unwrap() = replacement.clone();
+        fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(publish(&project, &root.path().join("published")).is_err(), "{pointer}: {replacement}");
+    }
+}
+
+#[test]
+fn incomplete_steps_and_invalid_ids_do_not_block_publication() {
+    for (pointer, replacement, warnings) in [
+        ("/steps/0/title", json!("  "), 0),
+        ("/steps/0/blocks", json!([]), 0),
+        ("/steps/0/alternative", json!("missing"), 0),
+        ("/steps/0/alternative", json!("Missing <target>"), 0),
+        ("/steps/0/id", json!("Invalid <id>"), 1),
+        ("/steps/0/id", json!(""), 1),
+        ("/steps/1/id", json!("leggi"), 1),
+    ] {
+        let root = TempDir::new().unwrap();
+        let project = project_copy(root.path());
+        let mut data: Value = serde_json::from_slice(
+            &fs::read(project.join("progetto.json")).unwrap()
+        ).unwrap();
+        *data.pointer_mut(pointer).unwrap() = replacement;
+        let p = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(runbook_publisher::publication_warnings(&p).len(), warnings, "{pointer}");
+        fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+        let path = publish(&project, &root.path().join("published"))
+            .unwrap_or_else(|e| panic!("{pointer}: {e}"));
+        let html = fs::read_to_string(path).unwrap();
+        assert!(!html.contains("<id>"));
+        assert!(!html.contains("<target>"));
     }
 }
 
@@ -314,7 +380,6 @@ fn verified_project_becomes_an_offline_guide_without_changing_sources() {
     for text in [
         "Consultare una guida offline",
         "Leggere prima di agire",
-        "Risultato atteso",
         "echo Esempio offline",
         "manutentore-campione",
         "verificatore-campione",
@@ -332,6 +397,28 @@ fn verified_project_becomes_an_offline_guide_without_changing_sources() {
 }
 
 #[test]
+fn empty_expected_is_publishable_and_existing_expected_data_is_preserved_but_not_rendered() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+    data["steps"][0]["expected"] = json!("");
+    data["steps"][1]["expected"] = json!("Esito privato conservato");
+    let source = serde_json::to_vec(&data).unwrap();
+    fs::write(project.join("progetto.json"), &source).unwrap();
+    let html = fs::read_to_string(publish(&project, &root.path().join("published")).unwrap()).unwrap();
+    let parsed: runbook_publisher::Project = serde_json::from_slice(&source).unwrap();
+    for rendered in [html, runbook_publisher::render_preview(&parsed).unwrap()] {
+        for forbidden in ["type=\"checkbox\"", "Completato", "Risultato atteso", "Esito privato conservato"] {
+            assert!(!rendered.contains(forbidden), "Rendered {forbidden}");
+        }
+    }
+    assert_eq!(parsed.steps[0].expected, "");
+    assert_eq!(parsed.steps[1].expected, "Esito privato conservato");
+    assert_eq!(fs::read(project.join("progetto.json")).unwrap(), source);
+}
+
+#[test]
 fn reader_has_local_media_navigation_and_manual_copy_fallback() {
     let root = TempDir::new().unwrap();
     let destination = root.path().join("published");
@@ -339,12 +426,11 @@ fn reader_has_local_media_navigation_and_manual_copy_fallback() {
     for text in [
         "href=\"#leggi\"",
         "href=\"#arresto\"",
-        "type=\"checkbox\"",
         "<video controls",
         "src=\"risorse/esempio.mp4\"",
         "href=\"risorse/immagine-0-1.png\"" ,
         "<button",
-        "Ctrl+C",
+        "<p role=\"status\"></p>",
         "reader.js",
     ] {
         assert!(html.contains(text), "Missing {text}");
@@ -353,6 +439,8 @@ fn reader_has_local_media_navigation_and_manual_copy_fallback() {
     assert!(!destination.join("risorse/schermata.png").exists());
     assert_eq!(fs::read(destination.join("risorse/esempio.mp4")).unwrap(), fs::read(fixture().join("risorse/esempio.mp4")).unwrap());
     let script = fs::read_to_string(destination.join("reader.js")).unwrap();
+    assert!(!html.contains("Puoi sempre selezionare il testo"));
+    assert!(script.contains("Ctrl+C"));
     assert!(script.contains("navigator.clipboard"));
     assert!(script.contains("catch"));
     for forbidden in [

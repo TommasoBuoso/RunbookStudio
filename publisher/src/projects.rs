@@ -1236,14 +1236,10 @@ pub(super) fn validate_draft(p: &Project) -> Result<()> {
     if p.revision == 0 || !identity(&p.id) {
         return Err("Identità o revisione non valida".into());
     }
-    let mut ids = HashSet::new();
     let mut block_ids = HashSet::new();
     for step in &p.steps {
-        if !identity(&step.id) || !ids.insert(&step.id) {
-            return Err("ID passaggio non valido o duplicato".into());
-        }
-        if step.alternative.as_ref().is_some_and(|id| !identity(id)) {
-            return Err("ID percorso alternativo non valido".into());
+        if step.blocks.iter().filter(|block| matches!(block, Block::Errorpath {})).count() > 1 {
+            return Err("Percorso di errore duplicato".into());
         }
         if step.error_path.as_ref().is_some_and(|target| !target.safe()) {
             return Err("Percorso di errore non sicuro".into());

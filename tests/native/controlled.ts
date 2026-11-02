@@ -70,11 +70,11 @@ try {
   await page.getByLabel('Responsabile manutenzione').fill('autore');
   await page.getByLabel('Tag (separati da virgola)').fill('controllato, offline');
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Primo');
-  await page.getByLabel('Risultato atteso', { exact: true }).fill('Tutti i blocchi leggibili senza eseguire comandi');
+  await expect(page.getByLabel('Risultato atteso', { exact: true })).toHaveCount(0);
   await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Istruzioni essenziali anche nel testo');
   await button(page, 'Aggiungi passaggio').click();
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Arrivo');
-  await page.getByLabel('Risultato atteso', { exact: true }).fill('Fine');
+
   await button(page, 'Aggiungi testo prima dei contenuti').click();
   await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Fine controllata');
   await button(page, 'Seleziona 1: Primo').click();
@@ -177,6 +177,7 @@ try {
   const ids = await readdir(join(archive, 'progetti')); expect(ids).toHaveLength(1);
   const source = join(archive, 'progetti', ids[0]);
   const project = JSON.parse(await readFile(join(source, 'progetto.json'), 'utf8'));
+  expect(project.steps.map((step: any) => step.expected)).toEqual(['', '']);
   expect(project.steps[0].blocks.map((b: any) => b.type)).toEqual(['text', 'command', 'warning', 'choice', 'editedimage', 'editedvideo']);
   const recordedBlock = project.steps[0].blocks[5];
   const info = await page.evaluate(args => (window as any).__TAURI_INTERNALS__.invoke('project_video_info', args), { projectId: project.id, path: recordedBlock.path });
@@ -197,13 +198,18 @@ try {
   expect(await readFile(join(source, recordedBlock.original))).toEqual(raw);
   const publish = async () => {
     await button(page, 'Pubblica').click();
-    await expect(page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true })).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('input')).toHaveCount(2);
+    await expect(dialog.getByRole('button')).toHaveText(['Conferma verifica e pubblica', 'Ritira guida']);
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+    await expect(dialog.locator('h1, h2, h3, p, legend, ul, [role="alert"], [role="status"]')).toHaveCount(0);
+    await expect(dialog).toHaveText(/^\s*Verificatore\s+Data verifica\s+Conferma verifica e pubblica\s+Ritira guida\s*$/);
     await page.getByLabel('Verificatore', { exact: true }).fill('collega');
     await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
-    await page.getByLabel('Confermo la prova indipendente della guida', { exact: true }).check();
     await button(page, 'Conferma verifica e pubblica').click();
-    await expect(page.getByText('Pubblicata localmente', { exact: true })).toBeVisible({ timeout: 30000 });
-    await button(page, 'Chiudi').click();
+    await expect(dialog).not.toBeVisible({ timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('project_publication_status'))).toMatchObject({ verified: true, published: true, withdrawn: false });
   };
   await publish();
   const versions = join(archive, 'pubblicato/catalogo/guides', ids[0], 'versions');
@@ -226,6 +232,7 @@ try {
     const offline = await edge.newContext({ offline: true }); const reader = await offline.newPage();
     await reader.goto(pathToFileURL(join(archive, 'pubblicato/catalogo/index.html')).href);
     await reader.getByRole('link', { name: 'Ciclo completo ripubblicato', exact: true }).click();
+    await expect(reader.getByText('Risultato atteso:', { exact: false })).toHaveCount(0);
     await expect(reader.getByText('Avviso corretto', { exact: true })).toBeVisible();
     await expect(reader.getByText('Istruzioni essenziali anche nel testo', { exact: true })).toBeVisible();
     await expect(reader.getByText('echo solo-testo', { exact: true })).toBeVisible();

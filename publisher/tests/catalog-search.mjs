@@ -87,12 +87,14 @@ for (const stored of [null, "light", "dark", "invalid", "blocked", "read-only"])
   runInNewContext(reader, context);
   assert.equal(inserted, button);
   assert.equal(button.type, "button");
-  assert.equal(button.textContent, "Modalità scura");
+  assert.equal(attributes["aria-label"], "Modalità scura");
   const initial = stored === "dark" ? "dark" : "light";
+  assert.equal(button.textContent, initial === "dark" ? "☀" : "☾");
   assert.equal(document.documentElement.dataset.theme, initial);
   assert.equal(attributes["aria-pressed"], String(initial === "dark"));
   onClick();
   const toggled = initial === "dark" ? "light" : "dark";
+  assert.equal(button.textContent, toggled === "dark" ? "☀" : "☾");
   assert.equal(document.documentElement.dataset.theme, toggled);
   assert.equal(attributes["aria-pressed"], String(toggled === "dark"));
   if (stored !== "blocked" && stored !== "read-only") assert.equal(saved, toggled);

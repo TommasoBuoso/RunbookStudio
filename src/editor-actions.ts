@@ -9,7 +9,6 @@ export const editorActions = [
   { id: 'command', label: 'Comando', search: 'command comando' },
   { id: 'warning', label: 'Avviso', search: 'warning avviso' },
   { id: 'choice', label: 'Scelta', search: 'choice scelta' },
-  { id: 'expected', label: 'Risultato atteso', search: 'expected result risultato atteso' },
   { id: 'error', label: 'Percorso di errore', search: 'error path percorso errore' },
   { id: 'link', label: 'Link', search: 'link collegamento' },
 ] as const;

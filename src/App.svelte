@@ -59,7 +59,7 @@
 </script>
 
 {#snippet themeButton()}
-  <button class="theme-toggle" type="button" aria-pressed={dark} onclick={toggleTheme}>Modalità scura</button>
+  <button class="theme-toggle" type="button" aria-label="Modalità scura" title="Cambia tema" aria-pressed={dark} onclick={toggleTheme}>{dark ? '☀' : '☾'}</button>
 {/snippet}
 
 {#if view === 'area-selection'}
@@ -113,8 +113,6 @@
       {@render themeButton()}
       <h1>RunbookStudio</h1>
       <Projects theme={dark ? 'dark' : 'light'} />
-      <details><summary>Registratore video</summary><Recording /></details>
-      <p><a href="?view=sample">Strumenti del catalogo campione</a></p>
     </main>
   </div>
 {/if}
@@ -122,7 +120,7 @@
 <style>
   :global(body) { font-family: system-ui, sans-serif; margin: 0; color: var(--text); }
   .application { min-height: 100vh; background: var(--page); }
-  .theme-toggle { float: right; }
+  .theme-toggle { float: right; width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.5rem; line-height: 1; }
   .monitor-number { height: 100vh; display: grid; place-items: center; background: #172b4d; color: white; font-size: 96px; font-weight: 700; box-shadow: inset 0 0 0 4px white; }
   main { max-width: 52rem; padding: 2rem; margin: auto; }
   .authoring { max-width: 100rem; padding: 1rem; }

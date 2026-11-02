@@ -113,6 +113,7 @@ pub enum Block {
     Stepref { step: String, label: String },
     Guideref { guide: String, label: String },
     Choice { alternatives: Vec<Alternative> },
+    Errorpath {},
 }
 
 // Explicit Tiptap subset; legacy paragraph/text/code remains readable.
@@ -199,6 +200,16 @@ fn identity(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn person_name(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= 64
+        && !value.chars().any(char::is_control)
+}
+
+fn normalized_person_name(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 fn valid_date(date: &str) -> bool {
@@ -317,25 +328,39 @@ fn valid_asset(path: &str, extension: &str) -> bool {
         .contains(&stem.as_str())
 }
 
+/// Step IDs only identify HTML anchors; invalid IDs are advisory, never filesystem paths.
+pub fn publication_warnings(p: &Project) -> Vec<String> {
+    let mut ids = HashSet::new();
+    p.steps.iter().enumerate().filter_map(|(index, step)| {
+        let unique = ids.insert(&step.id);
+        (!identity(&step.id) || !unique).then(|| format!(
+            "Passaggio {}: ID non valido o duplicato ({}). La pubblicazione è comunque consentita; i collegamenti potrebbero non funzionare.",
+            index + 1, step.id
+        ))
+    }).collect()
+}
+
 fn validate(p: &Project) -> Result<(), String> {
     projects::validate_draft(p)?;
     if !nonempty(&p.title)
         || p.authors.is_empty()
-        || !p.authors.iter().all(|a| identity(a))
+        || !p.authors.iter().all(|a| person_name(a))
         || p.authors
             .iter()
+            .map(|a| normalized_person_name(a))
             .collect::<std::collections::HashSet<_>>()
             .len()
             != p.authors.len()
-        || !identity(&p.maintainer)
+        || !person_name(&p.maintainer)
         || !p.tags.iter().all(|tag| nonempty(tag))
     {
         return Err("Dati della guida incompleti o formato non supportato".into());
     }
     let verification = p.verification.as_ref().ok_or("Serve una verifica indipendente della revisione esatta, con data valida")?;
     if verification.revision != p.revision
-        || !identity(&verification.verifier)
-        || p.authors.contains(&verification.verifier)
+        || !person_name(&verification.verifier)
+        || p.authors.iter().any(|author|
+            normalized_person_name(author) == normalized_person_name(&verification.verifier))
         || !valid_date(&verification.date)
     {
         return Err(
@@ -343,21 +368,10 @@ fn validate(p: &Project) -> Result<(), String> {
         );
     }
     let ids: std::collections::HashSet<_> = p.steps.iter().map(|s| &s.id).collect();
-    if p.steps.is_empty() || ids.len() != p.steps.len() {
-        return Err("Passaggi mancanti o ID duplicati".into());
+    if p.steps.is_empty() {
+        return Err("Passaggi mancanti".into());
     }
     for step in &p.steps {
-        if !identity(&step.id)
-            || !nonempty(&step.title)
-            || !nonempty(&step.expected)
-            || step.blocks.is_empty()
-            || step
-                .alternative
-                .as_ref()
-                .is_some_and(|id| !ids.contains(id))
-        {
-            return Err("Passaggio incompleto o percorso alternativo inesistente".into());
-        }
         if step.error_path.as_ref().is_some_and(|target| !target.complete(p)) {
             return Err("Percorso di errore: destinazione mancante".into());
         }
@@ -366,6 +380,7 @@ fn validate(p: &Project) -> Result<(), String> {
                 Block::Text { document, .. } => valid_document(document),
                 Block::Command { text, label } => nonempty(text) && nonempty(label),
                 Block::Warning { text } => nonempty(text),
+                Block::Errorpath {} => step.error_path.as_ref().is_some_and(|target| target.complete(p)) || step.alternative.is_some(),
                 Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => valid_asset(path, ".png") && nonempty(alt),
                 Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => valid_asset(path, ".mp4") && nonempty(alt),
                 Block::Stepref { step, label } => ids.contains(step) && nonempty(label),
@@ -618,12 +633,13 @@ fn content_html(p: &Project) -> String {
     }
     html.push_str("</ul></nav><main>");
     for (step_index, step) in p.steps.iter().enumerate() {
-        html.push_str(&format!("<section id=\"{}\"><h2>{}</h2><label><input type=\"checkbox\" autocomplete=\"off\"> Completato (solo questa consultazione)</label>", escape(&step.id), escape(&step.title)));
+        html.push_str(&format!("<section id=\"{}\"><h2>{}</h2>", escape(&step.id), escape(&step.title)));
         for (index, block) in step.blocks.iter().enumerate() {
             match block {
                 Block::Text { document, .. } => html.push_str(&document_html(document)),
+                Block::Errorpath {} => html.push_str(&error_path_html(step, p)),
                 Block::Warning { text } => html.push_str(&format!("<aside class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
-                Block::Command { text, label } => html.push_str(&format!("<div><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\">Puoi sempre selezionare il testo e premere Ctrl+C. Nessuna esecuzione automatica.</p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
+                Block::Command { text, label } => html.push_str(&format!("<div><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
                 Block::Image { alt, .. } | Block::Editedimage { alt, .. } => {
                     let path = images::output_name(step_index, index);
                     html.push_str(&format!("<figure><a href=\"{path}\"><img src=\"{path}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
@@ -641,19 +657,26 @@ fn content_html(p: &Project) -> String {
                 }
             }
         }
-        html.push_str(&format!(
-            "<p>Risultato atteso: {}</p>",
-            escape(&step.expected)
-        ));
-        if let Some(target) = &step.error_path {
-            html.push_str(&target_html(Some(target), "In caso di errore: percorso alternativo", p));
-        }
-        if let Some(alternative) = &step.alternative {
-            html.push_str(&target_html(Some(&Target::Step { id: alternative.clone() }), "In caso di errore: percorso alternativo (legacy)", p));
+        if (step.error_path.is_some() || step.alternative.is_some()) && !step.blocks.iter().any(|block| matches!(block, Block::Errorpath {})) {
+            html.push_str(&error_path_html(step, p));
         }
         html.push_str("</section>");
     }
     html.push_str("</main>");
+    html
+}
+
+fn error_path_html(step: &Step, p: &Project) -> String {
+    let mut html = String::new();
+    if step.error_path.is_none() && step.alternative.is_none() {
+        html.push_str(&target_html(None, "In caso di errore: percorso alternativo", p));
+    }
+    if let Some(target) = &step.error_path {
+        html.push_str(&target_html(Some(target), "In caso di errore: percorso alternativo", p));
+    }
+    if let Some(alternative) = &step.alternative {
+        html.push_str(&target_html(Some(&Target::Step { id: alternative.clone() }), "In caso di errore: percorso alternativo (legacy)", p));
+    }
     html
 }
 
@@ -1348,10 +1371,11 @@ fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box
     let html = read_source(&revision.join("index.html"), 8 * 1024 * 1024)?;
     let script = read_source(&revision.join("reader.js"), 1024 * 1024)?;
     let style = read_source(&revision.join("reader.css"), 1024 * 1024)?;
-    // Recognize complete shipped pairs, including publications made before the theme toggle.
+    // Recognize complete shipped pairs, including earlier theme controls and pre-theme publications.
     let recognized_reader = [
         (include_bytes!("reader.js").as_slice(), include_bytes!("reader.css").as_slice()),
         (include_bytes!("reader.legacy.js").as_slice(), include_bytes!("reader.legacy.css").as_slice()),
+        (include_bytes!("reader.theme.js").as_slice(), include_bytes!("reader.theme.css").as_slice()),
     ].iter().any(|(js, css)| generated_text_matches(&script, js) && generated_text_matches(&style, css));
     if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>") || !recognized_reader {
         return Err("Pubblicazione corrente incompleta".into());

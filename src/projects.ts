@@ -24,7 +24,8 @@ export type Block =
   | { type: 'warning'; text: string }
   | { type: 'stepref'; step: string; label: string }
   | { type: 'guideref'; guide: string; label: string }
-  | { type: 'choice'; alternatives: Alternative[] };
+  | { type: 'choice'; alternatives: Alternative[] }
+  | { type: 'errorpath' };
 export type Project = {
   schema_version: number;
   id: string;

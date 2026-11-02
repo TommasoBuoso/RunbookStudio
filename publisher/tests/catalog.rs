@@ -113,16 +113,19 @@ fn catalogs_from_lf_and_crlf_builds_can_be_republished_and_cleaned() {
 }
 
 #[test]
-fn pre_theme_catalogs_can_be_recovered_cleaned_and_republished() {
-    for ending in ["\n", "\r\n"] {
+fn earlier_readers_can_be_recovered_cleaned_and_republished() {
+    for (ending, script, style) in [
+        (include_str!("../src/reader.legacy.js"), include_str!("../src/reader.legacy.css")),
+        (include_str!("../src/reader.theme.js"), include_str!("../src/reader.theme.css")),
+    ].into_iter().flat_map(|(js, css)| ["\n", "\r\n"].map(|ending| (ending, js, css))) {
         let root = TempDir::new().unwrap();
         let source = project(root.path(), "guida-a", "Guida precedente al tema");
         let catalog = root.path().join("catalogo");
         publish_to_catalog(&source, &catalog).unwrap();
         let current = current_guide(&catalog, "guida-a");
         for (name, legacy) in [
-            ("reader.js", include_str!("../src/reader.legacy.js")),
-            ("reader.css", include_str!("../src/reader.legacy.css")),
+            ("reader.js", script),
+            ("reader.css", style),
         ] {
             fs::write(current.with_file_name(name), legacy.replace("\r\n", "\n").replace('\n', ending)).unwrap();
         }
@@ -150,6 +153,8 @@ fn reader_validation_rejects_mixed_pairs_and_modified_assets_without_writes() {
     let old_js = include_str!("../src/reader.legacy.js");
     let old_css = include_str!("../src/reader.legacy.css");
     for (js, css) in [
+        (include_str!("../src/reader.theme.js").to_owned(), new_css.to_owned()),
+        (new_js.to_owned(), include_str!("../src/reader.theme.css").to_owned()),
         (old_js.to_owned(), new_css.to_owned()),
         (new_js.to_owned(), old_css.to_owned()),
         (format!("{new_js}\nalert('foreign')"), new_css.to_owned()),
@@ -603,7 +608,8 @@ fn shipped_samples_publish_as_a_complete_catalog_without_source_changes() {
     let html = fs::read_to_string(current_guide(&catalog, "cartella-completa")).unwrap();
     assert!(html.contains("href=\"#consulta\""));
     assert!(html.contains("offline-sample/index.html"));
-    assert!(html.contains("type=\"checkbox\""));
+    assert!(!html.contains("type=\"checkbox\""));
+    assert!(!html.contains("Risultato atteso"));
     assert!(current_guide(&catalog, "offline-sample").parent().unwrap().join("risorse/esempio.mp4").is_file());
     assert_eq!(snapshot(&fixtures), before);
 }

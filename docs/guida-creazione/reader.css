@@ -8,7 +8,9 @@ code { user-select: text; }
 .warning p { white-space: pre-wrap; overflow-wrap: anywhere; }
 button, input { font: inherit; }
 button { padding: .6rem 1rem; cursor: pointer; color: #000; background: #fff; border: 1px solid #000; }
-.theme-toggle { margin-bottom: 1rem; }
+body { position: relative; }
+body > h1, body > header > h1 { margin-top: 0; padding-right: 3.5rem; overflow-wrap: anywhere; }
+.theme-toggle { position: absolute; top: 1.5rem; right: 1.5rem; width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.5rem; line-height: 1; }
 :focus-visible { outline: 3px solid #a44b00; outline-offset: 3px; }
 figure { margin: 1rem 0; }
 figcaption { font-size: .95rem; }

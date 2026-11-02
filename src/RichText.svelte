@@ -100,7 +100,8 @@
         StarterKit.configure({
           heading: { levels: [2, 3] }, undoRedo: false,
           blockquote: false, codeBlock: false, hardBreak: false, horizontalRule: false,
-          strike: false, underline: false, trailingNode: false,
+          strike: false, underline: false,
+          trailingNode: { notAfter: ['heading', 'bulletList', 'orderedList', 'codeBlock'] },
           // Keep inline code readable in legacy documents; no new code control.
           code: { HTMLAttributes: {} },
           link: { openOnClick: false, autolink: false, linkOnPaste: false,

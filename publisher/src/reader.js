@@ -7,10 +7,12 @@ try {
 const themeToggle = document.createElement("button");
 themeToggle.type = "button";
 themeToggle.className = "theme-toggle";
-themeToggle.textContent = "Modalità scura";
+themeToggle.setAttribute("aria-label", "Modalità scura");
+themeToggle.title = "Cambia tema";
 const setTheme = value => {
   document.documentElement.dataset.theme = value;
   themeToggle.setAttribute("aria-pressed", String(value === "dark"));
+  themeToggle.textContent = value === "dark" ? "☀" : "☾";
 };
 setTheme(theme);
 themeToggle.addEventListener("click", () => {

@@ -29,14 +29,36 @@ Vincoli principali: meno di 10 utenti, nessun costo aggiuntivo o server da gesti
 
 Tooling usato: Bun 1.4.4, Rust stable 1.99.1; dipendenze dirette esatte e risoluzioni in `bun.lock`/`Cargo.lock`. Bun è solo tooling, non viene distribuito. Prerequisiti Linux: GTK3 e WebKitGTK 4.1; Windows: Windows 11 con Media Foundation H.264/AAC e API Cloud Files, toolchain Rust MSVC e strumenti di compilazione C++, runtime WebView2 già presente per avviare l’app.
 
+### Ciclo rapido locale
+
+Installare le dipendenze una volta con `bun install --frozen-lockfile` (ripetere se cambia `bun.lock`). Durante le modifiche avviare dalla radice:
+
 ```sh
-bun install --frozen-lockfile
-bun run test
-bun run build
-bun run test:ui --timeout 60000
-bun run tauri dev
-bun run tauri build --debug --no-bundle
+bun run tauri dev -- --locked
 ```
+
+Lasciare il terminale aperto: Vite aggiorna il frontend senza ricompilare Rust; le modifiche Rust causano ricompilazione e riavvio dell’app. Questa modalità richiede il server di sviluppo: il suo eseguibile non è una copia autonoma da distribuire.
+
+A fine serie, terminare la sessione dev con Ctrl+C e chiudere eventuali altre istanze dell’app prima di generare l’eseguibile con frontend incorporato:
+
+```sh
+bun run tauri build --debug --no-bundle -- --locked
+```
+
+Su Windows il risultato è `target/debug/runbook-studio.exe`, con `target/debug/fixtures/` adiacente. Avviarlo direttamente; per trasferirlo copiare entrambi. Non serve il server Vite, ma resta necessario WebView2. Build debug per prove, non rilascio ottimizzato o firmato.
+
+Conservare `target/`: Cargo riusa gli artefatti e la compilazione incrementale. Non eseguire `cargo clean` tra le prove. La prima compilazione, i cambi di toolchain/dipendenze e il passaggio fra dev e build autonoma possono richiedere più lavoro; le due modalità non riusano necessariamente tutti gli artefatti. La build autonoma mantiene `svelte-check` e il bundle Vite; non eseguire prima anche `bun run build`, perché Tauri lo richiama già.
+
+### Controlli completi
+
+Il ciclo rapido non sostituisce i test; eseguirli per validare la serie di modifiche, senza ripeterli solo per riaprire l’app:
+
+```sh
+bun run test
+bun run test:ui --timeout 60000
+```
+
+`test:ui` include già la build frontend. Per controllare e compilare soltanto il frontend: `bun run build`.
 
 Nell’ambiente Linux originario i tool richiedevano il prefisso `mise exec bun@1.4.4 rust@stable --`; sul PC Windows sono ora nel PATH. Per il solo smoke Linux nell’ambiente originario: `GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1` (Wayland nativo ha fallito; non è una verifica Windows).
 
@@ -82,13 +104,13 @@ La cattura non ha un limite arbitrario di durata/dimensione. Se supera il limite
 
 ### Verifica e pubblicazione del progetto · #21
 
-Sotto l’editor sono disponibili **Pubblica** e **Pulisci versioni precedenti**. **Pubblica** apre la finestra di verifica, pubblicazione e ritiro. Dopo la prova indipendente, compilare **Verificatore** e **Data verifica** nella finestra, controllare il riepilogo e i problemi bloccanti e attestare la prova. **Conferma verifica e pubblica** registra la verifica e pubblica direttamente in `pubblicato/catalogo/`, inizialmente assente, attraverso la transazione del publisher esistente. Il verificatore deve differire da **tutti** gli autori; può coincidere con il responsabile della manutenzione. Identità dichiarative, nessun login.
+Sotto l’editor sono disponibili **Pubblica** e **Pulisci versioni precedenti**. **Pubblica** apre la finestra di verifica, pubblicazione e ritiro. Dopo la prova indipendente, compilare **Verificatore** e **Data verifica** e premere **Conferma verifica e pubblica**: il clic attesta la prova, senza checkbox separata. La finestra contiene solo i due campi e i pulsanti **Conferma verifica e pubblica** e **Ritira guida**; si chiude con Esc o clic all’esterno, salvo durante un’operazione. Gli impedimenti sono disponibili nel tooltip del pulsante di conferma; gli errori operativi compaiono nell’editor dopo la chiusura della finestra. **Conferma verifica e pubblica** registra la verifica e pubblica direttamente in `pubblicato/catalogo/`, inizialmente assente, attraverso la transazione del publisher esistente. Il verificatore deve differire da **tutti** gli autori; può coincidere con il responsabile della manutenzione. Identità dichiarative, nessun login.
 
 `OpenProject::readiness`, `confirm_and_publish`, `publication_status` e `retry_publication` sono il confine applicativo. Una copia privata persistente del JSON esatto e delle risorse referenziate viene conservata prima di registrare la verifica. La riprova richiede corrispondenza byte per byte con sorgenti e risorse correnti, rifiuta collegamenti filesystem pericolosi e rigenera gli artefatti con il renderer canonico: non pubblica HTML/script letti da sidecar. Le verifiche legacy senza copia vincolata richiedono una nuova conferma. Le copie private non sono una cronologia né materiale da condividere; possono contenere originali sensibili.
 
-Durante la pubblicazione editor, annulla/ripristina e navigazione sono bloccati; anche il backend rifiuta operazioni sovrapposte sull’archivio. Un errore di destinazione conserva la verifica valida e l’ultima pubblicazione: **Verificata, pubblicazione non completata**, errore e **Riprova pubblicazione**, anche dopo riapertura. Qualunque modifica successiva è subito una bozza, invalida la verifica al salvataggio e non cambia la pubblicazione precedente. La conferma non cancella la cronologia dei contenuti della sessione. **Pulisci versioni precedenti** richiede conferma e riusa le protezioni esistenti della corrente.
+Durante la pubblicazione editor, annulla/ripristina e navigazione sono bloccati; anche il backend rifiuta operazioni sovrapposte sull’archivio. Un errore di destinazione conserva la verifica valida e l’ultima pubblicazione: riaprire **Pubblica** e usare **Conferma verifica e pubblica**, mantenendo verificatore e data, per riprovare anche dopo riapertura del progetto. Qualunque modifica successiva è subito una bozza, invalida la verifica al salvataggio e non cambia la pubblicazione precedente. La conferma non cancella la cronologia dei contenuti della sessione. **Pulisci versioni precedenti** richiede conferma e riusa le protezioni esistenti della corrente.
 
-Il successo locale **non** attesta la sincronizzazione OneDrive: trasferire il catalogo completo. Accesso esclusivo locale, non coordinamento tra processi o protezione da sostituzioni ostili simultanee del filesystem. Le immagini PNG statiche sono importabili, incollabili, catturabili e modificabili; i video MP4 H.264 sono importabili e tagliabili (#19); registrazione dal blocco disponibile (#20). **Ritira guida…** richiede conferma esplicita: rimuove la guida dal catalogo operativo e dalla ricerca, sostituisce la destinazione stabile con un avviso e conserva sorgenti, verifica e tutte le versioni/risorse. Riferimenti entranti da altre guide ancora pubblicate bloccano il ritiro, indicando gli ID coinvolti; i riferimenti a destinazioni ritirate o incomplete bloccano una nuova conferma. Dopo riapertura, **Riprova pubblicazione** ripubblica la revisione ancora verificata; una bozza modificata richiede una nuova prova e conferma. Nessuna revoca delle copie offline.
+Il successo locale **non** attesta la sincronizzazione OneDrive: trasferire il catalogo completo. Accesso esclusivo locale, non coordinamento tra processi o protezione da sostituzioni ostili simultanee del filesystem. Le immagini PNG statiche sono importabili, incollabili, catturabili e modificabili; i video MP4 H.264 sono importabili e tagliabili (#19); registrazione dal blocco disponibile (#20). **Ritira guida** richiede conferma esplicita: rimuove la guida dal catalogo operativo e dalla ricerca, sostituisce la destinazione stabile con un avviso e conserva sorgenti, verifica e tutte le versioni/risorse. Riferimenti entranti da altre guide ancora pubblicate bloccano il ritiro, indicando gli ID coinvolti; i riferimenti a destinazioni ritirate o incomplete bloccano una nuova conferma. Dopo riapertura, **Conferma verifica e pubblica** ripubblica la revisione ancora verificata mantenendo verificatore e data; una bozza modificata richiede una nuova prova e conferma. Nessuna revoca delle copie offline.
 
 Il ritiro riusa journal locale, sostituzione dei controlli e rollback del publisher. Un ritiro interrotto viene annullato alla riapertura dell’archivio, ripristinando l’ultimo catalogo operativo valido; controlli modificati esternamente sospendono il recupero senza sovrascrittura. Cataloghi/journal precedenti restano leggibili; il flag facoltativo di ritiro non compare nelle guide attive. La ripubblicazione riusa il recupero esistente. Non è l’UX di recupero dei conflitti sorgente del ticket #12.
 

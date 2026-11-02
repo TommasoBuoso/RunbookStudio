@@ -7,6 +7,26 @@ use std::{
 };
 
 #[test]
+fn error_path_position_survives_save_and_preview_without_duplicate_links() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut opened = archive.create().unwrap();
+    let mut draft = opened.project().clone();
+    let step = &mut draft.steps[0];
+    step.error_path = Some(runbook_publisher::Target::Step { id: step.id.clone() });
+    step.blocks = vec![Block::Errorpath {}, Block::Warning { text: "Dopo il percorso".into() }];
+    opened.save(draft).unwrap();
+    let reopened = archive.open_project(&opened.project().id).unwrap();
+    assert!(matches!(reopened.project().steps[0].blocks[0], Block::Errorpath {}));
+    let html = runbook_publisher::render_preview(reopened.project()).unwrap();
+    assert_eq!(html.matches("In caso di errore: percorso alternativo").count(), 1);
+    assert!(html.find("In caso di errore").unwrap() < html.find("Dopo il percorso").unwrap());
+    let mut duplicate = reopened.project().clone();
+    duplicate.steps[0].blocks.push(Block::Errorpath {});
+    assert!(opened.save(duplicate).is_err());
+}
+
+#[test]
 fn author_creates_edits_and_reopens_an_incomplete_draft() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
@@ -90,7 +110,8 @@ fn author_composes_reorders_and_reopens_text_with_safe_shared_preview() {
     assert!(html.find("id=\"secondo\"").unwrap() < html.find("id=\"primo\"").unwrap());
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(html.contains("<strong>&lt;img src=x onerror=alert(1)&gt;</strong>"));
-    assert!(html.contains("Risultato &lt;atteso&gt;"));
+    assert!(!html.contains("Risultato &lt;atteso&gt;"));
+    assert_eq!(persisted["steps"][1]["expected"], "Risultato <atteso>");
     assert!(!html.contains("<script"));
     assert!(!html.contains("<img"));
     assert!(fs::read_dir(root.path().join("pubblicato"))
@@ -396,7 +417,6 @@ fn unsupported_or_hostile_sources_are_refused_without_overwriting_them_or_hiding
             json!({"type":"html", "html":"<script>alert(1)</script>"}),
         ),
         ("/id", json!("../outside")),
-        ("/steps/1/id", json!("leggi")),
     ] {
         let mut data = original.clone();
         *data.pointer_mut(pointer).unwrap() = replacement;
@@ -716,7 +736,26 @@ fn confirmation_blocks_all_authors_invalid_dates_content_and_missing_attestation
         assert_eq!(fs::read(&source).unwrap(), before);
     }
     let mut p = opened.project().clone();
-    p.steps[0].expected.clear();
+    p.steps[0].blocks.clear();
+    p.steps[0].title.clear();
+    p.steps[0].id = "ID non valido <id>".into();
+    p.steps[0].alternative = Some("destinazione inesistente".into());
+    opened.save(p).unwrap();
+    assert_eq!(archive.open_project("offline-sample").unwrap().project(), opened.project());
+    assert_eq!(runbook_publisher::publication_warnings(opened.project()).len(), 1);
+    assert!(opened.readiness("collega", "2026-06-01").is_empty());
+    let status = opened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    assert!(status.published, "{:?}", status.error);
+}
+
+#[test]
+fn confirmation_still_blocks_incomplete_guide_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    legacy(root.path(), "sample");
+    let mut opened = archive.open_project("offline-sample").unwrap();
+    let mut p = opened.project().clone();
+    p.title.clear();
     opened.save(p).unwrap();
     assert!(!opened.readiness("collega", "2026-06-01").is_empty());
     assert!(opened

@@ -323,19 +323,33 @@ pub async fn guide_options(
     }).await.map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+pub struct PublicationReadiness {
+    blockers: Vec<String>,
+    warnings: Vec<String>,
+}
+
 #[tauri::command]
 pub async fn publication_readiness(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     verifier: String,
     date: String,
-) -> Result<Vec<String>, String> {
+) -> Result<PublicationReadiness, String> {
     controller(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Projects>();
         let session = state.0.lock().map_err(|e| e.to_string())?;
-        if session.dirty { return Ok(vec!["Salvare la bozza prima della verifica".into()]); }
-        Ok(session.opened.as_ref().ok_or("Aprire un progetto")?.readiness(&verifier, &date))
+        let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
+        let blockers: Vec<String> = if session.dirty {
+            vec!["Salvare la bozza prima della verifica".into()]
+        } else {
+            opened.readiness(&verifier, &date)
+        };
+        Ok(PublicationReadiness {
+            blockers,
+            warnings: runbook_publisher::publication_warnings(opened.project()),
+        })
     }).await.map_err(|e| e.to_string())?
 }
 
