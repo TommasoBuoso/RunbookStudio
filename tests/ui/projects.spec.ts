@@ -514,8 +514,39 @@ test('panel borders resize adjacent panels without width sliders or content chan
   await drag('Ridimensiona passaggi ed editor', 30);
   await expect.poll(() => width('nav')).toBeCloseTo(withoutPreview + 30, 0);
   await page.getByRole('button', { name: 'Nascondi passaggi', exact: true }).click();
-  await expect(page.locator('.panel-border')).toHaveCount(0);
+  await expect(page.locator('.panels > .panel-border')).toHaveCount(0);
   await expect(page.locator('.editor')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(true);
+});
+
+test('outer borders expand the workspace within the viewport, including with side panels hidden', async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 1000 });
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const area = page.locator('.panel-area');
+  const width = () => area.evaluate(element => element.getBoundingClientRect().width);
+  const initial = await width();
+  for (const [side, delta] of [['sinistro', -40], ['destro', 40]] as const) {
+    const border = page.getByRole('button', { name: `Ridimensiona bordo esterno ${side}`, exact: true });
+    const box = (await border.boundingBox())!;
+    const before = await width();
+    await page.mouse.move(box.x + box.width / 2, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + delta, box.y + 20, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(width).toBeCloseTo(before + 80, 0);
+  }
+  const right = page.getByRole('button', { name: 'Ridimensiona bordo esterno destro', exact: true });
+  await right.press('ArrowLeft');
+  await expect.poll(width).toBeCloseTo(initial + 120, 0);
+  await page.getByRole('button', { name: 'Nascondi passaggi', exact: true }).click();
+  await page.getByRole('button', { name: 'Nascondi anteprima', exact: true }).click();
+  await right.press('ArrowRight');
+  await expect.poll(width).toBeCloseTo(initial + 160, 0);
+  await page.setViewportSize({ width: 1000, height: 1000 });
+  const bounds = (await area.boundingBox())!;
+  expect(bounds.x).toBeGreaterThanOrEqual(8);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(992);
   expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_can_close'))).toBe(true);
 });
 

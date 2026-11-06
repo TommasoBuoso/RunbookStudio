@@ -350,21 +350,29 @@
   let stepsWidth = $state(20);
   let editorWidth = $state(40);
   let previewWidth = $state(40);
-  type Border = 'steps' | 'preview';
+  let workspaceWidth = $state<number | null>(null);
+  type Border = 'steps' | 'preview' | 'left' | 'right';
   let resizing = $state(false);
-  let drag: { side: Border; x: number; left: number; total: number } | null = null;
+  let drag: { side: Border; x: number; left: number; total: number; scale: number } | null = null;
 
   function borderSizes(handle: HTMLElement, side: Border) {
     const panels = handle.parentElement!;
+    if (side === 'left' || side === 'right') {
+      return { side, left: panels.getBoundingClientRect().width, total: window.innerWidth - 16, scale: side === 'left' ? -2 : 2 };
+    }
     if (showSteps) stepsWidth = panels.querySelector('nav')!.getBoundingClientRect().width;
     editorWidth = panels.querySelector('.editor')!.getBoundingClientRect().width;
     if (showPreview) previewWidth = panels.querySelector('aside')!.getBoundingClientRect().width;
     const left = side === 'steps' ? stepsWidth : editorWidth;
     const right = side === 'steps' ? editorWidth : previewWidth;
-    return { side, left, total: left + right };
+    return { side, left, total: left + right, scale: 1 };
   }
 
   function resizeBorder(side: Border, left: number, total: number) {
+    if (side === 'left' || side === 'right') {
+      workspaceWidth = Math.min(total, Math.max(240 + (showSteps ? 160 : 0) + (showPreview ? 160 : 0), left));
+      return;
+    }
     left = Math.max(side === 'steps' ? 160 : 240, Math.min(left, total - (side === 'steps' ? 240 : 160)));
     if (side === 'steps') { stepsWidth = left; editorWidth = total - left; }
     else { editorWidth = left; previewWidth = total - left; }
@@ -900,6 +908,8 @@
     <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
     <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
     <button disabled={busy} aria-pressed={showPreview} onclick={() => showPreview = !showPreview}>{showPreview ? 'Nascondi anteprima' : 'Mostra anteprima'}</button>
+    <div class="panel-area" class:resizing style:width={workspaceWidth === null ? '100%' : `${workspaceWidth}px`}>
+    {@render panelBorder('left', 'Ridimensiona bordo esterno sinistro')}
     <div class="panels" class:resizing style:grid-template-columns={`${showSteps ? `minmax(160px, ${stepsWidth}fr) 0px ` : ''}minmax(240px, ${editorWidth}fr)${showPreview ? ` 0px minmax(160px, ${previewWidth}fr)` : ''}`}>
       {#if showSteps}
         <nav aria-label="Passaggi">
@@ -1017,6 +1027,8 @@
         </aside>
       {/if}
     </div>
+    {@render panelBorder('right', 'Ridimensiona bordo esterno destro')}
+    </div>
     <div aria-label="Azioni pubblicazione">
       <button disabled={blocked} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
       <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
@@ -1049,7 +1061,7 @@
 </section>
 
 {#snippet panelBorder(side: Border, label: string)}
-  <button class="panel-border" aria-label={label} disabled={busy}
+  <button class="panel-border" class:outer-left={side === 'left'} class:outer-right={side === 'right'} aria-label={label} disabled={busy}
     onpointerdown={event => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -1058,7 +1070,7 @@
       event.currentTarget.setPointerCapture(event.pointerId);
     }}
     onpointermove={event => {
-      if (drag) resizeBorder(drag.side, drag.left + event.clientX - drag.x, drag.total);
+      if (drag) resizeBorder(drag.side, drag.left + (event.clientX - drag.x) * drag.scale, drag.total);
     }}
     onpointerup={event => event.currentTarget.releasePointerCapture(event.pointerId)}
     onlostpointercapture={() => { drag = null; resizing = false; }}
@@ -1067,7 +1079,7 @@
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       const sizes = borderSizes(event.currentTarget, side);
-      resizeBorder(side, sizes.left + (event.key === 'ArrowLeft' ? -20 : 20), sizes.total);
+      resizeBorder(side, sizes.left + (event.key === 'ArrowLeft' ? -20 : 20) * sizes.scale, sizes.total);
     }}
   ></button>
 {/snippet}
@@ -1118,9 +1130,13 @@
   section { padding-bottom: 2rem; }
   .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
   .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
+  .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
   .panels { display: grid; overflow-x: auto; }
   .panels > :not(.panel-border) { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
-  .panels > .panel-border { width: 8px; margin: 0 -4px; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 1; }
+  .panel-border { width: 8px; margin: 0 -4px; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 1; }
+  .outer-left, .outer-right { position: absolute; top: 0; bottom: 0; }
+  .outer-left { left: 0; }
+  .outer-right { right: 0; }
   .panel-border:hover:not(:disabled), .panel-border:focus-visible { background: #176599; }
   .resizing { cursor: col-resize; user-select: none; }
   .resizing iframe { pointer-events: none; }
