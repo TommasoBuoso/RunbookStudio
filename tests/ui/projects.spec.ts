@@ -2302,6 +2302,152 @@ test('cancel finalizes without insertion, blocks close while finalizing and pres
   await expect(recovery).not.toHaveAttribute('open', '');
 });
 
+test('focusing and blurring a text block keeps vertical block positions stable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await first.fill('Primo blocco');
+  await separateText(page, 'Secondo blocco');
+  const block1 = page.getByRole('group', { name: 'Blocco 1', exact: true });
+  const block2 = page.getByRole('group', { name: 'Blocco 2', exact: true });
+  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).not.toBeVisible();
+  const initialTop1 = await topInSurface(block1);
+  const initialTop2 = await topInSurface(block2);
+
+  await first.focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).toBeVisible();
+  expect(await topInSurface(block1)).toBeCloseTo(initialTop1, 0);
+  expect(await topInSurface(block2)).toBeCloseTo(initialTop2, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).not.toBeVisible();
+  expect(await topInSurface(block1)).toBeCloseTo(initialTop1, 0);
+  expect(await topInSurface(block2)).toBeCloseTo(initialTop2, 0);
+});
+
+test('activating and deactivating image and video controls does not shift subsequent blocks', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
+
+  const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await first.fill('Prima\n\nDopo');
+  await first.locator('p').nth(1).click();
+  await first.pressSequentially('/capture');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+
+  const imageBlock = page.getByRole('group', { name: 'Blocco 2', exact: true });
+  const afterImage = page.getByRole('group', { name: 'Blocco 3', exact: true });
+  await expect(imageBlock.locator('img.inline-image')).toBeVisible();
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+  const afterImageTop = await topInSurface(afterImage);
+
+  await imageBlock.focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).toBeVisible();
+  expect(await topInSurface(afterImage)).toBeCloseTo(afterImageTop, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+  expect(await topInSurface(afterImage)).toBeCloseTo(afterImageTop, 0);
+
+  const third = page.getByRole('textbox', { name: 'Azione testuale 3', exact: true });
+  await third.fill('Prima video\n\nDopo video');
+  await third.locator('p').nth(1).click();
+  await third.pressSequentially('/record');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  const recordDialog = page.getByRole('dialog', { name: 'Registra video nel passaggio', exact: true });
+  await recordDialog.getByRole('button', { name: 'Avvia registrazione', exact: true }).click();
+  await recordDialog.getByRole('button', { name: 'Termina e salva', exact: true }).click();
+  await expect(recordDialog).not.toBeVisible();
+
+  const videoBlock = page.getByRole('group', { name: 'Blocco 4', exact: true });
+  const afterVideo = page.getByRole('group', { name: 'Blocco 5', exact: true });
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+  const afterVideoTop = await topInSurface(afterVideo);
+
+  await videoBlock.focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).toBeVisible();
+  expect(await topInSurface(afterVideo)).toBeCloseTo(afterVideoTop, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+  expect(await topInSurface(afterVideo)).toBeCloseTo(afterVideoTop, 0);
+});
+
+test('entering and leaving a table keeps surrounding text vertically stable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
+
+  await editor.fill('Prima della tabella');
+  await moveCaret(editor, 'ControlOrMeta+End');
+  await editor.press('Enter');
+  await editor.pressSequentially('/table');
+  await editor.press('Enter');
+  await expect(editor.getByRole('table')).toHaveCount(1);
+
+  const beforeParagraph = editor.locator(':scope > p').first();
+  const table = editor.getByRole('table');
+  const afterParagraph = editor.locator(':scope > p').last();
+  await afterParagraph.click();
+  await page.keyboard.type('Dopo la tabella');
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toHaveCount(0);
+
+  const beforeTop = await topInSurface(beforeParagraph);
+  const tableTop = await topInSurface(table);
+  const afterTop = await topInSurface(afterParagraph);
+
+  await editor.getByRole('cell').first().click();
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toBeVisible();
+  expect(await topInSurface(beforeParagraph)).toBeCloseTo(beforeTop, 0);
+  expect(await topInSurface(table)).toBeCloseTo(tableTop, 0);
+  expect(await topInSurface(afterParagraph)).toBeCloseTo(afterTop, 0);
+
+  await afterParagraph.click();
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toHaveCount(0);
+  expect(await topInSurface(beforeParagraph)).toBeCloseTo(beforeTop, 0);
+  expect(await topInSurface(table)).toBeCloseTo(tableTop, 0);
+  expect(await topInSurface(afterParagraph)).toBeCloseTo(afterTop, 0);
+});
+
+test('verified-to-draft transition and path problem notices do not shift the writing surface', async ({ page }) => {
+  await publishable(page);
+  await metadataDisclosure(page).locator('summary').click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const surface = page.locator('.writing-surface');
+  const documentTopOf = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+
+  const verifiedNotice = page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true });
+  await expect(verifiedNotice).toBeVisible();
+  const initialSurfaceTop = await documentTopOf(surface);
+
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.click();
+  await page.keyboard.type(' aggiornata');
+  await expect(verifiedNotice).toHaveCount(0);
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+
+  await insert(page, 'choice', 0, true);
+  const pathNotice = page.getByRole('region', { name: 'Problemi dei percorsi', exact: true });
+  await expect(pathNotice).toBeVisible();
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+
+  const choice = page.getByRole('group', { name: 'Blocco 2', exact: true });
+  await choice.getByLabel('Etichetta alternativa 1', { exact: true }).fill('Continua');
+  await choice.getByLabel('Alternativa 1 — tipo destinazione', { exact: true }).selectOption('step');
+  await choice.getByLabel('Alternativa 1 — destinazione', { exact: true }).selectOption({ label: 'Controlla' });
+  await expect(pathNotice).toHaveCount(0);
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+});
+
 test('manual open and automatic resume unlock text editing while publication status and guides load in background', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();

@@ -1020,7 +1020,9 @@
     {/if}
     <button disabled={blocked} onclick={list}>Elenco progetti</button>
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
-    {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    <div class="verification-status">
+      {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    </div>
     <details>
       <summary>Contenuti e metadati</summary>
       <fieldset disabled={editingBlocked}>
@@ -1032,12 +1034,6 @@
     </details>
     <button disabled={busy} onclick={() => void refreshGuides()}>Aggiorna guide destinazione</button>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
-    {#if pathProblems.length}
-      <section aria-label="Problemi dei percorsi">
-        <h3>Percorsi da completare — bozza salvabile</h3>
-        <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
-      </section>
-    {/if}
     <button disabled={editingBlocked || !past.length} onclick={() => history(false)}>Annulla</button>
     <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
     <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
@@ -1167,6 +1163,12 @@
       <button disabled={blocked || !publicationReady} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
       <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
+    {#if pathProblems.length}
+      <section aria-label="Problemi dei percorsi">
+        <h3>Percorsi da completare — bozza salvabile</h3>
+        <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
+      </section>
+    {/if}
     <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}
       onpointerdown={event => {
         if (busy || event.target !== event.currentTarget) return;
@@ -1262,6 +1264,8 @@
 
 <style>
   section { padding-bottom: 2rem; }
+  .verification-status { min-height: 1.5rem; margin: .25rem 0; }
+  .verification-status p { margin: 0; line-height: 1.5rem; }
   .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
   .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
   .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
@@ -1281,7 +1285,7 @@
   button { font: inherit; padding: .5rem; margin: .2rem; overflow-wrap: anywhere; }
   ol { padding-left: 1.25rem; }
   [aria-current='step'] { font-weight: bold; border: 2px solid #176599; }
-  article { border: 0; padding: .1rem 0; }
+  article { position: relative; border: 0; padding: .1rem 0; }
   .writing-surface { position: relative; background: var(--surface); padding: 1rem; margin-top: 1rem; border: 1px solid #aaa; }
   .step-title { width: calc(100% - 2rem); border: 0; font-size: 1.5rem; font-weight: bold; }
   .editor-help { position: fixed; top: 4rem; right: 1rem; z-index: 10; }
@@ -1290,10 +1294,13 @@
   .editor { position: relative; }
   .inline-image { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
   .block-controls, .media-controls { display: none; }
+  .block-controls { position: absolute; top: 0; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
+  .media-controls { position: absolute; top: 100%; left: 0; right: 0; z-index: 6; background: var(--surface); border: 1px solid #777; padding: .5rem; box-shadow: 0 3px 10px #0003; }
   .writing-surface article:not(:focus-within):not(.image-editing) :is(button, [role='status']) { display: none; }
-  article:focus-within > .block-controls, article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
+  article:focus-within > .block-controls { display: flex; align-items: center; }
+  article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
   article:focus-visible { outline: 2px solid #176599; }
-  .media { background: var(--muted); padding: .5rem; }
+  .media { background: var(--muted); padding: .5rem; min-height: 2.5rem; }
   .warning { border: 2px solid #805000; border-left-width: .5rem; background: var(--warning-bg); color: var(--warning-text); }
   .command { font-family: monospace; white-space: pre-wrap; }
   iframe { width: 100%; height: 62vh; border: 0; background: var(--surface); }
