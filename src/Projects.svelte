@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke, isTauri } from '@tauri-apps/api/core';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { Area } from './area-selection';
   import type { ArchiveView, Project, ProjectSummary, Document, Block, PublicationStatus, Target, GuideOption } from './projects';
   import RichText from './RichText.svelte';
@@ -461,6 +461,8 @@
     tags = value.tags.join(', ');
     authors = value.authors.join(', ');
     selected = value.steps[0]?.id || '';
+    scrolledPreviewStep = '';
+    savedPreviewScroll = 0;
     past = [];
     future = [];
     checkpoint = content();
@@ -605,9 +607,35 @@
     changed(true, typing ? block.id : '', next);
   }
 
-  function scrollPreview() {
+  let scrolledPreviewStep = '';
+  let savedPreviewScroll = 0;
+
+  function applyPreviewTheme() {
     if (frame?.contentDocument) frame.contentDocument.documentElement.dataset.theme = theme;
-    frame?.contentDocument?.getElementById(selected)?.scrollIntoView({ block: 'start' });
+  }
+
+  function scrollPreviewToStep(stepId: string): boolean {
+    const doc = frame?.contentDocument;
+    const win = frame?.contentWindow;
+    if (!doc || !win || !stepId) return false;
+    const target = doc.getElementById(stepId);
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    const top = Math.max(0, rect.top + win.scrollY);
+    win.scrollTo(win.scrollX, top);
+    savedPreviewScroll = win.scrollY;
+    return rect.height > 0;
+  }
+
+  function onPreviewLoad() {
+    applyPreviewTheme();
+    const win = frame?.contentWindow;
+    if (!win) return;
+    if (selected && scrolledPreviewStep !== selected) {
+      if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
+    } else {
+      win.scrollTo(win.scrollX, savedPreviewScroll);
+    }
   }
 
   let previewSequence = 0;
@@ -622,18 +650,55 @@
         pendingPreview = undefined;
         try {
           const html = await invoke<string>('preview_project', { project: value });
-          if (sequence === previewSequence) { preview = html; previewError = ''; }
+          if (sequence === previewSequence) {
+            if (preview !== html) {
+              if (scrolledPreviewStep === selected && frame?.contentWindow) {
+                savedPreviewScroll = frame.contentWindow.scrollY;
+              }
+              preview = html;
+            }
+            previewError = '';
+          }
         } catch (cause) { if (sequence === previewSequence) { preview = ''; previewError = String(cause); } }
       }
     } finally { previewRunning = false; }
   }
-  $effect(() => { selected; frame; scrollPreview(); });
+  $effect(() => { theme; frame; applyPreviewTheme(); });
   $effect(() => {
-    const value = project && $state.snapshot(project);
+    const stepId = selected;
+    if (!frame || !stepId) return;
+    if (stepId !== scrolledPreviewStep && scrollPreviewToStep(stepId)) {
+      scrolledPreviewStep = stepId;
+    }
+  });
+  $effect(() => {
+    if (!project) {
+      ++previewSequence;
+      pendingPreview = undefined;
+      scrolledPreviewStep = '';
+      savedPreviewScroll = 0;
+      preview = '';
+      return;
+    }
+    // Track only preview-relevant content, not server revision/schema/verification metadata.
+    const id = project.id;
+    const title = project.title;
+    const tags = $state.snapshot(project.tags);
+    const authors = $state.snapshot(project.authors);
+    const maintainer = project.maintainer;
+    const steps = $state.snapshot(project.steps);
+    const value: Project = untrack(() => ({
+      ...$state.snapshot(project!),
+      id,
+      title,
+      tags,
+      authors,
+      maintainer,
+      steps,
+    }));
     const sequence = ++previewSequence;
     pendingPreview = undefined;
     const refresh = setTimeout(() => {
-      if (!value) { preview = ''; return; }
       pendingPreview = { value, sequence };
       void runPreview();
     }, 80);
@@ -708,17 +773,15 @@
     error = '';
     try {
       const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
+      // Update only authoritative server metadata so unchanged autosaves do not re-trigger preview.
+      project.revision = saved.revision;
+      project.schema_version = saved.schema_version;
+      project.verification = saved.verification;
       if (edit === revision) {
-        project = saved;
         dirty = false;
         sessionStorage.removeItem(localKey);
         recovery = { available: false, conflict: false };
         protectClose(false);
-      } else {
-        // Keep edits typed during the write, but use the server's new revision for the next save.
-        project.revision = saved.revision;
-        project.schema_version = saved.schema_version;
-        project.verification = saved.verification;
       }
       error = '';
     } catch (cause) {
@@ -1052,7 +1115,7 @@
         <aside aria-label="Anteprima">
           <h3>Anteprima — non è una verifica</h3>
           {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
-          <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={scrollPreview}></iframe>
+          <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={onPreviewLoad}></iframe>
         </aside>
       {/if}
     </div>
