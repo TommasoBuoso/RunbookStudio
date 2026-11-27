@@ -21,17 +21,17 @@ pub(crate) fn fail_startup(failure: StartupFailure) -> ! {
 }
 
 #[cfg(windows)]
+fn to_wide_null(text: &str) -> Vec<u16> {
+    text.replace('\0', " ")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
 fn show_native_error_dialog(title: &str, message: &str) {
-    let message: Vec<u16> = message
-        .replace('\0', " ")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let title: Vec<u16> = title
-        .replace('\0', " ")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let message = to_wide_null(message);
+    let title = to_wide_null(title);
     // Native dialog works even when no webview or console window is available.
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
