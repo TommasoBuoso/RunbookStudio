@@ -840,10 +840,9 @@ impl OpenProject {
             .collect()
     }
 
-    fn saved_verification(
-        &self,
-    ) -> Result<(SavedVerification, Project, BTreeMap<String, Vec<u8>>)> {
+    fn saved_verification_snapshot(&self) -> Result<(SavedVerification, PathBuf)> {
         self.unchanged()?;
+        validate(&self.project)?;
         let saved: SavedVerification = serde_json::from_slice(
             &read_source(&self.path.join(".verifica.json"), LIMIT).map_err(|e| e.to_string())?,
         )
@@ -867,6 +866,13 @@ impl OpenProject {
                 return Err("Risorse modificate: serve una nuova conferma della verifica".into());
             }
         }
+        Ok((saved, snapshot))
+    }
+
+    fn saved_verification(
+        &self,
+    ) -> Result<(SavedVerification, Project, BTreeMap<String, Vec<u8>>)> {
+        let (saved, snapshot) = self.saved_verification_snapshot()?;
         // Rebuild only from captured inputs; snapshot HTML and generated rasters are never trusted.
         let (p, artifacts) = prepare_project(self.project.clone(), &snapshot, true).map_err(|e| e.to_string())?;
         Ok((saved, p, artifacts))
@@ -878,8 +884,8 @@ impl OpenProject {
     }
 
     fn publication_status_unlocked(&self) -> PublicationStatus {
-        let mut status = match self.saved_verification() {
-            Ok((mut saved, _, _)) => {
+        let mut status = match self.saved_verification_snapshot() {
+            Ok((mut saved, _)) => {
                 saved.status.verified = true;
                 saved.status
             }
@@ -1057,7 +1063,7 @@ impl OpenProject {
                     .unwrap_or("Pubblicazione locale completata")
             ));
         }
-        if self.saved_verification().is_err() {
+        if self.saved_verification_snapshot().is_err() {
             saved.status.verified = false;
             saved.status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire e verificare la bozza. La pubblicazione contiene soltanto gli artefatti verificati.".into());
         }
