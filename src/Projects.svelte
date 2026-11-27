@@ -381,13 +381,39 @@
     else { editorWidth = left; previewWidth = total - left; }
   }
   let preview = $state('');
-  const imageSources = $derived.by(() => {
-    if (!step || !preview) return [];
-    const html = new DOMParser().parseFromString(preview, 'text/html');
-    return Array.from(html.getElementById(step.id)?.querySelectorAll('img') ?? []).map(image => {
-      const source = image.getAttribute('src') ?? '';
-      return source.startsWith('data:image/png;base64,') ? source : '';
-    });
+  let inlineImages = $state<Record<string, string>>({});
+  const inlineImageRequests = new Map<string, Promise<void>>();
+  function inlineImageKey(projectId: string, block: Extract<Block, { type: 'image' | 'editedimage' }>) {
+    return JSON.stringify([projectId, block.path, block.type === 'editedimage' ? block.edit : null]);
+  }
+  function clearInlineImages() {
+    projectSession++;
+    inlineImages = {};
+    inlineImageRequests.clear();
+  }
+  $effect(() => {
+    const currentProject = project;
+    const currentStep = step;
+    if (!currentProject || !currentStep) return;
+    const projectId = currentProject.id;
+    const session = projectSession;
+    for (const block of currentStep.blocks) {
+      if (block.type !== 'image' && block.type !== 'editedimage') continue;
+      const key = inlineImageKey(projectId, block);
+      if (inlineImages[key] || inlineImageRequests.has(key)) continue;
+      const edit = block.type === 'editedimage' ? $state.snapshot(block.edit) : null;
+      const request = invoke<string>('project_preview_image', { projectId, path: block.path, edit })
+        .then(source => {
+          if (session === projectSession && project?.id === projectId && source.startsWith('data:image/png;base64,')) {
+            inlineImages = { ...inlineImages, [key]: source };
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inlineImageRequests.delete(key);
+        });
+      inlineImageRequests.set(key, request);
+    }
   });
   let previewError = $state('');
   let guides = $state<GuideOption[]>([]);
@@ -423,6 +449,7 @@
     projectSession++;
     publicationReady = false;
     generation++;
+    clearInlineImages();
     draftIds.clear();
     editingImage = null;
     // Legacy blocks gain identities in memory; opening alone never rewrites a source.
@@ -746,7 +773,7 @@
     error = '';
     try {
       const selected = await invoke<ArchiveView | null>('choose_archive', { create });
-      if (selected) { projectSession++; publicationReady = false; archive = selected.root; projects = selected.projects; project = null; }
+      if (selected) { projectSession++; publicationReady = false; archive = selected.root; projects = selected.projects; project = null; clearInlineImages(); }
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -766,7 +793,7 @@
   async function list() {
     busy = true;
     error = '';
-    try { projects = await invoke<ProjectSummary[]>('list_projects'); projectSession++; publicationReady = false; project = null; }
+    try { projects = await invoke<ProjectSummary[]>('list_projects'); projectSession++; publicationReady = false; project = null; clearInlineImages(); }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -820,6 +847,7 @@
       projectSession++;
       publicationReady = false;
       project = null;
+      clearInlineImages();
       dirty = false;
       hasLocalEdits = false;
       recovery = { available: false, conflict: false };
@@ -991,7 +1019,7 @@
                     onchange={(document, typing) => changeText(index, document, typing, draft)} onhistory={history}
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
-                  {@const source = imageSources[step.blocks.slice(0, index).filter(item => item.type === 'image' || item.type === 'editedimage').length]}
+                  {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
                   {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<h4>Immagine PNG {block.alt}</h4>{/if}
                   <div class="media-controls">
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>

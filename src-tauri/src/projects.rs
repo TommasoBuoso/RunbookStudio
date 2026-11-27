@@ -674,6 +674,31 @@ pub fn project_image_source(state: tauri::State<Projects>, window: tauri::Webvie
 }
 
 #[tauri::command]
+pub async fn project_preview_image(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    project_id: String,
+    path: String,
+    edit: Option<runbook_publisher::ImageEdit>,
+) -> Result<String, String> {
+    controller(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Projects>();
+        let opened = {
+            let session = state.0.lock().map_err(|e| e.to_string())?;
+            let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
+            if opened.project().id != project_id {
+                return Err("Progetto immagine non più aperto".into());
+            }
+            opened.clone()
+        };
+        opened.preview_image(&path, edit.as_ref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn preview_project(app: tauri::AppHandle, window: tauri::WebviewWindow, project: Project) -> Result<String, String> {
     controller(&window)?;
     tauri::async_runtime::spawn_blocking(move || {

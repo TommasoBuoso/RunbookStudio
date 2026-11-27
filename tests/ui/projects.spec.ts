@@ -141,6 +141,9 @@ test.beforeEach(async ({ page }) => {
       sessionStorage.setItem('mock-recording-target', JSON.stringify(recordingTarget));
     };
     let imageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const editedImageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    let holdPreview = false;
+    let releasePreview: (() => void) | undefined;
     let pauseImageImport = false;
     let failImageImport = false;
     let releaseImageImport: (() => void) | undefined;
@@ -274,6 +277,12 @@ test.beforeEach(async ({ page }) => {
           return structuredClone(p);
         }
         if (command === 'project_image_source') return imageSource;
+        if (command === 'project_preview_image') {
+          if (args.projectId !== opened) throw new Error('Progetto immagine non più aperto');
+          return args.edit ? editedImageSource : imageSource;
+        }
+        if (command === 'test_hold_preview') { holdPreview = args.hold; return; }
+        if (command === 'test_release_preview') { holdPreview = false; releasePreview?.(); releasePreview = undefined; return; }
         if (command === 'test_image_source') { imageSource = args.source; return; }
         if (command === 'test_image_layer') return imageLayer;
         if (command === 'test_image_objects') return imageObjects;
@@ -309,6 +318,7 @@ test.beforeEach(async ({ page }) => {
           return structuredClone(p);
         }
         if (command === 'preview_project') {
+          if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           // Placeholder IPC preview; actual shared rich rendering is exercised through Rust lifecycle.
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
@@ -2454,4 +2464,38 @@ test('publication readiness does not run on project open or autosave while the d
   await expect(publicationDialog(page)).toBeVisible();
   await expect.poll(() => page.evaluate(async () => (await (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls')).length)).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeEnabled();
+});
+
+test('inline images of the active step load independently of full guide preview completion', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview', { hold: true }));
+
+  // Insert an image while full guide preview is held in-flight.
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'schermata.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+
+  // Inline image appears immediately without waiting for preview_project.
+  const inlineImage = page.locator('.writing-surface img.inline-image');
+  await expect(inlineImage).toBeVisible();
+  const initialSrc = await inlineImage.getAttribute('src');
+  expect(initialSrc).toMatch(/^data:image\/png;base64,/);
+
+  // Applying an image edit updates the inline image independently while preview is still held.
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await blockAction(page, 'Modifica immagine 1');
+  const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(inlineImage).not.toHaveAttribute('src', initialSrc!);
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview'));
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
