@@ -151,6 +151,7 @@ test.beforeEach(async ({ page }) => {
     let failVideoSource = false;
     const statuses = new Map<string, any>();
     const publicationInvocations: { command: string; args: any }[] = [];
+    let previewCalls = 0;
     let readinessBlockers: string[] = JSON.parse(sessionStorage.getItem('mock-readiness') || '["Contenuto incompleto"]');
     let failPublication = false;
     let pausePublication = false;
@@ -161,6 +162,7 @@ test.beforeEach(async ({ page }) => {
     (window as any).__TAURI_INTERNALS__ = {
       invoke: async (command: string, args: any, options: any) => {
         if (command === 'test_publication_calls') return structuredClone(publicationInvocations);
+        if (command === 'test_preview_calls') return previewCalls;
         if (['confirm_and_publish', 'retry_publication', 'withdraw_project', 'cleanup_project_publications', 'publish_sample', 'cleanup_sample'].includes(command)) publicationInvocations.push({ command, args: structuredClone(args) });
         if (command === 'set_project_dirty') return (window as any).__nativeSetProjectDirty(args);
         if (command === 'test_can_close') return !['recording', 'paused', 'finalizing'].includes(recording.phase) && await (window as any).__nativeCanClose();
@@ -304,6 +306,7 @@ test.beforeEach(async ({ page }) => {
           return structuredClone(p);
         }
         if (command === 'preview_project') {
+          previewCalls++;
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           // Placeholder IPC preview; actual shared rich rendering is exercised through Rust lifecycle.
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
@@ -2237,4 +2240,70 @@ test('cancel finalizes without insertion, blocks close while finalizing and pres
   await page.reload();
   await expect(recovery).toContainText('registrazione.mp4');
   await expect(recovery).not.toHaveAttribute('open', '');
+});
+
+test('live preview updates preserve main window and same-step preview scroll, and step selection scrolls only inside preview', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Primo');
+  const firstEditor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await firstEditor.fill(Array(80).fill('Contenuto lungo del primo passaggio').join('\n'));
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Secondo');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill(Array(60).fill('Contenuto lungo del secondo passaggio').join('\n'));
+
+  await page.getByRole('button', { name: 'Seleziona 1: Primo', exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByRole('heading', { name: 'Primo', exact: true })).toBeVisible();
+
+  await page.evaluate(() => window.scrollTo(0, 320));
+  await firstEditor.locator('p').first().click();
+  await page.evaluate(() => window.scrollTo(0, 320));
+  const mainScrollBeforeTyping = await page.evaluate(() => window.scrollY);
+  expect(mainScrollBeforeTyping).toBeGreaterThan(200);
+
+  await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollTo(0, 420));
+  await expect.poll(() => page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY)).toBeGreaterThanOrEqual(400);
+  const previewScrollBeforeTyping = await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY);
+
+  await page.keyboard.type(' aggiornamento-live');
+  await expect(preview.getByText('aggiornamento-live', { exact: false })).toBeVisible();
+
+  expect(await page.evaluate(() => window.scrollY)).toBe(mainScrollBeforeTyping);
+  const previewScrollAfterTyping = await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY);
+  expect(Math.abs(previewScrollAfterTyping - previewScrollBeforeTyping)).toBeLessThan(20);
+
+  const secondStepButton = page.getByRole('button', { name: 'Seleziona 2: Secondo', exact: true });
+  await secondStepButton.scrollIntoViewIfNeeded();
+  const mainScrollBeforeStepChange = await page.evaluate(() => window.scrollY);
+  expect(mainScrollBeforeStepChange).toBeGreaterThan(100);
+  await secondStepButton.click();
+  await expect.poll(() => page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY)).toBeGreaterThan(1000);
+  await expect(preview.getByRole('heading', { name: 'Secondo', exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(mainScrollBeforeStepChange);
+});
+
+test('autosave does not trigger a redundant preview reload when project content is unchanged', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_save'));
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Contenuto stabile');
+  await expect(preview.getByText('Contenuto stabile', { exact: true })).toBeVisible();
+  const callsBeforeAutosave = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_save'));
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.waitForTimeout(250);
+
+  const callsAfterAutosave = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+  expect(callsAfterAutosave).toBe(callsBeforeAutosave);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Contenuto aggiornato');
+  await expect(preview.getByText('Contenuto aggiornato', { exact: true })).toBeVisible();
+  const callsAfterNextEdit = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+  expect(callsAfterNextEdit).toBeGreaterThan(callsAfterAutosave);
 });
