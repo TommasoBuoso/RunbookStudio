@@ -32,6 +32,9 @@
   const savePending = $derived(dirty || saving);
   let blockers = $state<string[]>(['Completare verificatore e data']);
   let publication = $state<PublicationStatus>({ verified: false, published: false, error: null, path: null, withdrawn: null });
+  let publicationReady = $state(false);
+  let projectSession = 0;
+  let guidesSequence = 0;
   let timer: ReturnType<typeof setTimeout>;
   let edit = 0;
   // The native guard survives reloads; its sequence must survive them too.
@@ -417,6 +420,8 @@
   }
 
   function load(value: Project) {
+    projectSession++;
+    publicationReady = false;
     generation++;
     draftIds.clear();
     editingImage = null;
@@ -613,13 +618,14 @@
   });
 
   $effect(() => {
+    const dialogOpen = publicationOpen;
     const person = verifier;
     const date = verificationDate;
     const revision = project?.revision;
     const waiting = blocked;
     let current = true;
     blockers = ['Controlli in corso o salvataggio da completare'];
-    if (!revision || waiting) return;
+    if (!dialogOpen || !revision || waiting) return;
     const refresh = setTimeout(async () => {
       try {
         const result = await invoke<{ blockers: string[]; warnings: string[] }>('publication_readiness', { verifier: person, date });
@@ -629,9 +635,38 @@
     return () => { current = false; clearTimeout(refresh); };
   });
 
-  async function refreshGuides() {
-    try { guides = await invoke<GuideOption[]>('guide_options'); guideError = ''; }
-    catch (cause) { guideError = String(cause); }
+  async function refreshGuides(session = projectSession, projectId = project?.id) {
+    const sequence = ++guidesSequence;
+    try {
+      const result = await invoke<GuideOption[]>('guide_options');
+      if (session !== projectSession || sequence !== guidesSequence || project?.id !== projectId) return;
+      guides = result;
+      guideError = '';
+    } catch (cause) {
+      if (session !== projectSession || sequence !== guidesSequence || project?.id !== projectId) return;
+      guideError = String(cause);
+    }
+  }
+
+  function loadProjectContext() {
+    if (!project) return;
+    const session = projectSession;
+    const projectId = project.id;
+    const startEdit = edit;
+    void (async () => {
+      try {
+        const status = await invoke<PublicationStatus>('project_publication_status');
+        if (session !== projectSession || project?.id !== projectId) return;
+        publication = edit === startEdit
+          ? status
+          : { verified: false, published: false, error: null, path: null, withdrawn: status.withdrawn };
+        publicationReady = true;
+      } catch (cause) {
+        if (session !== projectSession || project?.id !== projectId) return;
+        error = String(cause);
+      }
+    })();
+    void refreshGuides(session, projectId);
   }
 
   async function publish() {
@@ -711,7 +746,7 @@
     error = '';
     try {
       const selected = await invoke<ArchiveView | null>('choose_archive', { create });
-      if (selected) { archive = selected.root; projects = selected.projects; project = null; }
+      if (selected) { projectSession++; publicationReady = false; archive = selected.root; projects = selected.projects; project = null; }
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -722,8 +757,7 @@
     try {
       load(await invoke<Project>(id ? 'open_project' : 'create_project', id ? { id } : {}));
       recovery = await invoke('project_recovery');
-      publication = await invoke<PublicationStatus>('project_publication_status');
-      await refreshGuides();
+      loadProjectContext();
     }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
@@ -732,7 +766,7 @@
   async function list() {
     busy = true;
     error = '';
-    try { projects = await invoke<ProjectSummary[]>('list_projects'); project = null; }
+    try { projects = await invoke<ProjectSummary[]>('list_projects'); projectSession++; publicationReady = false; project = null; }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -744,6 +778,7 @@
       if (dirty && hasLocalEdits) await invoke('preserve_local_project', { project: $state.snapshot(project) });
       const value = await invoke<Project>('resolve_project_recovery', { local });
       if (local) {
+        projectSession++;
         // Keep undo/redo content, but adopt only authoritative server metadata and resource names.
         project = value;
         checkpoint = content();
@@ -759,7 +794,14 @@
       protectClose(false);
       recovery = await invoke('project_recovery');
       recovery.conflict = false;
-      publication = await invoke('project_publication_status');
+      const session = projectSession;
+      const projectId = project.id;
+      const status = await invoke<PublicationStatus>('project_publication_status');
+      if (session === projectSession && project?.id === projectId) {
+        publication = status;
+        publicationReady = true;
+      }
+      if (!local) void refreshGuides(session, projectId);
     } catch (cause) {
       error = String(cause);
       try { recovery = await invoke('project_recovery'); }
@@ -775,6 +817,8 @@
       await invoke('leave_recovered_project');
       protectClose(false);
       sessionStorage.removeItem(localKey);
+      projectSession++;
+      publicationReady = false;
       project = null;
       dirty = false;
       hasLocalEdits = false;
@@ -810,8 +854,7 @@
           }
           recovery = await invoke('project_recovery');
           if (session.dirty && !hasLocalEdits) recovery.conflict = true;
-          publication = await invoke('project_publication_status');
-          await refreshGuides();
+          loadProjectContext();
         }
       } catch (cause) { error = String(cause); }
       finally { busy = false; }
@@ -896,7 +939,7 @@
         <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
       </fieldset>
     </details>
-    <button disabled={busy} onclick={refreshGuides}>Aggiorna guide destinazione</button>
+    <button disabled={busy} onclick={() => void refreshGuides()}>Aggiorna guide destinazione</button>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
     {#if pathProblems.length}
       <section aria-label="Problemi dei percorsi">
@@ -1030,7 +1073,7 @@
     {@render panelBorder('right', 'Ridimensiona bordo esterno destro')}
     </div>
     <div aria-label="Azioni pubblicazione">
-      <button disabled={blocked} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
+      <button disabled={blocked || !publicationReady} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
       <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
     <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}
