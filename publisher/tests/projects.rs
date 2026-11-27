@@ -1508,3 +1508,233 @@ fn republishing_target_lists_operational_callers_for_review_without_invalidating
     let status = serde_json::to_value(target.publication_status().unwrap()).unwrap();
     assert_eq!(status["coherence_review"], json!([]));
 }
+
+#[test]
+fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_paths_still_validate() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let source = legacy(root.path(), "sample");
+    let mut opened = archive.open_project("offline-sample").unwrap();
+
+    // Add an annotated image block so image layer composition is exercised too.
+    let original_png = fs::read(source.join("risorse/schermata.png")).unwrap();
+    let objects = vec![runbook_publisher::ImageObject {
+        id: "nota-1".into(),
+        kind: runbook_publisher::ImageObjectKind::Rectangle,
+        direction: None,
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        text: None,
+    }];
+    let layer_path = opened
+        .create_annotation_layer(&objects, &original_png)
+        .unwrap();
+    let mut edited = opened.project().clone();
+    edited.schema_version = 3;
+    edited.steps[0].blocks[1] = Block::Editedimage {
+        path: "risorse/schermata.png".into(),
+        alt: "Schermata annotata".into(),
+        edit: runbook_publisher::ImageEdit {
+            version: 1,
+            objects,
+            layer: Some(layer_path.clone()),
+            crop: None,
+            masks: vec![],
+        },
+    };
+    opened.save(edited).unwrap();
+
+    // Block catalog publication so confirm_and_publish records a valid verification snapshot without publishing.
+    let catalog = root.path().join("pubblicato/catalogo");
+    fs::write(&catalog, b"foreign destination").unwrap();
+    let confirmed = opened
+        .confirm_and_publish("indipendente", "2026-06-01", true)
+        .unwrap();
+    assert!(confirmed.verified);
+    assert!(!confirmed.published);
+
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(source.join(".verifica.json")).unwrap()).unwrap();
+    let snapshot = source.join(metadata["directory"].as_str().unwrap());
+
+    for (relative, corrupt_bytes) in [
+        ("risorse/schermata.png", b"not-a-valid-png".as_slice()),
+        (layer_path.as_str(), b"not-a-valid-layer-png".as_slice()),
+        ("risorse/esempio.mp4", b"not-a-valid-mp4".as_slice()),
+    ] {
+        let live_file = source.join(relative);
+        let snapshot_file = snapshot.join(relative);
+        let original = fs::read(&live_file).unwrap();
+
+        // Identical invalid bytes in live and snapshot: lightweight status skips media decoding/recomposition.
+        fs::write(&live_file, corrupt_bytes).unwrap();
+        fs::write(&snapshot_file, corrupt_bytes).unwrap();
+
+        assert!(
+            opened.publication_status().unwrap().verified,
+            "publication_status should not decode/recompose {relative}"
+        );
+        assert!(
+            !opened.readiness("indipendente", "2026-06-02").is_empty(),
+            "readiness must still reject invalid {relative}"
+        );
+        assert!(
+            opened
+                .confirm_and_publish("indipendente", "2026-06-02", true)
+                .is_err(),
+            "confirm_and_publish must still reject invalid {relative}"
+        );
+        assert!(
+            opened.retry_publication().is_err(),
+            "retry_publication must still reject invalid {relative}"
+        );
+
+        fs::write(&live_file, &original).unwrap();
+        fs::write(&snapshot_file, &original).unwrap();
+    }
+
+    fs::remove_file(&catalog).unwrap();
+    assert!(opened.retry_publication().unwrap().published);
+}
+
+#[test]
+fn publication_status_detects_live_metadata_and_snapshot_tampering() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let source = legacy(root.path(), "sample");
+    let mut opened = archive.open_project("offline-sample").unwrap();
+
+    let original_png = fs::read(source.join("risorse/schermata.png")).unwrap();
+    let objects = vec![runbook_publisher::ImageObject {
+        id: "nota-1".into(),
+        kind: runbook_publisher::ImageObjectKind::Rectangle,
+        direction: None,
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+        text: None,
+    }];
+    let layer_path = opened
+        .create_annotation_layer(&objects, &original_png)
+        .unwrap();
+    let mut edited = opened.project().clone();
+    edited.schema_version = 3;
+    edited.steps[0].blocks[1] = Block::Editedimage {
+        path: "risorse/schermata.png".into(),
+        alt: "Schermata annotata".into(),
+        edit: runbook_publisher::ImageEdit {
+            version: 1,
+            objects,
+            layer: Some(layer_path.clone()),
+            crop: None,
+            masks: vec![],
+        },
+    };
+    opened.save(edited).unwrap();
+    assert!(opened
+        .confirm_and_publish("indipendente", "2026-06-01", true)
+        .unwrap()
+        .published);
+    assert!(opened.publication_status().unwrap().verified);
+
+    let metadata_bytes = fs::read(source.join(".verifica.json")).unwrap();
+    let metadata: Value = serde_json::from_slice(&metadata_bytes).unwrap();
+    let snapshot = source.join(metadata["directory"].as_str().unwrap());
+    let verified_json = fs::read(source.join("progetto.json")).unwrap();
+
+    // 1. Live progetto.json tampered externally (even trailing whitespace).
+    let mut whitespace = verified_json.clone();
+    whitespace.push(b' ');
+    fs::write(source.join("progetto.json"), &whitespace).unwrap();
+    assert!(!opened.publication_status().unwrap().verified);
+    assert!(!archive
+        .open_project("offline-sample")
+        .unwrap()
+        .publication_status()
+        .unwrap()
+        .verified);
+    fs::write(source.join("progetto.json"), &verified_json).unwrap();
+    assert!(opened.publication_status().unwrap().verified);
+
+    // 2. Snapshot progetto.json diverged.
+    fs::write(snapshot.join("progetto.json"), b"{}").unwrap();
+    assert!(!opened.publication_status().unwrap().verified);
+    fs::write(snapshot.join("progetto.json"), &verified_json).unwrap();
+    assert!(opened.publication_status().unwrap().verified);
+
+    // 3. .verifica.json tampered (traversal, empty suffix, malformed, missing).
+    for tampered_meta in [
+        Some(serde_json::to_vec(&json!({"directory": "../outside", "status": metadata["status"]})).unwrap()),
+        Some(serde_json::to_vec(&json!({"directory": ".verifica-", "status": metadata["status"]})).unwrap()),
+        Some(b"{not-json".to_vec()),
+        None,
+    ] {
+        if let Some(bytes) = tampered_meta {
+            fs::write(source.join(".verifica.json"), bytes).unwrap();
+        } else {
+            fs::remove_file(source.join(".verifica.json")).unwrap();
+        }
+        assert!(!opened.publication_status().unwrap().verified);
+    }
+    fs::write(source.join(".verifica.json"), &metadata_bytes).unwrap();
+    assert!(opened.publication_status().unwrap().verified);
+
+    // 4. Live or snapshot input resources diverged or deleted from snapshot.
+    for relative in ["risorse/schermata.png", layer_path.as_str(), "risorse/esempio.mp4"] {
+        let live_file = source.join(relative);
+        let snapshot_file = snapshot.join(relative);
+        let original = fs::read(&live_file).unwrap();
+
+        fs::write(&live_file, b"live-tampered").unwrap();
+        assert!(
+            !opened.publication_status().unwrap().verified,
+            "live divergence must invalidate verification for {relative}"
+        );
+        fs::write(&live_file, &original).unwrap();
+
+        fs::write(&snapshot_file, b"snapshot-tampered").unwrap();
+        assert!(
+            !opened.publication_status().unwrap().verified,
+            "snapshot divergence must invalidate verification for {relative}"
+        );
+
+        fs::remove_file(&snapshot_file).unwrap();
+        assert!(
+            !opened.publication_status().unwrap().verified,
+            "missing snapshot resource must invalidate verification for {relative}"
+        );
+
+        fs::write(&snapshot_file, &original).unwrap();
+        assert!(opened.publication_status().unwrap().verified);
+    }
+
+    // 5. Invalid verification metadata mirrored in both live and snapshot progetto.json.
+    for (pointer, replacement) in [
+        ("/verification", Value::Null),
+        ("/verification/revision", json!(999)),
+        ("/verification/verifier", json!("autore-campione")),
+        ("/verification/date", json!("2026-02-30")),
+    ] {
+        let mut tampered: Value = serde_json::from_slice(&verified_json).unwrap();
+        *tampered.pointer_mut(pointer).unwrap() = replacement.clone();
+        let bytes = serde_json::to_vec_pretty(&tampered).unwrap();
+        fs::write(source.join("progetto.json"), &bytes).unwrap();
+        fs::write(snapshot.join("progetto.json"), &bytes).unwrap();
+        let reopened = archive.open_project("offline-sample").unwrap();
+        assert!(
+            !reopened.publication_status().unwrap().verified,
+            "tampered verification metadata {pointer}={replacement} must not be treated as verified"
+        );
+    }
+    fs::write(source.join("progetto.json"), &verified_json).unwrap();
+    fs::write(snapshot.join("progetto.json"), &verified_json).unwrap();
+    assert!(archive
+        .open_project("offline-sample")
+        .unwrap()
+        .publication_status()
+        .unwrap()
+        .verified);
+}
