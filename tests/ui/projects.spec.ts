@@ -155,6 +155,7 @@ test.beforeEach(async ({ page }) => {
     const statuses = new Map<string, any>();
     const publicationInvocations: { command: string; args: any }[] = [];
     let previewCalls = 0;
+    const readinessInvocations: any[] = [];
     let readinessBlockers: string[] = JSON.parse(sessionStorage.getItem('mock-readiness') || '["Contenuto incompleto"]');
     let failPublication = false;
     let pausePublication = false;
@@ -162,6 +163,10 @@ test.beforeEach(async ({ page }) => {
     const emptyStatus = () => ({ verified: false, published: false, error: null, path: null, withdrawn: null });
     let withdrawalBlocked = false;
     let destinationAvailable = true;
+    let pauseStatus = !!sessionStorage.getItem('mock-pause-status');
+    let pauseGuides = !!sessionStorage.getItem('mock-pause-guides');
+    const pendingStatus: { projectId: string; resolve: (value: any) => void; reject: (reason: any) => void }[] = [];
+    const pendingGuides: { projectId: string; resolve: (value: any) => void; reject: (reason: any) => void }[] = [];
     (window as any).__TAURI_INTERNALS__ = {
       invoke: async (command: string, args: any, options: any) => {
         if (command === 'test_publication_calls') return structuredClone(publicationInvocations);
@@ -323,10 +328,55 @@ test.beforeEach(async ({ page }) => {
           return `<html><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" alt="${escape(b.alt)}">` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
-        if (command === 'guide_options') return destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [];
-        if (command === 'project_publication_status') return structuredClone(statuses.get(opened) || emptyStatus());
+        if (command === 'test_pause_background') {
+          if ('status' in args) {
+            pauseStatus = !!args.status;
+            if (pauseStatus) sessionStorage.setItem('mock-pause-status', '1');
+            else sessionStorage.removeItem('mock-pause-status');
+          }
+          if ('guides' in args) {
+            pauseGuides = !!args.guides;
+            if (pauseGuides) sessionStorage.setItem('mock-pause-guides', '1');
+            else sessionStorage.removeItem('mock-pause-guides');
+          }
+          return;
+        }
+        if (command === 'test_pending_background') {
+          return {
+            status: pendingStatus.map(item => item.projectId),
+            guides: pendingGuides.map(item => item.projectId),
+          };
+        }
+        if (command === 'test_release_status') {
+          const index = args?.index ?? 0;
+          const entry = pendingStatus.splice(index, 1)[0];
+          if (!entry) throw new Error(`No pending status request at ${index}`);
+          if (args?.error) entry.reject(new Error(args.error));
+          else entry.resolve(structuredClone(args?.status ?? statuses.get(entry.projectId) ?? emptyStatus()));
+          return;
+        }
+        if (command === 'test_release_guides') {
+          const index = args?.index ?? 0;
+          const entry = pendingGuides.splice(index, 1)[0];
+          if (!entry) throw new Error(`No pending guides request at ${index}`);
+          if (args?.error) entry.reject(new Error(args.error));
+          else entry.resolve(structuredClone(args?.guides ?? (destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [])));
+          return;
+        }
+        if (command === 'guide_options') {
+          if (pauseGuides) return new Promise((resolve, reject) => pendingGuides.push({ projectId: opened, resolve, reject }));
+          return destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [];
+        }
+        if (command === 'project_publication_status') {
+          if (pauseStatus) return new Promise((resolve, reject) => pendingStatus.push({ projectId: opened, resolve, reject }));
+          return structuredClone(statuses.get(opened) || emptyStatus());
+        }
         if (command === 'test_readiness') { readinessBlockers = args.blockers; sessionStorage.setItem('mock-readiness', JSON.stringify(readinessBlockers)); return; }
-        if (command === 'publication_readiness') return { blockers: [...readinessBlockers], warnings: [] };
+        if (command === 'test_readiness_calls') return structuredClone(readinessInvocations);
+        if (command === 'publication_readiness') {
+          readinessInvocations.push(structuredClone(args));
+          return { blockers: [...readinessBlockers], warnings: [] };
+        }
         if (command === 'test_publication') { failPublication = args.fail; pausePublication = args.pause; return; }
         if (command === 'test_release_publication') { releasePublication?.(); return; }
         if (command === 'confirm_and_publish' || command === 'retry_publication') {
@@ -2250,6 +2300,173 @@ test('cancel finalizes without insertion, blocks close while finalizing and pres
   await page.reload();
   await expect(recovery).toContainText('registrazione.mp4');
   await expect(recovery).not.toHaveAttribute('open', '');
+});
+
+test('manual open and automatic resume unlock text editing while publication status and guides load in background', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Apertura rapida');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: true, guides: true }));
+  await page.getByRole('button', { name: 'Apertura rapida', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  const publishButton = page.getByRole('button', { name: 'Pubblica', exact: true });
+  const actions = page.locator('[aria-label="Azioni pubblicazione"]');
+
+  await expect(editor).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Pubblica');
+  await expect(actions).toHaveText(/^\s*Pubblica\s+Pulisci versioni precedenti\s*$/);
+
+  await editor.fill('Scritto subito');
+  await expect(editor).toHaveText('Scritto subito');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(publishButton).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_status'));
+  await expect(publishButton).toBeEnabled();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_guides'));
+
+  // Automatic resume on startup also unlocks editing immediately while background requests are pending.
+  await page.reload();
+  await expect(editor).toHaveText('Scritto subito');
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Pubblica');
+  await expect(actions).toHaveText(/^\s*Pubblica\s+Pulisci versioni precedenti\s*$/);
+
+  await editor.fill('Scritto alla ripresa');
+  await expect(editor).toHaveText('Scritto alla ripresa');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(publishButton).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_status'));
+  await expect(publishButton).toBeEnabled();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_guides'));
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+});
+
+test('recovery conflict keeps the editor blocked during background load until resolved', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Versione iniziale');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_conflict');
+    await invoke('test_pause_background', { status: true, guides: true });
+  });
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Modifica in conflitto');
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'false');
+
+  await page.getByRole('button', { name: 'Elenco — conserva recupero', exact: true }).click();
+  await page.getByRole('button', { name: /Guida senza titolo/ }).click();
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'false');
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+  await page.getByRole('button', { name: 'Riapri versione archivio', exact: true }).click();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeEnabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'true');
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeEnabled();
+});
+
+test('switching projects ignores stale background publication status and guide options responses', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida A');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida B');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: true, guides: true }));
+  await page.getByRole('button', { name: 'Guida A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await page.getByRole('button', { name: 'Guida B', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1', 'guida-2'], guides: ['guida-1', 'guida-2'] });
+
+  const publishButton = page.getByRole('button', { name: 'Pubblica', exact: true });
+  await expect(publishButton).toBeDisabled();
+
+  // Resolve stale Guida A requests first with verified status and a stale guide list.
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_release_status', {
+      index: 0,
+      status: { verified: true, published: true, error: null, path: 'C:\\Archivio\\pubblicato\\guida-1', withdrawn: false },
+    });
+    await invoke('test_release_guides', {
+      index: 0,
+      guides: [{ id: 'obsoleta', title: 'Guida obsoleta' }],
+    });
+  });
+
+  await expect(publishButton).toBeDisabled();
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Now resolve Guida B's own background requests.
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_release_status', {
+      index: 0,
+      status: { verified: false, published: false, error: null, path: null, withdrawn: null },
+    });
+    await invoke('test_release_guides', {
+      index: 0,
+      guides: [{ id: 'corrente', title: 'Destinazione corrente' }],
+    });
+  });
+
+  await expect(publishButton).toBeEnabled();
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
+  await errorPath(page, 'guide');
+  const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
+  await expect(destination).toContainText('Destinazione corrente');
+  await expect(destination).not.toContainText('Guida obsoleta');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+});
+
+test('publication readiness does not run on project open or autosave while the dialog is closed, and runs when opened', async ({ page }) => {
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: [] }));
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeEnabled();
+
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls'))).toEqual([]);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Modifica con autosave');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls'))).toEqual([]);
+
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await expect(publicationDialog(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => (await (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls')).length)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeEnabled();
 });
 
 test('inline images of the active step load independently of full guide preview completion', async ({ page }) => {
