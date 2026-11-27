@@ -27,10 +27,10 @@ Lasciare aperto il terminale: Vite aggiorna il frontend e le modifiche Rust rico
 Terminare la sessione dev e chiudere le altre istanze prima di aggiornare l’eseguibile:
 
 ```sh
-bun run tauri build --debug --no-bundle -- --locked
+bun run tauri build --no-bundle -- --locked
 ```
 
-Risultato Windows: `target/debug/runbook-studio.exe`, avviabile senza Bun, Cargo, server Vite o fixture adiacenti. Richiede WebView2 esistente; nessuna installazione automatica. È una build debug non firmata, non un installer né un rilascio certificato. Non aggirare policy aziendali o SmartScreen.
+Risultato Windows: `target/release/runbook-studio.exe`, avviabile senza Bun, Cargo, server Vite, finestra terminale o fixture adiacenti. Richiede WebView2 esistente; nessuna installazione automatica. È una build release non firmata, non un installer né un rilascio certificato. Non aggirare policy aziendali o SmartScreen.
 
 Conservare `target/`: Cargo riusa gli artefatti. Non eseguire `cargo clean` tra le prove, né `bun run build` prima di Tauri: la build desktop lo richiama già.
 
@@ -47,7 +47,7 @@ I test UI dell’editor simulano IPC Tauri; quelli del lettore aprono pubblicazi
 
 ### CI Windows
 
-Da GitHub: **Actions → Windows sample → Run workflow**. Il workflow manuale esegue controlli Bun/Rust/UI e build debug MSVC. Scaricare `runbook-studio-windows-x64-debug` ed estrarre lo ZIP; l’app non richiede più la cartella `fixtures/`. Gli artefatti durano 7 giorni. Il runner non esegue la cattura desktop interattiva.
+Da GitHub: **Actions → Windows sample → Run workflow**. Il workflow manuale esegue controlli Bun/Rust/UI e build release MSVC con verifica del sottosistema grafico Windows. Scaricare `runbook-studio-windows-x64` ed estrarre lo ZIP; l’app non richiede più la cartella `fixtures/`. Gli artefatti durano 7 giorni. Il runner non esegue la cattura desktop interattiva.
 
 ### Campioni per sviluppo
 

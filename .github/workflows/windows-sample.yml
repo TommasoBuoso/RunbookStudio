@@ -58,19 +58,34 @@ jobs:
       - name: Test publisher and recorder
         run: cargo test --locked -p runbook-publisher -p runbook-recorder
       - name: Check frontend and build desktop sample
-        run: bun run tauri build --debug --no-bundle -- --locked
+        run: bun run tauri build --no-bundle -- --locked
       - name: Test native focus safety
         run: cargo test --locked -p runbook-studio
       - name: Check and prepare portable sample
         run: |
           git diff --exit-code -- Cargo.lock bun.lock
           if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
-          if (!(Test-Path target/debug/runbook-studio.exe)) { throw 'Executable missing' }
+          $exe = 'target/release/runbook-studio.exe'
+          if (!(Test-Path $exe)) { throw 'Executable missing' }
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid DOS header' }
+            $stream.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $peOffset = $reader.ReadInt32()
+            $stream.Seek($peOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature' }
+            $stream.Seek($peOffset + 24 + 68, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $subsystem = $reader.ReadUInt16()
+            if ($subsystem -ne 2) { throw "Expected PE Subsystem 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got $subsystem" }
+          } finally {
+            $stream.Dispose()
+          }
           New-Item -ItemType Directory windows-sample | Out-Null
-          Copy-Item target/debug/runbook-studio.exe windows-sample/
+          Copy-Item $exe windows-sample/
       - uses: actions/upload-artifact@v4
         with:
-          name: runbook-studio-windows-x64-debug
+          name: runbook-studio-windows-x64
           path: windows-sample/
           if-no-files-found: error
           retention-days: 7
