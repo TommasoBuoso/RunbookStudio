@@ -7,32 +7,14 @@ mod overlay;
 mod recording;
 mod recording_recovery;
 mod projects;
-
-#[cfg(windows)]
-fn require_webview2() {
-    if !matches!(tauri::webview_version(), Ok(version) if !version.trim().is_empty()) {
-        let message: Vec<u16> = "WebView2 Runtime non disponibile. RunbookStudio richiede Microsoft Edge WebView2 Runtime esistente su Windows 11 x64. Contattare il responsabile IT per abilitarlo. Nessuna installazione automatica è stata eseguita.\0".encode_utf16().collect();
-        let title: Vec<u16> = "RunbookStudio — prerequisito mancante\0"
-            .encode_utf16()
-            .collect();
-        // Native dialog works even when no webview can be created.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                std::ptr::null_mut(),
-                message.as_ptr(),
-                title.as_ptr(),
-                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
-                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
-            );
-        }
-        std::process::exit(1);
-    }
-}
+mod startup;
 
 fn main() {
     overlay::remember_foreground_application();
     #[cfg(windows)]
-    require_webview2();
+    if let Err(failure) = startup::check_webview2_version(tauri::webview_version()) {
+        startup::fail_startup(failure);
+    }
     if let Err(error) = tauri::Builder::default()
         .manage(projects::Projects::default())
         .manage(recording::Recording::default())
@@ -106,7 +88,6 @@ fn main() {
         ])
         .run(tauri::generate_context!())
     {
-        eprintln!("RunbookStudio non avviato: {error}");
-        std::process::exit(1);
+        startup::fail_startup(startup::StartupFailure::Runtime(error.to_string()));
     }
 }
