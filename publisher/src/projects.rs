@@ -10,12 +10,13 @@ const LIMIT: u64 = 1024 * 1024;
 const MAX_CACHED_IMAGES: usize = 64;
 const MAX_CACHED_VIDEOS: usize = 16;
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PreviewCacheStats {
-    pub image_hits: u64,
-    pub image_misses: u64,
-    pub video_hits: u64,
-    pub video_misses: u64,
+struct PreviewCacheStats {
+    image_hits: u64,
+    image_misses: u64,
+    video_hits: u64,
+    video_misses: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -36,52 +37,58 @@ struct VideoCacheKey {
     binding: Option<String>,
 }
 
-#[derive(Default)]
+struct BoundedCache<K, V> {
+    entries: HashMap<K, V>,
+    order: VecDeque<K>,
+    capacity: usize,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        self.entries.get(key).cloned()
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.entries.retain(|k, _| keep(k));
+        self.order.retain(|k| keep(k));
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if !self.entries.contains_key(&key) {
+            if self.order.len() >= self.capacity {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.entries.remove(&oldest);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, value);
+    }
+}
+
 struct PreviewMediaCache {
-    images: HashMap<ImageCacheKey, String>,
-    image_order: VecDeque<ImageCacheKey>,
-    videos: HashMap<VideoCacheKey, String>,
-    video_order: VecDeque<VideoCacheKey>,
+    images: BoundedCache<ImageCacheKey, String>,
+    videos: BoundedCache<VideoCacheKey, String>,
+    #[cfg(test)]
     stats: PreviewCacheStats,
 }
 
-impl PreviewMediaCache {
-    fn evict_stale_image_path(&mut self, path: &str, original_hash: &[u8; 32]) {
-        self.images
-            .retain(|k, _| k.path != path || &k.original_hash == original_hash);
-        self.image_order
-            .retain(|k| k.path != path || &k.original_hash == original_hash);
-    }
-
-    fn insert_image(&mut self, key: ImageCacheKey, value: String) {
-        if !self.images.contains_key(&key) {
-            if self.image_order.len() >= MAX_CACHED_IMAGES {
-                if let Some(oldest) = self.image_order.pop_front() {
-                    self.images.remove(&oldest);
-                }
-            }
-            self.image_order.push_back(key.clone());
+impl Default for PreviewMediaCache {
+    fn default() -> Self {
+        Self {
+            images: BoundedCache::new(MAX_CACHED_IMAGES),
+            videos: BoundedCache::new(MAX_CACHED_VIDEOS),
+            #[cfg(test)]
+            stats: PreviewCacheStats::default(),
         }
-        self.images.insert(key, value);
-    }
-
-    fn evict_stale_video_path(&mut self, path: &str, selected_hash: &[u8; 32]) {
-        self.videos
-            .retain(|k, _| k.path != path || &k.selected_hash == selected_hash);
-        self.video_order
-            .retain(|k| k.path != path || &k.selected_hash == selected_hash);
-    }
-
-    fn insert_video(&mut self, key: VideoCacheKey, value: String) {
-        if !self.videos.contains_key(&key) {
-            if self.video_order.len() >= MAX_CACHED_VIDEOS {
-                if let Some(oldest) = self.video_order.pop_front() {
-                    self.videos.remove(&oldest);
-                }
-            }
-            self.video_order.push_back(key.clone());
-        }
-        self.videos.insert(key, value);
     }
 }
 
@@ -597,14 +604,16 @@ impl OpenProject {
         Ok(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
     }
 
-    pub fn preview_cache_stats(&self) -> PreviewCacheStats {
+    #[cfg(test)]
+    fn preview_cache_stats(&self) -> PreviewCacheStats {
         self.preview_cache
             .lock()
             .map(|cache| cache.stats)
             .unwrap_or_default()
     }
 
-    fn cached_preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<String> {
+    /// Render a single image block for inline editor display, sharing the session preview cache.
+    pub fn preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<String> {
         use base64::Engine;
         use sha2::{Digest, Sha256};
         if !valid_asset(path, ".png") {
@@ -632,9 +641,14 @@ impl OpenProject {
         };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.evict_stale_image_path(path, &original_hash);
-            if let Some(cached) = cache.images.get(&key).cloned() {
-                cache.stats.image_hits += 1;
+            cache
+                .images
+                .retain(|k| k.path != path || k.original_hash == original_hash);
+            if let Some(cached) = cache.images.get(&key) {
+                #[cfg(test)]
+                {
+                    cache.stats.image_hits += 1;
+                }
                 return Ok(cached);
             }
         }
@@ -645,8 +659,11 @@ impl OpenProject {
         );
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.stats.image_misses += 1;
-            cache.insert_image(key, data.clone());
+            #[cfg(test)]
+            {
+                cache.stats.image_misses += 1;
+            }
+            cache.images.insert(key, data.clone());
         }
         Ok(data)
     }
@@ -690,9 +707,14 @@ impl OpenProject {
         };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.evict_stale_video_path(path, &selected_hash);
-            if let Some(cached) = cache.videos.get(&key).cloned() {
-                cache.stats.video_hits += 1;
+            cache
+                .videos
+                .retain(|k| k.path != *path || k.selected_hash == selected_hash);
+            if let Some(cached) = cache.videos.get(&key) {
+                #[cfg(test)]
+                {
+                    cache.stats.video_hits += 1;
+                }
                 return Ok(cached);
             }
         }
@@ -708,15 +730,13 @@ impl OpenProject {
         );
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.stats.video_misses += 1;
-            cache.insert_video(key, data.clone());
+            #[cfg(test)]
+            {
+                cache.stats.video_misses += 1;
+            }
+            cache.videos.insert(key, data.clone());
         }
         Ok(data)
-    }
-
-    /// Render a single image block for inline editor display, sharing the session preview cache.
-    pub fn preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<String> {
-        self.cached_preview_image(path, edit)
     }
 
     /// Only validated images owned by this open project can enter the inert preview.
@@ -732,20 +752,15 @@ impl OpenProject {
                     let data = self.cached_preview_video(block)?;
                     html = html.replace(&format!("src=\"{path}\""), &format!("src=\"{data}\""));
                 }
-                match block {
-                    Block::Image { path, .. } => {
-                        let data = self.cached_preview_image(path, None)?;
-                        let output = images::output_name(s, b);
-                        html = html.replace(&format!("src=\"{output}\""), &format!("src=\"{data}\""));
-                        html = html.replace(&format!("href=\"{output}\""), &format!("href=\"{data}\""));
-                    }
-                    Block::Editedimage { path, edit, .. } => {
-                        let data = self.cached_preview_image(path, Some(edit))?;
-                        let output = images::output_name(s, b);
-                        html = html.replace(&format!("src=\"{output}\""), &format!("src=\"{data}\""));
-                        html = html.replace(&format!("href=\"{output}\""), &format!("href=\"{data}\""));
-                    }
-                    _ => {}
+                if let Block::Image { path, .. } | Block::Editedimage { path, .. } = block {
+                    let edit = match block {
+                        Block::Editedimage { edit, .. } => Some(edit),
+                        _ => None,
+                    };
+                    let data = self.preview_image(path, edit)?;
+                    let output = images::output_name(s, b);
+                    html = html.replace(&format!("src=\"{output}\""), &format!("src=\"{data}\""));
+                    html = html.replace(&format!("href=\"{output}\""), &format!("href=\"{data}\""));
                 }
             }
         }
@@ -1309,7 +1324,7 @@ impl OpenProject {
         validate_draft(&project)?;
         for block in project.steps.iter().flat_map(|step| &step.blocks) {
             if let Block::Editedimage { path, edit, .. } = block {
-                self.cached_preview_image(path, Some(edit))?;
+                self.preview_image(path, Some(edit))?;
             }
         }
         if self.recovery()?.is_some_and(|r| r.conflict) {
@@ -1486,4 +1501,144 @@ pub(super) fn validate_draft(p: &Project) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(pixels).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn bounded_cache_evicts_oldest_and_retains_matching_keys() {
+        let mut cache = BoundedCache::new(2);
+        cache.insert("a", 1);
+        cache.insert("b", 2);
+        cache.insert("c", 3);
+        assert_eq!(cache.get(&"a"), None);
+        assert_eq!(cache.get(&"b"), Some(2));
+        assert_eq!(cache.get(&"c"), Some(3));
+
+        cache.retain(|k| *k != "b");
+        assert_eq!(cache.get(&"b"), None);
+        assert_eq!(cache.get(&"c"), Some(3));
+    }
+
+    #[test]
+    fn preview_cache_tracks_image_hits_misses_invalidation_and_session_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::open(root.path()).unwrap();
+        let mut opened = archive.create().unwrap();
+
+        let original_pixels = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+        let path = opened.import_image(&original_pixels).unwrap();
+
+        let mut project = opened.project().clone();
+        project.steps[0].blocks.push(Block::Image {
+            path: path.clone(),
+            alt: "Originale".into(),
+        });
+        opened.save(project).unwrap();
+        let opened = archive.open_project(&opened.project().id).unwrap();
+
+        // First inline preview_image is a miss.
+        let inline_uri = opened.preview_image(&path, None).unwrap();
+        assert_eq!(
+            opened.preview_cache_stats(),
+            PreviewCacheStats {
+                image_hits: 0,
+                image_misses: 1,
+                video_hits: 0,
+                video_misses: 0,
+            }
+        );
+
+        // Full preview shares the same cache entry -> hit.
+        let html = opened.preview(opened.project()).unwrap();
+        assert!(html.contains(&inline_uri));
+        assert_eq!(opened.preview_cache_stats().image_hits, 1);
+        assert_eq!(opened.preview_cache_stats().image_misses, 1);
+
+        // Text-only edit reuses cached image -> another hit.
+        let mut text_edited = opened.project().clone();
+        text_edited.title = "Titolo modificato".into();
+        opened.preview(&text_edited).unwrap();
+        assert_eq!(opened.preview_cache_stats().image_hits, 2);
+        assert_eq!(opened.preview_cache_stats().image_misses, 1);
+
+        // Overwriting source bytes invalidates cache -> miss.
+        let source_file = root
+            .path()
+            .join("progetti")
+            .join(&opened.project().id)
+            .join(&path);
+        fs::write(&source_file, png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255])).unwrap();
+        opened.preview(opened.project()).unwrap();
+        assert_eq!(opened.preview_cache_stats().image_hits, 2);
+        assert_eq!(opened.preview_cache_stats().image_misses, 2);
+
+        // Adding a mask/edit misses once, then hits on repeat.
+        let masked_edit = ImageEdit {
+            version: 1,
+            objects: vec![],
+            layer: None,
+            crop: None,
+            masks: vec![ImageRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            }],
+        };
+        opened.preview_image(&path, Some(&masked_edit)).unwrap();
+        assert_eq!(opened.preview_cache_stats().image_misses, 3);
+        opened.preview_image(&path, Some(&masked_edit)).unwrap();
+        assert_eq!(opened.preview_cache_stats().image_hits, 3);
+
+        // Reopening the project starts a fresh session cache.
+        let reopened = archive.open_project(&opened.project().id).unwrap();
+        assert_eq!(reopened.preview_cache_stats(), PreviewCacheStats::default());
+        reopened.preview_image(&path, None).unwrap();
+        assert_eq!(reopened.preview_cache_stats().image_misses, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_cache_tracks_video_hits_misses_and_invalidation() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::open(root.path()).unwrap();
+        let mut opened = archive.create().unwrap();
+        let fixture = fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../fixtures/sample/risorse/esempio.mp4"),
+        )
+        .unwrap();
+        let step = opened.project().steps[0].id.clone();
+        let origin = opened.begin_video_import(&step, 0).unwrap();
+        opened.complete_video_import(origin, &fixture).unwrap();
+
+        opened.preview(opened.project()).unwrap();
+        assert_eq!(opened.preview_cache_stats().video_misses, 1);
+        assert_eq!(opened.preview_cache_stats().video_hits, 0);
+
+        let mut text_edited = opened.project().clone();
+        text_edited.title = "Solo testo".into();
+        opened.preview(&text_edited).unwrap();
+        assert_eq!(opened.preview_cache_stats().video_misses, 1);
+        assert_eq!(opened.preview_cache_stats().video_hits, 1);
+
+        opened.trim_video(&step, 0, 200, 800).unwrap();
+        opened.preview(opened.project()).unwrap();
+        assert_eq!(opened.preview_cache_stats().video_misses, 2);
+        assert_eq!(opened.preview_cache_stats().video_hits, 1);
+    }
 }

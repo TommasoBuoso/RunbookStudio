@@ -11,7 +11,7 @@ mod images;
 mod videos;
 use images::validate_image;
 pub use images::{ImageArrowDirection, ImageEdit, ImageRect, ImageObject, ImageObjectKind};
-pub use projects::{Archive, GuideOption, ImageCaptureOrigin, VideoImportOrigin, OpenProject, PreviewCacheStats, ProjectRecording, ProjectSummary, PublicationStatus};
+pub use projects::{Archive, GuideOption, ImageCaptureOrigin, VideoImportOrigin, OpenProject, ProjectRecording, ProjectSummary, PublicationStatus};
 
 /// Schema 1 is legacy verified; 2 permits drafts; 3 adds private editable image compositions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

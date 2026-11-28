@@ -39,6 +39,10 @@ async function moveCaret(editor: import('@playwright/test').Locator, key: string
   await editor.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
+function topInSurface(locator: import('@playwright/test').Locator) {
+  return locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
+}
+
 async function insert(page: Page, action: string, index = 0, after = false) {
   const articles = page.locator(`.writing-surface article[data-block-index="${index}"]`);
   let editor = articles.getByRole('textbox', { name: `Azione testuale ${index + 1}`, exact: true });
@@ -2310,7 +2314,6 @@ test('focusing and blurring a text block keeps vertical block positions stable',
   await separateText(page, 'Secondo blocco');
   const block1 = page.getByRole('group', { name: 'Blocco 1', exact: true });
   const block2 = page.getByRole('group', { name: 'Blocco 2', exact: true });
-  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
 
   await page.getByLabel('Titolo passaggio', { exact: true }).focus();
   await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).not.toBeVisible();
@@ -2331,7 +2334,6 @@ test('focusing and blurring a text block keeps vertical block positions stable',
 test('activating and deactivating image and video controls does not shift subsequent blocks', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
-  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
 
   const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
   await first.fill('Prima\n\nDopo');
@@ -2385,7 +2387,6 @@ test('entering and leaving a table keeps surrounding text vertically stable', as
   await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
-  const topInSurface = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
 
   await editor.fill('Prima della tabella');
   await moveCaret(editor, 'ControlOrMeta+End');
@@ -2647,6 +2648,59 @@ test('inline images of the active step load independently of full guide preview 
 
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview'));
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('reopening local version during pending background guides re-fetches guides and refreshes inline images', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.fill('Prima immagine');
+  await insert(page, 'capture', 0, true);
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+  const inlineImage = page.locator('.writing-surface img.inline-image');
+  await expect(inlineImage).toBeVisible();
+  const initialSrc = await inlineImage.getAttribute('src');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_conflict');
+    await invoke('test_pause_background', { status: true, guides: true });
+  });
+  await editor.fill('Modifica locale in conflitto');
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Elenco — conserva recupero', exact: true }).click();
+  await page.getByRole('button', { name: /Guida senza titolo/ }).click();
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+
+  const updatedPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await page.evaluate(async source => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_image_source', { source });
+    await invoke('test_pause_background', { status: false, guides: false });
+  }, updatedPng);
+
+  await page.getByRole('button', { name: 'Riapri versione locale', exact: true }).click();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeEnabled();
+  await expect(inlineImage).toHaveAttribute('src', updatedPng);
+  expect(updatedPng).not.toBe(initialSrc);
+
+  await errorPath(page, 'guide');
+  const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
+  await expect(destination).toContainText('Soccorso pubblicato');
+
+  // Replacing an image that reuses the same path refreshes the inline image cache.
+  const thirdPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  await page.evaluate(source => (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source }), thirdPng);
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await blockAction(page, 'Cattura per immagine 2');
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+  await expect(inlineImage).toHaveAttribute('src', thirdPng);
 });
 
 test('live preview updates preserve main window and same-step preview scroll, and step selection scrolls only inside preview', async ({ page }) => {

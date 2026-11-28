@@ -236,6 +236,10 @@
         throw new Error('Destinazione UI cambiata: cattura conservata nel progetto di origine; riaprirlo');
       }
       selected = target.step;
+      const updated = result.steps.find(item => item.id === target.step)?.blocks[target.index];
+      if (updated && (updated.type === 'image' || updated.type === 'editedimage')) {
+        invalidateInlineImage(updated.path);
+      }
       finishMedia(result);
     } catch (cause) { error = String(cause); }
     finally { captureRunning = false; await closeCapture(); }
@@ -273,6 +277,7 @@
       if (!current()) throw new Error('Destinazione modificata: scegliere nuovamente dove inserire l’immagine');
       const path = await invoke<string>('import_project_image', bytes, { headers: { 'x-project-id': target.project } });
       if (!current()) throw new Error('Destinazione modificata: immagine conservata nel progetto ma non inserita');
+      invalidateInlineImage(path);
       project!.steps.find(item => item.id === target.step)!.blocks.splice(target.index, 0, { type: 'image', path, alt: '' });
       changed();
     } catch (cause) { error = String(cause); }
@@ -387,9 +392,21 @@
     return JSON.stringify([projectId, block.path, block.type === 'editedimage' ? block.edit : null]);
   }
   function clearInlineImages() {
-    projectSession++;
     inlineImages = {};
     inlineImageRequests.clear();
+  }
+  function invalidateInlineImage(path: string) {
+    inlineImages = Object.fromEntries(
+      Object.entries(inlineImages).filter(([key]) => JSON.parse(key)[1] !== path),
+    );
+    for (const key of [...inlineImageRequests.keys()]) {
+      if (JSON.parse(key)[1] === path) inlineImageRequests.delete(key);
+    }
+  }
+  function resetProjectSession() {
+    projectSession++;
+    publicationReady = false;
+    clearInlineImages();
   }
   $effect(() => {
     const currentProject = project;
@@ -404,13 +421,13 @@
       const edit = block.type === 'editedimage' ? $state.snapshot(block.edit) : null;
       const request = invoke<string>('project_preview_image', { projectId, path: block.path, edit })
         .then(source => {
-          if (session === projectSession && project?.id === projectId && source.startsWith('data:image/png;base64,')) {
+          if (session === projectSession && inlineImageRequests.get(key) === request && project?.id === projectId && source.startsWith('data:image/png;base64,')) {
             inlineImages = { ...inlineImages, [key]: source };
           }
         })
         .catch(() => {})
         .finally(() => {
-          inlineImageRequests.delete(key);
+          if (inlineImageRequests.get(key) === request) inlineImageRequests.delete(key);
         });
       inlineImageRequests.set(key, request);
     }
@@ -446,10 +463,8 @@
   }
 
   function load(value: Project) {
-    projectSession++;
-    publicationReady = false;
+    resetProjectSession();
     generation++;
-    clearInlineImages();
     draftIds.clear();
     editingImage = null;
     // Legacy blocks gain identities in memory; opening alone never rewrites a source.
@@ -836,7 +851,7 @@
     error = '';
     try {
       const selected = await invoke<ArchiveView | null>('choose_archive', { create });
-      if (selected) { projectSession++; publicationReady = false; archive = selected.root; projects = selected.projects; project = null; clearInlineImages(); }
+      if (selected) { resetProjectSession(); archive = selected.root; projects = selected.projects; project = null; }
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -856,7 +871,7 @@
   async function list() {
     busy = true;
     error = '';
-    try { projects = await invoke<ProjectSummary[]>('list_projects'); projectSession++; publicationReady = false; project = null; clearInlineImages(); }
+    try { projects = await invoke<ProjectSummary[]>('list_projects'); resetProjectSession(); project = null; }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -868,7 +883,7 @@
       if (dirty && hasLocalEdits) await invoke('preserve_local_project', { project: $state.snapshot(project) });
       const value = await invoke<Project>('resolve_project_recovery', { local });
       if (local) {
-        projectSession++;
+        resetProjectSession();
         // Keep undo/redo content, but adopt only authoritative server metadata and resource names.
         project = value;
         checkpoint = content();
@@ -891,7 +906,7 @@
         publication = status;
         publicationReady = true;
       }
-      if (!local) void refreshGuides(session, projectId);
+      void refreshGuides(session, projectId);
     } catch (cause) {
       error = String(cause);
       try { recovery = await invoke('project_recovery'); }
@@ -907,10 +922,8 @@
       await invoke('leave_recovered_project');
       protectClose(false);
       sessionStorage.removeItem(localKey);
-      projectSession++;
-      publicationReady = false;
+      resetProjectSession();
       project = null;
-      clearInlineImages();
       dirty = false;
       hasLocalEdits = false;
       recovery = { available: false, conflict: false };
@@ -1084,7 +1097,7 @@
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
                     <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
-                      onapply={value => { if (step && project) { step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
+                      onapply={value => { if (step && project) { invalidateInlineImage(value.path); step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
                   {/if}
                   <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
                   <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
