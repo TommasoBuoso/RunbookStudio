@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invoke, isTauri } from '@tauri-apps/api/core';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { Area } from './area-selection';
   import type { ArchiveView, Project, ProjectSummary, Document, Block, PublicationStatus, Target, GuideOption } from './projects';
   import RichText from './RichText.svelte';
@@ -32,6 +32,9 @@
   const savePending = $derived(dirty || saving);
   let blockers = $state<string[]>(['Completare verificatore e data']);
   let publication = $state<PublicationStatus>({ verified: false, published: false, error: null, path: null, withdrawn: null });
+  let publicationReady = $state(false);
+  let projectSession = 0;
+  let guidesSequence = 0;
   let timer: ReturnType<typeof setTimeout>;
   let edit = 0;
   // The native guard survives reloads; its sequence must survive them too.
@@ -233,6 +236,10 @@
         throw new Error('Destinazione UI cambiata: cattura conservata nel progetto di origine; riaprirlo');
       }
       selected = target.step;
+      const updated = result.steps.find(item => item.id === target.step)?.blocks[target.index];
+      if (updated && (updated.type === 'image' || updated.type === 'editedimage')) {
+        invalidateInlineImage(updated.path);
+      }
       finishMedia(result);
     } catch (cause) { error = String(cause); }
     finally { captureRunning = false; await closeCapture(); }
@@ -270,6 +277,7 @@
       if (!current()) throw new Error('Destinazione modificata: scegliere nuovamente dove inserire l’immagine');
       const path = await invoke<string>('import_project_image', bytes, { headers: { 'x-project-id': target.project } });
       if (!current()) throw new Error('Destinazione modificata: immagine conservata nel progetto ma non inserita');
+      invalidateInlineImage(path);
       project!.steps.find(item => item.id === target.step)!.blocks.splice(target.index, 0, { type: 'image', path, alt: '' });
       changed();
     } catch (cause) { error = String(cause); }
@@ -378,13 +386,51 @@
     else { editorWidth = left; previewWidth = total - left; }
   }
   let preview = $state('');
-  const imageSources = $derived.by(() => {
-    if (!step || !preview) return [];
-    const html = new DOMParser().parseFromString(preview, 'text/html');
-    return Array.from(html.getElementById(step.id)?.querySelectorAll('img') ?? []).map(image => {
-      const source = image.getAttribute('src') ?? '';
-      return source.startsWith('data:image/png;base64,') ? source : '';
-    });
+  let inlineImages = $state<Record<string, string>>({});
+  const inlineImageRequests = new Map<string, Promise<void>>();
+  function inlineImageKey(projectId: string, block: Extract<Block, { type: 'image' | 'editedimage' }>) {
+    return JSON.stringify([projectId, block.path, block.type === 'editedimage' ? block.edit : null]);
+  }
+  function clearInlineImages() {
+    inlineImages = {};
+    inlineImageRequests.clear();
+  }
+  function invalidateInlineImage(path: string) {
+    inlineImages = Object.fromEntries(
+      Object.entries(inlineImages).filter(([key]) => JSON.parse(key)[1] !== path),
+    );
+    for (const key of [...inlineImageRequests.keys()]) {
+      if (JSON.parse(key)[1] === path) inlineImageRequests.delete(key);
+    }
+  }
+  function resetProjectSession() {
+    projectSession++;
+    publicationReady = false;
+    clearInlineImages();
+  }
+  $effect(() => {
+    const currentProject = project;
+    const currentStep = step;
+    if (!currentProject || !currentStep) return;
+    const projectId = currentProject.id;
+    const session = projectSession;
+    for (const block of currentStep.blocks) {
+      if (block.type !== 'image' && block.type !== 'editedimage') continue;
+      const key = inlineImageKey(projectId, block);
+      if (inlineImages[key] || inlineImageRequests.has(key)) continue;
+      const edit = block.type === 'editedimage' ? $state.snapshot(block.edit) : null;
+      const request = invoke<string>('project_preview_image', { projectId, path: block.path, edit })
+        .then(source => {
+          if (session === projectSession && inlineImageRequests.get(key) === request && project?.id === projectId && source.startsWith('data:image/png;base64,')) {
+            inlineImages = { ...inlineImages, [key]: source };
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (inlineImageRequests.get(key) === request) inlineImageRequests.delete(key);
+        });
+      inlineImageRequests.set(key, request);
+    }
   });
   let previewError = $state('');
   let guides = $state<GuideOption[]>([]);
@@ -417,6 +463,7 @@
   }
 
   function load(value: Project) {
+    resetProjectSession();
     generation++;
     draftIds.clear();
     editingImage = null;
@@ -433,6 +480,8 @@
     tags = value.tags.join(', ');
     authors = value.authors.join(', ');
     selected = value.steps[0]?.id || '';
+    scrolledPreviewStep = '';
+    savedPreviewScroll = 0;
     past = [];
     future = [];
     checkpoint = content();
@@ -577,9 +626,35 @@
     changed(true, typing ? block.id : '', next);
   }
 
-  function scrollPreview() {
+  let scrolledPreviewStep = '';
+  let savedPreviewScroll = 0;
+
+  function applyPreviewTheme() {
     if (frame?.contentDocument) frame.contentDocument.documentElement.dataset.theme = theme;
-    frame?.contentDocument?.getElementById(selected)?.scrollIntoView({ block: 'start' });
+  }
+
+  function scrollPreviewToStep(stepId: string): boolean {
+    const doc = frame?.contentDocument;
+    const win = frame?.contentWindow;
+    if (!doc || !win || !stepId) return false;
+    const target = doc.getElementById(stepId);
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    const top = Math.max(0, rect.top + win.scrollY);
+    win.scrollTo(win.scrollX, top);
+    savedPreviewScroll = win.scrollY;
+    return rect.height > 0;
+  }
+
+  function onPreviewLoad() {
+    applyPreviewTheme();
+    const win = frame?.contentWindow;
+    if (!win) return;
+    if (selected && scrolledPreviewStep !== selected) {
+      if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
+    } else {
+      win.scrollTo(win.scrollX, savedPreviewScroll);
+    }
   }
 
   let previewSequence = 0;
@@ -594,18 +669,55 @@
         pendingPreview = undefined;
         try {
           const html = await invoke<string>('preview_project', { project: value });
-          if (sequence === previewSequence) { preview = html; previewError = ''; }
+          if (sequence === previewSequence) {
+            if (preview !== html) {
+              if (scrolledPreviewStep === selected && frame?.contentWindow) {
+                savedPreviewScroll = frame.contentWindow.scrollY;
+              }
+              preview = html;
+            }
+            previewError = '';
+          }
         } catch (cause) { if (sequence === previewSequence) { preview = ''; previewError = String(cause); } }
       }
     } finally { previewRunning = false; }
   }
-  $effect(() => { selected; frame; scrollPreview(); });
+  $effect(() => { theme; frame; applyPreviewTheme(); });
   $effect(() => {
-    const value = project && $state.snapshot(project);
+    const stepId = selected;
+    if (!frame || !stepId) return;
+    if (stepId !== scrolledPreviewStep && scrollPreviewToStep(stepId)) {
+      scrolledPreviewStep = stepId;
+    }
+  });
+  $effect(() => {
+    if (!project) {
+      ++previewSequence;
+      pendingPreview = undefined;
+      scrolledPreviewStep = '';
+      savedPreviewScroll = 0;
+      preview = '';
+      return;
+    }
+    // Track only preview-relevant content, not server revision/schema/verification metadata.
+    const id = project.id;
+    const title = project.title;
+    const tags = $state.snapshot(project.tags);
+    const authors = $state.snapshot(project.authors);
+    const maintainer = project.maintainer;
+    const steps = $state.snapshot(project.steps);
+    const value: Project = untrack(() => ({
+      ...$state.snapshot(project!),
+      id,
+      title,
+      tags,
+      authors,
+      maintainer,
+      steps,
+    }));
     const sequence = ++previewSequence;
     pendingPreview = undefined;
     const refresh = setTimeout(() => {
-      if (!value) { preview = ''; return; }
       pendingPreview = { value, sequence };
       void runPreview();
     }, 80);
@@ -613,13 +725,14 @@
   });
 
   $effect(() => {
+    const dialogOpen = publicationOpen;
     const person = verifier;
     const date = verificationDate;
     const revision = project?.revision;
     const waiting = blocked;
     let current = true;
     blockers = ['Controlli in corso o salvataggio da completare'];
-    if (!revision || waiting) return;
+    if (!dialogOpen || !revision || waiting) return;
     const refresh = setTimeout(async () => {
       try {
         const result = await invoke<{ blockers: string[]; warnings: string[] }>('publication_readiness', { verifier: person, date });
@@ -629,9 +742,38 @@
     return () => { current = false; clearTimeout(refresh); };
   });
 
-  async function refreshGuides() {
-    try { guides = await invoke<GuideOption[]>('guide_options'); guideError = ''; }
-    catch (cause) { guideError = String(cause); }
+  async function refreshGuides(session = projectSession, projectId = project?.id) {
+    const sequence = ++guidesSequence;
+    try {
+      const result = await invoke<GuideOption[]>('guide_options');
+      if (session !== projectSession || sequence !== guidesSequence || project?.id !== projectId) return;
+      guides = result;
+      guideError = '';
+    } catch (cause) {
+      if (session !== projectSession || sequence !== guidesSequence || project?.id !== projectId) return;
+      guideError = String(cause);
+    }
+  }
+
+  function loadProjectContext() {
+    if (!project) return;
+    const session = projectSession;
+    const projectId = project.id;
+    const startEdit = edit;
+    void (async () => {
+      try {
+        const status = await invoke<PublicationStatus>('project_publication_status');
+        if (session !== projectSession || project?.id !== projectId) return;
+        publication = edit === startEdit
+          ? status
+          : { verified: false, published: false, error: null, path: null, withdrawn: status.withdrawn };
+        publicationReady = true;
+      } catch (cause) {
+        if (session !== projectSession || project?.id !== projectId) return;
+        error = String(cause);
+      }
+    })();
+    void refreshGuides(session, projectId);
   }
 
   async function publish() {
@@ -680,17 +822,15 @@
     error = '';
     try {
       const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
+      // Update only authoritative server metadata so unchanged autosaves do not re-trigger preview.
+      project.revision = saved.revision;
+      project.schema_version = saved.schema_version;
+      project.verification = saved.verification;
       if (edit === revision) {
-        project = saved;
         dirty = false;
         sessionStorage.removeItem(localKey);
         recovery = { available: false, conflict: false };
         protectClose(false);
-      } else {
-        // Keep edits typed during the write, but use the server's new revision for the next save.
-        project.revision = saved.revision;
-        project.schema_version = saved.schema_version;
-        project.verification = saved.verification;
       }
       error = '';
     } catch (cause) {
@@ -711,7 +851,7 @@
     error = '';
     try {
       const selected = await invoke<ArchiveView | null>('choose_archive', { create });
-      if (selected) { archive = selected.root; projects = selected.projects; project = null; }
+      if (selected) { resetProjectSession(); archive = selected.root; projects = selected.projects; project = null; }
     } catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -722,8 +862,7 @@
     try {
       load(await invoke<Project>(id ? 'open_project' : 'create_project', id ? { id } : {}));
       recovery = await invoke('project_recovery');
-      publication = await invoke<PublicationStatus>('project_publication_status');
-      await refreshGuides();
+      loadProjectContext();
     }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
@@ -732,7 +871,7 @@
   async function list() {
     busy = true;
     error = '';
-    try { projects = await invoke<ProjectSummary[]>('list_projects'); project = null; }
+    try { projects = await invoke<ProjectSummary[]>('list_projects'); resetProjectSession(); project = null; }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
   }
@@ -744,6 +883,7 @@
       if (dirty && hasLocalEdits) await invoke('preserve_local_project', { project: $state.snapshot(project) });
       const value = await invoke<Project>('resolve_project_recovery', { local });
       if (local) {
+        resetProjectSession();
         // Keep undo/redo content, but adopt only authoritative server metadata and resource names.
         project = value;
         checkpoint = content();
@@ -759,7 +899,14 @@
       protectClose(false);
       recovery = await invoke('project_recovery');
       recovery.conflict = false;
-      publication = await invoke('project_publication_status');
+      const session = projectSession;
+      const projectId = project.id;
+      const status = await invoke<PublicationStatus>('project_publication_status');
+      if (session === projectSession && project?.id === projectId) {
+        publication = status;
+        publicationReady = true;
+      }
+      void refreshGuides(session, projectId);
     } catch (cause) {
       error = String(cause);
       try { recovery = await invoke('project_recovery'); }
@@ -775,6 +922,7 @@
       await invoke('leave_recovered_project');
       protectClose(false);
       sessionStorage.removeItem(localKey);
+      resetProjectSession();
       project = null;
       dirty = false;
       hasLocalEdits = false;
@@ -810,8 +958,7 @@
           }
           recovery = await invoke('project_recovery');
           if (session.dirty && !hasLocalEdits) recovery.conflict = true;
-          publication = await invoke('project_publication_status');
-          await refreshGuides();
+          loadProjectContext();
         }
       } catch (cause) { error = String(cause); }
       finally { busy = false; }
@@ -886,7 +1033,9 @@
     {/if}
     <button disabled={blocked} onclick={list}>Elenco progetti</button>
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
-    {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    <div class="verification-status">
+      {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    </div>
     <details>
       <summary>Contenuti e metadati</summary>
       <fieldset disabled={editingBlocked}>
@@ -896,14 +1045,8 @@
         <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
       </fieldset>
     </details>
-    <button disabled={busy} onclick={refreshGuides}>Aggiorna guide destinazione</button>
+    <button disabled={busy} onclick={() => void refreshGuides()}>Aggiorna guide destinazione</button>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
-    {#if pathProblems.length}
-      <section aria-label="Problemi dei percorsi">
-        <h3>Percorsi da completare — bozza salvabile</h3>
-        <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
-      </section>
-    {/if}
     <button disabled={editingBlocked || !past.length} onclick={() => history(false)}>Annulla</button>
     <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
     <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
@@ -948,13 +1091,13 @@
                     onchange={(document, typing) => changeText(index, document, typing, draft)} onhistory={history}
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
-                  {@const source = imageSources[step.blocks.slice(0, index).filter(item => item.type === 'image' || item.type === 'editedimage').length]}
+                  {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
                   {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<h4>Immagine PNG {block.alt}</h4>{/if}
                   <div class="media-controls">
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
                     <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
-                      onapply={value => { if (step && project) { step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
+                      onapply={value => { if (step && project) { invalidateInlineImage(value.path); step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
                   {/if}
                   <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
                   <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
@@ -1023,16 +1166,22 @@
         <aside aria-label="Anteprima">
           <h3>Anteprima — non è una verifica</h3>
           {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
-          <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={scrollPreview}></iframe>
+          <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={onPreviewLoad}></iframe>
         </aside>
       {/if}
     </div>
     {@render panelBorder('right', 'Ridimensiona bordo esterno destro')}
     </div>
     <div aria-label="Azioni pubblicazione">
-      <button disabled={blocked} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
+      <button disabled={blocked || !publicationReady} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
       <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
+    {#if pathProblems.length}
+      <section aria-label="Problemi dei percorsi">
+        <h3>Percorsi da completare — bozza salvabile</h3>
+        <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
+      </section>
+    {/if}
     <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}
       onpointerdown={event => {
         if (busy || event.target !== event.currentTarget) return;
@@ -1128,6 +1277,8 @@
 
 <style>
   section { padding-bottom: 2rem; }
+  .verification-status { min-height: 1.5rem; margin: .25rem 0; }
+  .verification-status p { margin: 0; line-height: 1.5rem; }
   .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
   .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
   .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
@@ -1147,7 +1298,7 @@
   button { font: inherit; padding: .5rem; margin: .2rem; overflow-wrap: anywhere; }
   ol { padding-left: 1.25rem; }
   [aria-current='step'] { font-weight: bold; border: 2px solid #176599; }
-  article { border: 0; padding: .1rem 0; }
+  article { position: relative; border: 0; padding: .1rem 0; }
   .writing-surface { position: relative; background: var(--surface); padding: 1rem; margin-top: 1rem; border: 1px solid #aaa; }
   .step-title { width: calc(100% - 2rem); border: 0; font-size: 1.5rem; font-weight: bold; }
   .editor-help { position: fixed; top: 4rem; right: 1rem; z-index: 10; }
@@ -1156,10 +1307,13 @@
   .editor { position: relative; }
   .inline-image { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
   .block-controls, .media-controls { display: none; }
+  .block-controls { position: absolute; top: 0; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
+  .media-controls { position: absolute; top: 100%; left: 0; right: 0; z-index: 6; background: var(--surface); border: 1px solid #777; padding: .5rem; box-shadow: 0 3px 10px #0003; }
   .writing-surface article:not(:focus-within):not(.image-editing) :is(button, [role='status']) { display: none; }
-  article:focus-within > .block-controls, article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
+  article:focus-within > .block-controls { display: flex; align-items: center; }
+  article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
   article:focus-visible { outline: 2px solid #176599; }
-  .media { background: var(--muted); padding: .5rem; }
+  .media { background: var(--muted); padding: .5rem; min-height: 2.5rem; }
   .warning { border: 2px solid #805000; border-left-width: .5rem; background: var(--warning-bg); color: var(--warning-text); }
   .command { font-family: monospace; white-space: pre-wrap; }
   iframe { width: 100%; height: 62vh; border: 0; background: var(--surface); }

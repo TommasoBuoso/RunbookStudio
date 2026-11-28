@@ -239,8 +239,8 @@
   .slash-menu { position: absolute; z-index: 5; max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; max-height: 18rem; overflow: auto; min-width: 12rem; }
   .slash-menu button { display: block; width: calc(100% - .3rem); text-align: left; }
   .slash-menu [aria-selected='true'] { background: var(--selection); }
-  .context-tools { display: none; }
-  .rich-text:focus-within .context-tools { display: block; }
+  .context-tools { display: none; position: absolute; left: 0; bottom: 100%; z-index: 6; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; padding: .15rem; }
+  .rich-text:focus-within .context-tools { display: flex; flex-wrap: wrap; }
   :global(.rich-text .tiptap) { min-height: 2.5rem; padding: .1rem .6rem; border: 0; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; }
   :global(.rich-text .tiptap:focus-visible) { outline: 1px solid #176599; }
   :global(.rich-text table) { border-collapse: collapse; table-layout: fixed; width: 100%; }

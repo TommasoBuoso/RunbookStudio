@@ -39,6 +39,10 @@ async function moveCaret(editor: import('@playwright/test').Locator, key: string
   await editor.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
+function topInSurface(locator: import('@playwright/test').Locator) {
+  return locator.evaluate(el => el.getBoundingClientRect().top - el.closest('.writing-surface')!.getBoundingClientRect().top);
+}
+
 async function insert(page: Page, action: string, index = 0, after = false) {
   const articles = page.locator(`.writing-surface article[data-block-index="${index}"]`);
   let editor = articles.getByRole('textbox', { name: `Azione testuale ${index + 1}`, exact: true });
@@ -141,6 +145,9 @@ test.beforeEach(async ({ page }) => {
       sessionStorage.setItem('mock-recording-target', JSON.stringify(recordingTarget));
     };
     let imageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const editedImageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    let holdPreview = false;
+    let releasePreview: (() => void) | undefined;
     let pauseImageImport = false;
     let failImageImport = false;
     let releaseImageImport: (() => void) | undefined;
@@ -151,6 +158,8 @@ test.beforeEach(async ({ page }) => {
     let failVideoSource = false;
     const statuses = new Map<string, any>();
     const publicationInvocations: { command: string; args: any }[] = [];
+    let previewCalls = 0;
+    const readinessInvocations: any[] = [];
     let readinessBlockers: string[] = JSON.parse(sessionStorage.getItem('mock-readiness') || '["Contenuto incompleto"]');
     let failPublication = false;
     let pausePublication = false;
@@ -158,9 +167,14 @@ test.beforeEach(async ({ page }) => {
     const emptyStatus = () => ({ verified: false, published: false, error: null, path: null, withdrawn: null });
     let withdrawalBlocked = false;
     let destinationAvailable = true;
+    let pauseStatus = !!sessionStorage.getItem('mock-pause-status');
+    let pauseGuides = !!sessionStorage.getItem('mock-pause-guides');
+    const pendingStatus: { projectId: string; resolve: (value: any) => void; reject: (reason: any) => void }[] = [];
+    const pendingGuides: { projectId: string; resolve: (value: any) => void; reject: (reason: any) => void }[] = [];
     (window as any).__TAURI_INTERNALS__ = {
       invoke: async (command: string, args: any, options: any) => {
         if (command === 'test_publication_calls') return structuredClone(publicationInvocations);
+        if (command === 'test_preview_calls') return previewCalls;
         if (['confirm_and_publish', 'retry_publication', 'withdraw_project', 'cleanup_project_publications', 'publish_sample', 'cleanup_sample'].includes(command)) publicationInvocations.push({ command, args: structuredClone(args) });
         if (command === 'set_project_dirty') return (window as any).__nativeSetProjectDirty(args);
         if (command === 'test_can_close') return !['recording', 'paused', 'finalizing'].includes(recording.phase) && await (window as any).__nativeCanClose();
@@ -269,6 +283,12 @@ test.beforeEach(async ({ page }) => {
           return structuredClone(p);
         }
         if (command === 'project_image_source') return imageSource;
+        if (command === 'project_preview_image') {
+          if (args.projectId !== opened) throw new Error('Progetto immagine non più aperto');
+          return args.edit ? editedImageSource : imageSource;
+        }
+        if (command === 'test_hold_preview') { holdPreview = args.hold; return; }
+        if (command === 'test_release_preview') { holdPreview = false; releasePreview?.(); releasePreview = undefined; return; }
         if (command === 'test_image_source') { imageSource = args.source; return; }
         if (command === 'test_image_layer') return imageLayer;
         if (command === 'test_image_objects') return imageObjects;
@@ -304,16 +324,63 @@ test.beforeEach(async ({ page }) => {
           return structuredClone(p);
         }
         if (command === 'preview_project') {
+          previewCalls++;
+          if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           // Placeholder IPC preview; actual shared rich rendering is exercised through Rust lifecycle.
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
           return `<html><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" alt="${escape(b.alt)}">` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
-        if (command === 'guide_options') return destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [];
-        if (command === 'project_publication_status') return structuredClone(statuses.get(opened) || emptyStatus());
+        if (command === 'test_pause_background') {
+          if ('status' in args) {
+            pauseStatus = !!args.status;
+            if (pauseStatus) sessionStorage.setItem('mock-pause-status', '1');
+            else sessionStorage.removeItem('mock-pause-status');
+          }
+          if ('guides' in args) {
+            pauseGuides = !!args.guides;
+            if (pauseGuides) sessionStorage.setItem('mock-pause-guides', '1');
+            else sessionStorage.removeItem('mock-pause-guides');
+          }
+          return;
+        }
+        if (command === 'test_pending_background') {
+          return {
+            status: pendingStatus.map(item => item.projectId),
+            guides: pendingGuides.map(item => item.projectId),
+          };
+        }
+        if (command === 'test_release_status') {
+          const index = args?.index ?? 0;
+          const entry = pendingStatus.splice(index, 1)[0];
+          if (!entry) throw new Error(`No pending status request at ${index}`);
+          if (args?.error) entry.reject(new Error(args.error));
+          else entry.resolve(structuredClone(args?.status ?? statuses.get(entry.projectId) ?? emptyStatus()));
+          return;
+        }
+        if (command === 'test_release_guides') {
+          const index = args?.index ?? 0;
+          const entry = pendingGuides.splice(index, 1)[0];
+          if (!entry) throw new Error(`No pending guides request at ${index}`);
+          if (args?.error) entry.reject(new Error(args.error));
+          else entry.resolve(structuredClone(args?.guides ?? (destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [])));
+          return;
+        }
+        if (command === 'guide_options') {
+          if (pauseGuides) return new Promise((resolve, reject) => pendingGuides.push({ projectId: opened, resolve, reject }));
+          return destinationAvailable ? [{ id: 'soccorso', title: 'Soccorso pubblicato' }] : [];
+        }
+        if (command === 'project_publication_status') {
+          if (pauseStatus) return new Promise((resolve, reject) => pendingStatus.push({ projectId: opened, resolve, reject }));
+          return structuredClone(statuses.get(opened) || emptyStatus());
+        }
         if (command === 'test_readiness') { readinessBlockers = args.blockers; sessionStorage.setItem('mock-readiness', JSON.stringify(readinessBlockers)); return; }
-        if (command === 'publication_readiness') return { blockers: [...readinessBlockers], warnings: [] };
+        if (command === 'test_readiness_calls') return structuredClone(readinessInvocations);
+        if (command === 'publication_readiness') {
+          readinessInvocations.push(structuredClone(args));
+          return { blockers: [...readinessBlockers], warnings: [] };
+        }
         if (command === 'test_publication') { failPublication = args.fail; pausePublication = args.pause; return; }
         if (command === 'test_release_publication') { releasePublication?.(); return; }
         if (command === 'confirm_and_publish' || command === 'retry_publication') {
@@ -2237,4 +2304,467 @@ test('cancel finalizes without insertion, blocks close while finalizing and pres
   await page.reload();
   await expect(recovery).toContainText('registrazione.mp4');
   await expect(recovery).not.toHaveAttribute('open', '');
+});
+
+test('focusing and blurring a text block keeps vertical block positions stable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await first.fill('Primo blocco');
+  await separateText(page, 'Secondo blocco');
+  const block1 = page.getByRole('group', { name: 'Blocco 1', exact: true });
+  const block2 = page.getByRole('group', { name: 'Blocco 2', exact: true });
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).not.toBeVisible();
+  const initialTop1 = await topInSurface(block1);
+  const initialTop2 = await topInSurface(block2);
+
+  await first.focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).toBeVisible();
+  expect(await topInSurface(block1)).toBeCloseTo(initialTop1, 0);
+  expect(await topInSurface(block2)).toBeCloseTo(initialTop2, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 1', exact: true })).not.toBeVisible();
+  expect(await topInSurface(block1)).toBeCloseTo(initialTop1, 0);
+  expect(await topInSurface(block2)).toBeCloseTo(initialTop2, 0);
+});
+
+test('activating and deactivating image and video controls does not shift subsequent blocks', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await first.fill('Prima\n\nDopo');
+  await first.locator('p').nth(1).click();
+  await first.pressSequentially('/capture');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+
+  const imageBlock = page.getByRole('group', { name: 'Blocco 2', exact: true });
+  const afterImage = page.getByRole('group', { name: 'Blocco 3', exact: true });
+  await expect(imageBlock.locator('img.inline-image')).toBeVisible();
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+  const afterImageTop = await topInSurface(afterImage);
+
+  await imageBlock.focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).toBeVisible();
+  expect(await topInSurface(afterImage)).toBeCloseTo(afterImageTop, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+  expect(await topInSurface(afterImage)).toBeCloseTo(afterImageTop, 0);
+
+  const third = page.getByRole('textbox', { name: 'Azione testuale 3', exact: true });
+  await third.fill('Prima video\n\nDopo video');
+  await third.locator('p').nth(1).click();
+  await third.pressSequentially('/record');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  const recordDialog = page.getByRole('dialog', { name: 'Registra video nel passaggio', exact: true });
+  await recordDialog.getByRole('button', { name: 'Avvia registrazione', exact: true }).click();
+  await recordDialog.getByRole('button', { name: 'Termina e salva', exact: true }).click();
+  await expect(recordDialog).not.toBeVisible();
+
+  const videoBlock = page.getByRole('group', { name: 'Blocco 4', exact: true });
+  const afterVideo = page.getByRole('group', { name: 'Blocco 5', exact: true });
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+  const afterVideoTop = await topInSurface(afterVideo);
+
+  await videoBlock.focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).toBeVisible();
+  expect(await topInSurface(afterVideo)).toBeCloseTo(afterVideoTop, 0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+  expect(await topInSurface(afterVideo)).toBeCloseTo(afterVideoTop, 0);
+});
+
+test('entering and leaving a table keeps surrounding text vertically stable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+
+  await editor.fill('Prima della tabella');
+  await moveCaret(editor, 'ControlOrMeta+End');
+  await editor.press('Enter');
+  await editor.pressSequentially('/table');
+  await editor.press('Enter');
+  await expect(editor.getByRole('table')).toHaveCount(1);
+
+  const beforeParagraph = editor.locator(':scope > p').first();
+  const table = editor.getByRole('table');
+  const afterParagraph = editor.locator(':scope > p').last();
+  await afterParagraph.click();
+  await page.keyboard.type('Dopo la tabella');
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toHaveCount(0);
+
+  const beforeTop = await topInSurface(beforeParagraph);
+  const tableTop = await topInSurface(table);
+  const afterTop = await topInSurface(afterParagraph);
+
+  await editor.getByRole('cell').first().click();
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toBeVisible();
+  expect(await topInSurface(beforeParagraph)).toBeCloseTo(beforeTop, 0);
+  expect(await topInSurface(table)).toBeCloseTo(tableTop, 0);
+  expect(await topInSurface(afterParagraph)).toBeCloseTo(afterTop, 0);
+
+  await afterParagraph.click();
+  await expect(page.getByRole('button', { name: 'Aggiungi riga', exact: true })).toHaveCount(0);
+  expect(await topInSurface(beforeParagraph)).toBeCloseTo(beforeTop, 0);
+  expect(await topInSurface(table)).toBeCloseTo(tableTop, 0);
+  expect(await topInSurface(afterParagraph)).toBeCloseTo(afterTop, 0);
+});
+
+test('verified-to-draft transition and path problem notices do not shift the writing surface', async ({ page }) => {
+  await publishable(page);
+  await metadataDisclosure(page).locator('summary').click();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const surface = page.locator('.writing-surface');
+  const documentTopOf = (locator: import('@playwright/test').Locator) => locator.evaluate(el => el.getBoundingClientRect().top + window.scrollY);
+
+  const verifiedNotice = page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true });
+  await expect(verifiedNotice).toBeVisible();
+  const initialSurfaceTop = await documentTopOf(surface);
+
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.click();
+  await page.keyboard.type(' aggiornata');
+  await expect(verifiedNotice).toHaveCount(0);
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+
+  await insert(page, 'choice', 0, true);
+  const pathNotice = page.getByRole('region', { name: 'Problemi dei percorsi', exact: true });
+  await expect(pathNotice).toBeVisible();
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+
+  const choice = page.getByRole('group', { name: 'Blocco 2', exact: true });
+  await choice.getByLabel('Etichetta alternativa 1', { exact: true }).fill('Continua');
+  await choice.getByLabel('Alternativa 1 — tipo destinazione', { exact: true }).selectOption('step');
+  await choice.getByLabel('Alternativa 1 — destinazione', { exact: true }).selectOption({ label: 'Controlla' });
+  await expect(pathNotice).toHaveCount(0);
+  expect(await documentTopOf(surface)).toBeCloseTo(initialSurfaceTop, 0);
+});
+
+test('manual open and automatic resume unlock text editing while publication status and guides load in background', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Apertura rapida');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: true, guides: true }));
+  await page.getByRole('button', { name: 'Apertura rapida', exact: true }).click();
+
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  const publishButton = page.getByRole('button', { name: 'Pubblica', exact: true });
+  const actions = page.locator('[aria-label="Azioni pubblicazione"]');
+
+  await expect(editor).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Pubblica');
+  await expect(actions).toHaveText(/^\s*Pubblica\s+Pulisci versioni precedenti\s*$/);
+
+  await editor.fill('Scritto subito');
+  await expect(editor).toHaveText('Scritto subito');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(publishButton).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_status'));
+  await expect(publishButton).toBeEnabled();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_guides'));
+
+  // Automatic resume on startup also unlocks editing immediately while background requests are pending.
+  await page.reload();
+  await expect(editor).toHaveText('Scritto subito');
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+  await expect(publishButton).toBeDisabled();
+  await expect(publishButton).toHaveText('Pubblica');
+  await expect(actions).toHaveText(/^\s*Pubblica\s+Pulisci versioni precedenti\s*$/);
+
+  await editor.fill('Scritto alla ripresa');
+  await expect(editor).toHaveText('Scritto alla ripresa');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await expect(publishButton).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_status'));
+  await expect(publishButton).toBeEnabled();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_guides'));
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+});
+
+test('recovery conflict keeps the editor blocked during background load until resolved', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Versione iniziale');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_conflict');
+    await invoke('test_pause_background', { status: true, guides: true });
+  });
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Modifica in conflitto');
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'false');
+
+  await page.getByRole('button', { name: 'Elenco — conserva recupero', exact: true }).click();
+  await page.getByRole('button', { name: /Guida senza titolo/ }).click();
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeDisabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'false');
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+  await page.getByRole('button', { name: 'Riapri versione archivio', exact: true }).click();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeEnabled();
+  await expect(page.getByRole('textbox', { name: 'Azione testuale 1', exact: true })).toHaveAttribute('contenteditable', 'true');
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeEnabled();
+});
+
+test('switching projects ignores stale background publication status and guide options responses', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida A');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida B');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: true, guides: true }));
+  await page.getByRole('button', { name: 'Guida A', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await page.getByRole('button', { name: 'Guida B', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1', 'guida-2'], guides: ['guida-1', 'guida-2'] });
+
+  const publishButton = page.getByRole('button', { name: 'Pubblica', exact: true });
+  await expect(publishButton).toBeDisabled();
+
+  // Resolve stale Guida A requests first with verified status and a stale guide list.
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_release_status', {
+      index: 0,
+      status: { verified: true, published: true, error: null, path: 'C:\\Archivio\\pubblicato\\guida-1', withdrawn: false },
+    });
+    await invoke('test_release_guides', {
+      index: 0,
+      guides: [{ id: 'obsoleta', title: 'Guida obsoleta' }],
+    });
+  });
+
+  await expect(publishButton).toBeDisabled();
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  // Now resolve Guida B's own background requests.
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_release_status', {
+      index: 0,
+      status: { verified: false, published: false, error: null, path: null, withdrawn: null },
+    });
+    await invoke('test_release_guides', {
+      index: 0,
+      guides: [{ id: 'corrente', title: 'Destinazione corrente' }],
+    });
+  });
+
+  await expect(publishButton).toBeEnabled();
+  await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
+  await errorPath(page, 'guide');
+  const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
+  await expect(destination).toContainText('Destinazione corrente');
+  await expect(destination).not.toContainText('Guida obsoleta');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pause_background', { status: false, guides: false }));
+});
+
+test('publication readiness does not run on project open or autosave while the dialog is closed, and runs when opened', async ({ page }) => {
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', { blockers: [] }));
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeEnabled();
+
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls'))).toEqual([]);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Modifica con autosave');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls'))).toEqual([]);
+
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await expect(publicationDialog(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => (await (window as any).__TAURI_INTERNALS__.invoke('test_readiness_calls')).length)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Conferma verifica e pubblica', exact: true })).toBeEnabled();
+});
+
+test('inline images of the active step load independently of full guide preview completion', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview', { hold: true }));
+
+  // Insert an image while full guide preview is held in-flight.
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'schermata.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+
+  // Inline image appears immediately without waiting for preview_project.
+  const inlineImage = page.locator('.writing-surface img.inline-image');
+  await expect(inlineImage).toBeVisible();
+  const initialSrc = await inlineImage.getAttribute('src');
+  expect(initialSrc).toMatch(/^data:image\/png;base64,/);
+
+  // Applying an image edit updates the inline image independently while preview is still held.
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await blockAction(page, 'Modifica immagine 1');
+  const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(inlineImage).not.toHaveAttribute('src', initialSrc!);
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview'));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('reopening local version during pending background guides re-fetches guides and refreshes inline images', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.fill('Prima immagine');
+  await insert(page, 'capture', 0, true);
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+  const inlineImage = page.locator('.writing-surface img.inline-image');
+  await expect(inlineImage).toBeVisible();
+  const initialSrc = await inlineImage.getAttribute('src');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_conflict');
+    await invoke('test_pause_background', { status: true, guides: true });
+  });
+  await editor.fill('Modifica locale in conflitto');
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Elenco — conserva recupero', exact: true }).click();
+  await page.getByRole('button', { name: /Guida senza titolo/ }).click();
+  await expect(page.getByRole('heading', { name: 'Conflitto — salvataggi sospesi', exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
+    .toEqual({ status: ['guida-1'], guides: ['guida-1'] });
+
+  const updatedPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  await page.evaluate(async source => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    await invoke('test_image_source', { source });
+    await invoke('test_pause_background', { status: false, guides: false });
+  }, updatedPng);
+
+  await page.getByRole('button', { name: 'Riapri versione locale', exact: true }).click();
+  await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeEnabled();
+  await expect(inlineImage).toHaveAttribute('src', updatedPng);
+  expect(updatedPng).not.toBe(initialSrc);
+
+  await errorPath(page, 'guide');
+  const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
+  await expect(destination).toContainText('Soccorso pubblicato');
+
+  // Replacing an image that reuses the same path refreshes the inline image cache.
+  const thirdPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  await page.evaluate(source => (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source }), thirdPng);
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await blockAction(page, 'Cattura per immagine 2');
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+  await expect(inlineImage).toHaveAttribute('src', thirdPng);
+});
+
+test('live preview updates preserve main window and same-step preview scroll, and step selection scrolls only inside preview', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Primo');
+  const firstEditor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await firstEditor.fill(Array(80).fill('Contenuto lungo del primo passaggio').join('\n'));
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Secondo');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill(Array(60).fill('Contenuto lungo del secondo passaggio').join('\n'));
+
+  await page.getByRole('button', { name: 'Seleziona 1: Primo', exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByRole('heading', { name: 'Primo', exact: true })).toBeVisible();
+
+  await page.evaluate(() => window.scrollTo(0, 320));
+  await firstEditor.locator('p').first().click();
+  await page.evaluate(() => window.scrollTo(0, 320));
+  const mainScrollBeforeTyping = await page.evaluate(() => window.scrollY);
+  expect(mainScrollBeforeTyping).toBeGreaterThan(200);
+
+  await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollTo(0, 420));
+  await expect.poll(() => page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY)).toBeGreaterThanOrEqual(400);
+  const previewScrollBeforeTyping = await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY);
+
+  await page.keyboard.type(' aggiornamento-live');
+  await expect(preview.getByText('aggiornamento-live', { exact: false })).toBeVisible();
+
+  expect(await page.evaluate(() => window.scrollY)).toBe(mainScrollBeforeTyping);
+  const previewScrollAfterTyping = await page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY);
+  expect(Math.abs(previewScrollAfterTyping - previewScrollBeforeTyping)).toBeLessThan(20);
+
+  const secondStepButton = page.getByRole('button', { name: 'Seleziona 2: Secondo', exact: true });
+  await secondStepButton.scrollIntoViewIfNeeded();
+  const mainScrollBeforeStepChange = await page.evaluate(() => window.scrollY);
+  expect(mainScrollBeforeStepChange).toBeGreaterThan(100);
+  await secondStepButton.click();
+  await expect.poll(() => page.locator('iframe[title="Anteprima guida"]').evaluate((f: HTMLIFrameElement) => f.contentWindow!.scrollY)).toBeGreaterThan(1000);
+  await expect(preview.getByRole('heading', { name: 'Secondo', exact: true })).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(mainScrollBeforeStepChange);
+});
+
+test('autosave does not trigger a redundant preview reload when project content is unchanged', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_save'));
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Contenuto stabile');
+  await expect(preview.getByText('Contenuto stabile', { exact: true })).toBeVisible();
+  const callsBeforeAutosave = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_save'));
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.waitForTimeout(250);
+
+  const callsAfterAutosave = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+  expect(callsAfterAutosave).toBe(callsBeforeAutosave);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Contenuto aggiornato');
+  await expect(preview.getByText('Contenuto aggiornato', { exact: true })).toBeVisible();
+  const callsAfterNextEdit = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
+  expect(callsAfterNextEdit).toBeGreaterThan(callsAfterAutosave);
 });
