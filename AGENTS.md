@@ -14,8 +14,8 @@ Single-context: root glossary and shared ADRs. See `docs/agents/domain.md`.
 
 ## Verify
 
-- Inner loop: `bun run build` once, then `./node_modules/.bin/playwright test tests/ui/<spec>` (or `-g "<test name>"`). The config starts `bun run preview` itself, so a single spec skips the rebuild.
-- Before done: `bun run test:ui` (build + cargo examples + playwright on Edge) and `cargo test --locked --workspace`.
+- Inner loop: `bun run build` once, then `./node_modules/.bin/playwright test tests/ui/<spec>` (or `-g "<test name>"`). Set `PLAYWRIGHT_PORT` in parallel worktrees to avoid port 1420 collisions.
+- Before done: `bun run verify` (`test:unit` + `lint:rust` + `test:ui` + `cargo test --locked --workspace`).
 - Editing the same spec more than five times without a green run means guessing, not verifying.
 
 Every issue ends with a `Verify:` line naming the command that proves it done.
