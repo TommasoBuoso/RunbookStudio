@@ -87,13 +87,12 @@ jobs:
         with:
           rust-cache-key: ci-rust
           install-clippy: 'true'
-      - uses: taiki-e/install-action@nextest
       - name: Comment lint
         run: bun run lint:comments
       - name: Rust lint (clippy correctness and suspicious)
         run: bun run lint:rust
       - name: Rust workspace tests
-        run: cargo nextest run --locked --workspace
+        run: cargo test --locked --workspace
       - name: Verify Cargo.lock unchanged
         run: |
           git diff --exit-code -- Cargo.lock

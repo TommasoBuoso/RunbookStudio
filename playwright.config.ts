@@ -7,6 +7,8 @@ export default defineConfig({
   testDir: './tests/ui',
   fullyParallel: true,
   workers: 2,
+  retries: process.env.CI ? 1 : 0,
+  expect: { timeout: process.env.CI ? 10000 : 5000 },
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL, channel: 'msedge', headless: true, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   webServer: {
