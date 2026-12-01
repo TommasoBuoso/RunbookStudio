@@ -5,6 +5,8 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: './tests/ui',
+  fullyParallel: true,
+  workers: 2,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL, channel: 'msedge', headless: true, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   webServer: {

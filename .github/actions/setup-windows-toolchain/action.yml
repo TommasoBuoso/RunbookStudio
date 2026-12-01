@@ -1,0 +1,59 @@
+name: Setup Windows toolchain
+description: Install pinned Bun, Rust MSVC, optional lld-link, and caches on windows-2022
+
+inputs:
+  rust-cache-key:
+    description: Shared key for Swatinem/rust-cache
+    required: true
+  install-clippy:
+    description: Whether to install the clippy rustup component
+    required: false
+    default: 'false'
+  install-frontend-deps:
+    description: Whether to cache and install frontend dependencies via Bun
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.4.4
+    - uses: actions/cache@v4
+      if: inputs.install-frontend-deps == 'true'
+      with:
+        path: ~/.bun/install/cache
+        key: bun-windows-${{ hashFiles('bun.lock') }}
+        restore-keys: bun-windows-
+    - name: Install Rust MSVC
+      shell: pwsh
+      run: |
+        $args = @('toolchain', 'install', '1.99.1', '--profile', 'minimal', '--no-self-update')
+        if ('${{ inputs.install-clippy }}' -eq 'true') {
+          $args += @('--component', 'clippy')
+        }
+        & rustup @args
+        if ($LASTEXITCODE -ne 0) { throw "rustup install failed with exit code $LASTEXITCODE" }
+        rustup default 1.99.1
+        rustc -vV
+    - name: Configure lld-link if available
+      shell: pwsh
+      run: |
+        $lld = (Get-Command lld-link -ErrorAction SilentlyContinue)?.Source
+        if (-not $lld -and (Test-Path 'C:\Program Files\LLVM\bin\lld-link.exe')) {
+          $lld = 'C:\Program Files\LLVM\bin\lld-link.exe'
+        }
+        if ($lld) {
+          Write-Host "Using lld-link: $lld"
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> $env:GITHUB_ENV
+        } else {
+          Write-Host 'lld-link not found; falling back to default MSVC linker'
+        }
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.rust-cache-key }}
+    - name: Install frontend dependencies
+      if: inputs.install-frontend-deps == 'true'
+      shell: pwsh
+      run: bun install --frozen-lockfile

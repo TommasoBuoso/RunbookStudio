@@ -7,24 +7,18 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  ui-tests:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: ./.github/actions/setup-windows-toolchain
         with:
-          bun-version: 1.4.4
-      - name: Install Rust MSVC
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --no-self-update
-          rustup default 1.99.1
-          rustc -vV
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
+          rust-cache-key: win-ui-examples
+          install-frontend-deps: 'true'
       - name: Prepare Windows Media Foundation prerequisite
         run: |
           $mediaDlls = @('mfplat.dll', 'mfreadwrite.dll')
@@ -40,10 +34,17 @@ jobs:
           if (!(Test-Path (Join-Path $env:windir 'System32/cldapi.dll'))) {
             throw 'Runner needs the Windows Cloud Files API (cldapi.dll)'
           }
-      - name: Test frontend unit behavior
-        run: bun run test:unit
-      - name: Install Edge for observable UI and offline reader tests
-        run: ./node_modules/.bin/playwright install msedge
+      - name: Ensure Microsoft Edge is available
+        run: |
+          $edgePaths = @(
+            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Microsoft\Edge\Application\msedge.exe'
+          )
+          if ($edgePaths | Where-Object { Test-Path $_ }) {
+            Write-Host 'Using preinstalled Microsoft Edge'
+          } else {
+            ./node_modules/.bin/playwright install msedge
+          }
       - name: Test production UI and real offline publications
         run: bun run test:ui --timeout 60000
       - uses: actions/upload-artifact@v4
@@ -55,12 +56,21 @@ jobs:
             playwright-report/
           if-no-files-found: warn
           retention-days: 7
-      - name: Test publisher and recorder
-        run: cargo test --locked -p runbook-publisher -p runbook-recorder
+
+  build-sample:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows-toolchain
+        with:
+          rust-cache-key: win-release
+          install-frontend-deps: 'true'
       - name: Check frontend and build desktop sample
         run: bun run tauri build --no-bundle -- --locked
-      - name: Test native focus safety
-        run: cargo test --locked -p runbook-studio
       - name: Check and prepare portable sample
         run: |
           git diff --exit-code -- Cargo.lock bun.lock

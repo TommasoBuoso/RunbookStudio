@@ -5,35 +5,96 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
-  check:
-    runs-on: windows-2022
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: pwsh
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.frontend }}
+      rust: ${{ github.event_name == 'push' && 'true' || steps.filter.outputs.rust }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          filters: |
+            frontend:
+              - 'src/**'
+              - 'public/**'
+              - 'tests/**'
+              - 'scripts/**'
+              - 'index.html'
+              - 'package.json'
+              - 'bun.lock'
+              - 'vite.config.*'
+              - 'tsconfig*.json'
+              - 'playwright.config.*'
+              - '.github/workflows/ci.yml'
+            rust:
+              - 'publisher/**'
+              - 'recorder/**'
+              - 'src-tauri/**'
+              - 'fixtures/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'package.json'
+              - 'scripts/lint-comments.ts'
+              - 'scripts/comment-baseline.json'
+              - '.github/actions/**'
+              - '.github/workflows/ci.yml'
+
+  frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - name: Install Rust MSVC and Clippy
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component clippy --no-self-update
-          rustup default 1.99.1
-          rustc -vV
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-linux-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-linux-
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
       - name: Frontend unit tests, comment lint and build check
         run: bun run lint:comments && bun run test:unit && bun run build
+      - name: Verify bun.lock unchanged
+        run: git diff --exit-code -- bun.lock
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows-toolchain
+        with:
+          rust-cache-key: ci-rust
+          install-clippy: 'true'
+      - uses: taiki-e/install-action@nextest
+      - name: Comment lint
+        run: bun run lint:comments
       - name: Rust lint (clippy correctness and suspicious)
         run: bun run lint:rust
       - name: Rust workspace tests
-        run: cargo test --locked --workspace
-      - name: Verify lockfiles unchanged
+        run: cargo nextest run --locked --workspace
+      - name: Verify Cargo.lock unchanged
         run: |
-          git diff --exit-code -- Cargo.lock bun.lock
-          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed' }
+          git diff --exit-code -- Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock changed' }
