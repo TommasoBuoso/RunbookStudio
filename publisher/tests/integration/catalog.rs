@@ -115,8 +115,8 @@ fn catalogs_from_lf_and_crlf_builds_can_be_republished_and_cleaned() {
 #[test]
 fn earlier_readers_can_be_recovered_cleaned_and_republished() {
     for (ending, script, style) in [
-        (include_str!("../src/reader.legacy.js"), include_str!("../src/reader.legacy.css")),
-        (include_str!("../src/reader.theme.js"), include_str!("../src/reader.theme.css")),
+        (include_str!("../../src/reader.legacy.js"), include_str!("../../src/reader.legacy.css")),
+        (include_str!("../../src/reader.theme.js"), include_str!("../../src/reader.theme.css")),
     ].into_iter().flat_map(|(js, css)| ["\n", "\r\n"].map(|ending| (ending, js, css))) {
         let root = TempDir::new().unwrap();
         let source = project(root.path(), "guida-a", "Guida precedente al tema");
@@ -135,7 +135,7 @@ fn earlier_readers_can_be_recovered_cleaned_and_republished() {
         assert_eq!(snapshot(&catalog), before);
         publish_to_catalog(&source, &catalog).unwrap();
         assert_ne!(current_guide(&catalog, "guida-a"), current);
-        assert_eq!(fs::read(current_guide(&catalog, "guida-a").with_file_name("reader.js")).unwrap(), include_bytes!("../src/reader.js"));
+        assert_eq!(fs::read(current_guide(&catalog, "guida-a").with_file_name("reader.js")).unwrap(), include_bytes!("../../src/reader.js"));
         cleanup_previous(&catalog, "guida-a", true).unwrap();
         assert!(!current.exists());
     }
@@ -148,13 +148,13 @@ fn reader_validation_rejects_mixed_pairs_and_modified_assets_without_writes() {
     let catalog = root.path().join("catalogo");
     publish_to_catalog(&source, &catalog).unwrap();
     let current = current_guide(&catalog, "guida-a");
-    let new_js = include_str!("../src/reader.js");
-    let new_css = include_str!("../src/reader.css");
-    let old_js = include_str!("../src/reader.legacy.js");
-    let old_css = include_str!("../src/reader.legacy.css");
+    let new_js = include_str!("../../src/reader.js");
+    let new_css = include_str!("../../src/reader.css");
+    let old_js = include_str!("../../src/reader.legacy.js");
+    let old_css = include_str!("../../src/reader.legacy.css");
     for (js, css) in [
-        (include_str!("../src/reader.theme.js").to_owned(), new_css.to_owned()),
-        (new_js.to_owned(), include_str!("../src/reader.theme.css").to_owned()),
+        (include_str!("../../src/reader.theme.js").to_owned(), new_css.to_owned()),
+        (new_js.to_owned(), include_str!("../../src/reader.theme.css").to_owned()),
         (old_js.to_owned(), new_css.to_owned()),
         (new_js.to_owned(), old_css.to_owned()),
         (format!("{new_js}\nalert('foreign')"), new_css.to_owned()),
@@ -393,7 +393,7 @@ fn interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_gui
             let updated = snapshot(&source);
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--exact")
-                .arg("interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_guide")
+                .arg("catalog::interrupted_copy_or_control_update_recovers_without_losing_the_last_valid_guide")
                 .env("RUNBOOK_TEST_SOURCE", &source)
                 .env("RUNBOOK_TEST_CATALOG", &catalog)
                 .env("RUNBOOK_PUBLISHER_TEST_ABORT", point)
@@ -441,7 +441,7 @@ fn failed_first_publication_leaves_no_catalog_skeleton() {
         let catalog = root.path().join("catalogo");
         let before = snapshot(&source);
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact").arg("failed_first_publication_leaves_no_catalog_skeleton")
+            .arg("--exact").arg("catalog::failed_first_publication_leaves_no_catalog_skeleton")
             .env("RUNBOOK_TEST_SOURCE", &source)
             .env("RUNBOOK_TEST_CATALOG", &catalog)
             .env("RUNBOOK_PUBLISHER_TEST_FAIL", boundary)
@@ -471,7 +471,7 @@ fn interrupted_cleanup_keeps_current_publishable_and_requires_new_consent() {
         publish_to_catalog(&source, &catalog).unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
-            .arg("interrupted_cleanup_keeps_current_publishable_and_requires_new_consent")
+            .arg("catalog::interrupted_cleanup_keeps_current_publishable_and_requires_new_consent")
             .env("RUNBOOK_TEST_CLEANUP", &catalog)
             .env("RUNBOOK_PUBLISHER_TEST_ABORT", point)
             .status().unwrap();

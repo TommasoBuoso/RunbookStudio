@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use runbook_publisher::Archive;
 use std::{
     fs,
@@ -244,7 +244,7 @@ fn production_staging_survives_abort_failure_and_late_conflict() {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "production_staging_survives_abort_failure_and_late_conflict",
+                "recovery::production_staging_survives_abort_failure_and_late_conflict",
                 "--nocapture",
             ])
             .env("RUNBOOK_SAVE_CHILD", root.path())

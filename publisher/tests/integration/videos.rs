@@ -1,8 +1,6 @@
-#![cfg(windows)]
+use crate::synthetic_video;
 use runbook_publisher::{Archive, Block};
 use std::fs;
-#[path = "support/synthetic_video.rs"]
-mod synthetic_video;
 
 #[test]
 fn synthetic_aac_survives_import_trim_reopen_and_publication() {
@@ -246,7 +244,7 @@ fn failed_video_publication_retains_exact_verification_and_retries_after_reopen(
 fn pending_video_preview_does_not_block_durable_author_save() {
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
-    const NAME: &str = "pending_video_preview_does_not_block_durable_author_save";
+    const NAME: &str = "videos::pending_video_preview_does_not_block_durable_author_save";
     if std::env::var_os("RUNBOOK_PREVIEW_GATE_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture"])

@@ -1,8 +1,6 @@
-#![cfg(windows)]
+use crate::synthetic_video;
 use runbook_publisher::{Archive, Block, ProjectRecording};
 use std::fs;
-#[path = "support/synthetic_video.rs"]
-mod synthetic_video;
 
 #[test]
 fn recorded_video_returns_to_immutable_origin_then_reopens_trims_and_publishes() {

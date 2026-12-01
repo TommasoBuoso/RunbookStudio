@@ -1,4 +1,3 @@
-#![cfg(windows)]
 use runbook_publisher::Archive;
 use std::{fs, os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle}};
 use windows_sys::Win32::Storage::{CloudFilters::*, FileSystem::*};
