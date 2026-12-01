@@ -1,6 +1,5 @@
-// @ts-ignore Bun's test runner is development-only; no browser dependency.
 import { expect, test } from 'bun:test';
-import { getSchema } from '@tiptap/core';
+import { getSchema, type JSONContent } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { splitTextDocument, stored } from './editor-document';
@@ -21,8 +20,8 @@ test('slash split preserves headings, marks, lists and tables on both sides', ()
   const doc = schema.nodeFromJSON({ type: 'doc', content: [...left, paragraph('/image'), ...right] });
   const from = doc.child(0).nodeSize + doc.child(1).nodeSize;
   const [before, after] = splitTextDocument(doc, from, from + doc.child(2).nodeSize);
-  expect(before).toEqual(stored(schema.nodeFromJSON({ type: 'doc', content: left }).toJSON()));
-  expect(after).toEqual(stored(schema.nodeFromJSON({ type: 'doc', content: right }).toJSON()));
+  expect<JSONContent>(before).toEqual(stored(schema.nodeFromJSON({ type: 'doc', content: left }).toJSON()));
+  expect<JSONContent>(after).toEqual(stored(schema.nodeFromJSON({ type: 'doc', content: right }).toJSON()));
 });
 
 test('slash split permits empty sides but rejects cutting inside a paragraph', () => {

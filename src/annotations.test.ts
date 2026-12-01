@@ -1,4 +1,3 @@
-// @ts-ignore Bun's test runner is development-only; no browser dependency.
 import { expect, test } from 'bun:test';
 import { Annotations, physicalPoint } from './annotations';
 
