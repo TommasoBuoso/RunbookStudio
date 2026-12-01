@@ -1,4 +1,3 @@
-import { availableParallelism } from 'node:os';
 import {
   buildVerifyPlan,
   mergeChangedFileSources,
@@ -22,7 +21,7 @@ interface GitOutput {
 }
 
 async function runGit(args: string[]): Promise<GitOutput> {
-  const proc = Bun.spawn(['git', ...args], {
+  const proc = Bun.spawn(['git', '-c', 'core.quotepath=false', ...args], {
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -48,9 +47,9 @@ async function resolveChangedFiles(): Promise<{ files: string[] | null; reason?:
   }
 
   const [committed, workingTree, untracked] = await Promise.all([
-    runGit(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', `${baseCommit}..HEAD`]),
-    runGit(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', 'HEAD']),
-    runGit(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard']),
+    runGit(['diff', '--name-only', '--no-renames', `${baseCommit}..HEAD`]),
+    runGit(['diff', '--name-only', '--no-renames', 'HEAD']),
+    runGit(['ls-files', '--others', '--exclude-standard']),
   ]);
 
   if (committed.exitCode !== 0 || workingTree.exitCode !== 0 || untracked.exitCode !== 0) {
@@ -77,20 +76,9 @@ function formatDuration(durationMs: number): string {
   return `${(durationMs / 1000).toFixed(2)}s`;
 }
 
-function stepEnv(step: VerifyStep): Record<string, string | undefined> {
-  if (step.id === 'test:rust' && !process.env.RUST_TEST_THREADS) {
-    return {
-      ...process.env,
-      RUST_TEST_THREADS: String(Math.max(2, Math.floor(availableParallelism() / 2))),
-    };
-  }
-  return process.env;
-}
-
 async function runStep(step: VerifyStep): Promise<StepResult> {
   const startedAt = performance.now();
   const proc = Bun.spawn(step.command, {
-    env: stepEnv(step),
     stdout: 'pipe',
     stderr: 'pipe',
   });
@@ -109,7 +97,7 @@ async function runStep(step: VerifyStep): Promise<StepResult> {
 }
 
 function printFailureOutput(result: StepResult): void {
-  console.error(`\n--- ${result.step.label} failed (exit ${result.exitCode}) ---`);
+  console.error(`\n--- ${result.step.id} failed (exit ${result.exitCode}) ---`);
   if (result.stdout.trim().length > 0) {
     console.error(result.stdout.trimEnd());
   }
@@ -119,11 +107,11 @@ function printFailureOutput(result: StepResult): void {
 }
 
 function printSummary(plan: VerifyPlan, results: Map<VerifyStepId, StepResult>, totalMs: number): void {
-  const maxLabel = plan.steps.length > 0 ? Math.max(...plan.steps.map((step) => step.label.length)) : 0;
+  const maxLabel = plan.steps.length > 0 ? Math.max(...plan.steps.map((step) => step.id.length)) : 0;
   console.log('\nVerify summary:');
   for (const step of plan.steps) {
     const result = results.get(step.id);
-    const label = step.label.padEnd(maxLabel);
+    const label = step.id.padEnd(maxLabel);
     if (!result) {
       console.log(`  SKIP  ${label}  -`);
     } else if (result.exitCode === 0) {
@@ -148,7 +136,7 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
     for (const [id, step] of pending) {
       if (step.dependsOn.every((dep) => completed.has(dep))) {
         pending.delete(id);
-        console.log(`[verify] start ${step.label}`);
+        console.log(`[verify] start ${step.id}`);
         running.set(id, runStep(step));
       }
     }
@@ -172,12 +160,12 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
 
     if (finished.exitCode === 0) {
       completed.add(finished.step.id);
-      console.log(`[verify] pass  ${finished.step.label} (${formatDuration(finished.durationMs)})`);
+      console.log(`[verify] pass  ${finished.step.id} (${formatDuration(finished.durationMs)})`);
       scheduleReady();
     } else {
       failed.push(finished);
       console.error(
-        `[verify] fail  ${finished.step.label} (${formatDuration(finished.durationMs)}, exit ${finished.exitCode})`
+        `[verify] fail  ${finished.step.id} (${formatDuration(finished.durationMs)}, exit ${finished.exitCode})`
       );
     }
   }
@@ -191,7 +179,7 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
   printSummary(plan, results, totalMs);
 
   if (failed.length > 0) {
-    const names = failed.map((item) => item.step.label).join(', ');
+    const names = failed.map((item) => item.step.id).join(', ');
     console.error(`\nVerify failed: ${names}`);
     return failed[0].exitCode || 1;
   }
