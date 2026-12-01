@@ -87,9 +87,10 @@
       if (index < 0) { document.querySelector<HTMLElement>('.step-title')?.focus(); return; }
       const article = stored ? document.querySelector<HTMLElement>(`.writing-surface article[data-block-index="${index}"][data-draft="false"]`)
         : document.querySelectorAll<HTMLElement>('.writing-surface article')[index];
-      article?.focus();
-      const fields = article?.querySelectorAll<HTMLElement>('.tiptap, input, textarea, button, select');
-      const field = direction < 0 ? fields?.[fields.length - 1] : fields?.[0];
+      if (!article) return;
+      const fields = Array.from(article.querySelectorAll<HTMLElement>('.tiptap, input, textarea, button, select'))
+        .filter(field => !field.matches(':disabled') && field.offsetParent !== null);
+      const field = direction < 0 ? fields[fields.length - 1] : fields[0];
       field?.focus();
     });
   }
@@ -1071,15 +1072,16 @@
             }}>
             <input class="step-title" aria-label="Titolo passaggio" value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; changed(); }} />
             {#each editorEntries as { block, index, draft }, position (block.type === 'text' ? block.id : index)}
-              <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard focus reveals block editing controls.) -->
-              <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} tabindex={block.type === 'text' ? undefined : 0} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
+              <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
                 {#if block.type === 'text'}
                   <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked} {saving}
                     onchange={(document, typing) => changeText(index, document, typing, draft)} onhistory={history}
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
                   {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
-                  {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<h4>Immagine PNG {block.alt}</h4>{/if}
+                  <button type="button" class="media-trigger" aria-label={`Controlli immagine ${index + 1}`}>
+                    {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<span>Immagine PNG {block.alt}</span>{/if}
+                  </button>
                   <div class="media-controls">
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
@@ -1090,7 +1092,9 @@
                   <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
                   </div>
                 {:else if block.type === 'video' || block.type === 'editedvideo'}
-                  <h4>Video MP4 {block.alt}</h4>
+                  <button type="button" class="media-trigger" aria-label={`Controlli video ${index + 1}`}>
+                    <span>Video MP4 {block.alt}</span>
+                  </button>
                   <div class="media-controls">
                   <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `video-alt-${selected}-${index}`); }} /></label>
                   <VideoEditor {block} projectId={project.id} disabled={saving} ontrim={(start, end) => trimVideo(index, start, end)} />
@@ -1115,7 +1119,7 @@
                       <button aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); changed(); }}>Elimina alternativa</button>
                     </div>
                   {/each}
-                  <button onclick={() => { block.alternatives.push({ label: '', target: null }); changed(); }}>Aggiungi alternativa</button>
+                  <button class:choice-add-empty={block.alternatives.length === 0} onclick={() => { block.alternatives.push({ label: '', target: null }); changed(); }}>Aggiungi alternativa</button>
                 {:else if block.type === 'errorpath'}
                   <h4>Percorso di errore</h4>
                   <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { materializeErrorPath(); step.error_path = target; changed(); }} />
@@ -1293,13 +1297,15 @@
   .editor-help div { position: absolute; right: 0; background: var(--surface); padding: .75rem; border: 1px solid #777; width: min(22rem, 65vw); }
   .editor { position: relative; }
   .inline-image { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
+  .media-trigger { display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+  .media-trigger span { display: block; font-weight: bold; }
+  .media-trigger:focus-visible { outline: 2px solid #176599; }
   .block-controls, .media-controls { display: none; }
   .block-controls { position: absolute; top: 0; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
   .media-controls { position: absolute; top: 100%; left: 0; right: 0; z-index: 6; background: var(--surface); border: 1px solid #777; padding: .5rem; box-shadow: 0 3px 10px #0003; }
-  .writing-surface article:not(:focus-within):not(.image-editing) :is(button, [role='status']) { display: none; }
+  .writing-surface article:not(:focus-within):not(.image-editing) :is(button:not(.media-trigger):not(.choice-add-empty), [role='status']) { display: none; }
   article:focus-within > .block-controls { display: flex; align-items: center; }
   article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
-  article:focus-visible { outline: 2px solid #176599; }
   .media { background: var(--muted); padding: .5rem; min-height: 2.5rem; }
   .warning { border: 2px solid #805000; border-left-width: .5rem; background: var(--warning-bg); color: var(--warning-text); }
   .command { font-family: monospace; white-space: pre-wrap; }

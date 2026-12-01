@@ -76,9 +76,8 @@ async function separateText(page: Page, text: string) {
 
 async function selectBlock(page: Page, index: number) {
   const block = page.getByRole('group', { name: `Blocco ${index}`, exact: true });
-  const editor = block.locator('.tiptap');
-  if (await editor.count()) await editor.focus();
-  else await block.focus();
+  const control = block.locator('.tiptap, button.media-trigger, input, textarea, select, button.choice-add-empty').first();
+  await control.focus();
   return block;
 }
 
@@ -1770,14 +1769,14 @@ test('choices reorder, remove, undo and persist incomplete or withdrawn destinat
   await choice.getByLabel('Etichetta alternativa 1', { exact: true }).fill('Prima');
   await choice.getByLabel('Alternativa 1 — tipo destinazione', { exact: true }).selectOption('guide');
   await choice.getByLabel('Alternativa 1 — destinazione', { exact: true }).selectOption('soccorso');
-  await choice.focus();
+  await choice.getByLabel('Etichetta alternativa 1', { exact: true }).focus();
   await choice.getByRole('button', { name: 'Aggiungi alternativa', exact: true }).click();
   await choice.getByLabel('Etichetta alternativa 2', { exact: true }).fill('Seconda incompleta');
   await choice.getByLabel('Alternativa 2 — tipo destinazione', { exact: true }).selectOption('step');
-  await choice.focus();
+  await choice.getByLabel('Etichetta alternativa 2', { exact: true }).focus();
   await choice.getByRole('button', { name: 'Sposta alternativa 2 su', exact: true }).click();
   await expect(choice.getByLabel('Etichetta alternativa 1', { exact: true })).toHaveValue('Seconda incompleta');
-  await choice.focus();
+  await choice.getByLabel('Etichetta alternativa 1', { exact: true }).focus();
   await choice.getByRole('button', { name: 'Elimina alternativa 1', exact: true }).click();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(choice.getByLabel('Etichetta alternativa 1', { exact: true })).toHaveValue('Seconda incompleta');
@@ -2338,7 +2337,7 @@ test('activating and deactivating image and video controls does not shift subseq
   await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
   const afterImageTop = await topInSurface(afterImage);
 
-  await imageBlock.focus();
+  await imageBlock.getByRole('button', { name: 'Controlli immagine 2', exact: true }).focus();
   await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).toBeVisible();
   expect(await topInSurface(afterImage)).toBeCloseTo(afterImageTop, 0);
 
@@ -2362,7 +2361,7 @@ test('activating and deactivating image and video controls does not shift subseq
   await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
   const afterVideoTop = await topInSurface(afterVideo);
 
-  await videoBlock.focus();
+  await videoBlock.getByRole('button', { name: 'Controlli video 4', exact: true }).focus();
   await expect(page.getByLabel('Descrizione video 4', { exact: true })).toBeVisible();
   expect(await topInSurface(afterVideo)).toBeCloseTo(afterVideoTop, 0);
 
@@ -2748,4 +2747,64 @@ test('autosave does not trigger a redundant preview reload when project content 
   await expect(preview.getByText('Contenuto aggiornato', { exact: true })).toBeVisible();
   const callsAfterNextEdit = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_calls'));
   expect(callsAfterNextEdit).toBeGreaterThan(callsAfterAutosave);
+});
+
+test('keyboard navigation reaches media block controls without noninteractive article tabindex', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await first.fill('Prima\n\nDopo immagine');
+  await first.locator('p').nth(1).click();
+  await first.pressSequentially('/capture');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
+
+  const third = page.getByRole('textbox', { name: 'Azione testuale 3', exact: true });
+  await third.fill('Dopo immagine\n\nDopo video');
+  await third.locator('p').nth(1).click();
+  await third.pressSequentially('/record');
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  const recordDialog = page.getByRole('dialog', { name: 'Registra video nel passaggio', exact: true });
+  await recordDialog.getByRole('button', { name: 'Avvia registrazione', exact: true }).click();
+  await recordDialog.getByRole('button', { name: 'Termina e salva', exact: true }).click();
+  await expect(recordDialog).not.toBeVisible();
+
+  await expect(page.locator('.writing-surface article[tabindex]')).toHaveCount(0);
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+
+  await first.click();
+  await moveCaret(first, 'ControlOrMeta+End');
+  await moveCaret(first, 'ArrowDown');
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Modifica immagine 2', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 2', exact: true })).toBeVisible();
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+
+  await first.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Controlli immagine 2', exact: true })).toBeFocused();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).toBeVisible();
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione immagine 2', { exact: true })).not.toBeVisible();
+
+  const fifth = page.getByRole('textbox', { name: 'Azione testuale 5', exact: true });
+  await fifth.click();
+  await moveCaret(fifth, 'ControlOrMeta+Home');
+  await moveCaret(fifth, 'ArrowUp');
+  await expect(page.getByRole('button', { name: 'Controlli video 4', exact: true })).toBeFocused();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elimina blocco 4', exact: true })).toBeVisible();
+
+  await page.getByLabel('Titolo passaggio', { exact: true }).focus();
+  await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
 });
