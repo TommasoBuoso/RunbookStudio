@@ -9,7 +9,6 @@ export function physicalPoint(point: Point, scale: number): Point {
   return { x: Math.round(point.x * scale), y: Math.round(point.y * scale) };
 }
 
-/** Coordinates are physical pixels relative to the selected monitor, not desktop coordinates. */
 export class Annotations {
   items: Annotation[] = [];
   input = false;

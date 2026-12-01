@@ -146,7 +146,6 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
             .contains("Riapplicare"));
         assert!(opened.save(candidate).unwrap_err().contains("Riapplicare"));
         assert_eq!(fs::read(&source).unwrap(), before);
-        // A source modified outside the UI must also fail verification/preparation.
         fs::write(&source, serde_json::to_vec(&stale).unwrap()).unwrap();
         let mut external = archive.open_project(&opened.project().id).unwrap();
         assert!(!external.readiness("collega", "2026-06-01").is_empty());
@@ -335,7 +334,6 @@ fn hostile_objects_and_layers_cannot_enter_preview_or_publication() {
         ),
     ] {
         let mut p = valid.clone();
-        // Inserting an unknown member must also be rejected by deserialization.
         if pointer.ends_with("/text") {
             p["steps"][0]["blocks"][0]["edit"]["objects"][0]["text"] = value;
         } else {
@@ -354,7 +352,6 @@ fn hostile_objects_and_layers_cannot_enter_preview_or_publication() {
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[0, 0]).unwrap();
     }
-    // A forbidden APNG chunk after IDAT must not bypass a header-only animation check.
     let mut late_animation = original.clone();
     let ac = animated.windows(4).position(|w| w == b"acTL").unwrap() - 4;
     late_animation.splice(
@@ -399,7 +396,6 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
         .unwrap();
     assert!(failed.verified && !failed.published);
     for (input, bytes) in [(&path, &original), (&layer, &annotation)] {
-        // A change hidden underneath the same black mask must still invalidate verification.
         let mut modified = bytes.clone();
         modified.extend_from_slice(b"changed private payload");
         fs::write(source.join(input), modified).unwrap();
@@ -429,7 +425,6 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
     opened.preserve_local(opened.project().clone()).unwrap();
     fs::remove_file(source.join(&path)).unwrap();
     fs::remove_file(source.join(&layer)).unwrap();
-    // An external content change invokes explicit version selection, not a merge.
     let mut external: serde_json::Value =
         serde_json::from_slice(&fs::read(source.join("progetto.json")).unwrap()).unwrap();
     external["title"] = "Archivio esterno".into();
@@ -460,7 +455,6 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
         fs::read(published.join("risorse/immagine-0-0.png")).unwrap(),
         before
     );
-    // Re-selecting the durable local version is repeatable and never overwrites a different input.
     for _ in 0..6 {
         opened.resolve_recovery(true).unwrap();
     }
@@ -513,7 +507,6 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
       {"type":"image", "path":path, "alt":"Altro risultato"}
     ]);
     let layer = bind_cache(&opened, &mut p, &annotation);
-    // Even a private cache later selected as an original must lose its object metadata publicly.
     p["steps"][0]["blocks"].as_array_mut().unwrap().extend([
         serde_json::json!({"type":"image","path":layer,"alt":"Cache come originale"}),
         serde_json::json!({"type":"editedimage","path":layer,"alt":"Cache ritagliata","edit":{

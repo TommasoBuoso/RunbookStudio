@@ -1,4 +1,3 @@
-//! The live microphone encoder profile, also exercised with synthetic samples (no device capture).
 use std::path::Path;
 use windows_capture::encoder::{
     AudioSettingsBuilder, AudioSettingsSubType, ContainerSettingsBuilder, VideoEncoder,
@@ -13,7 +12,6 @@ pub(crate) fn new(
     channels: u16,
 ) -> Result<VideoEncoder, VideoEncoderError> {
     VideoEncoder::new(
-        // Match the video-only Sink Writer's 30 fps / 4 Mbit/s profile, not the SDK's HEVC default.
         VideoSettingsBuilder::new(width, height)
             .frame_rate(30)
             .bitrate(4_000_000)

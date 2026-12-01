@@ -118,7 +118,6 @@ fn author_composes_reorders_and_reopens_text_with_safe_shared_preview() {
         .unwrap()
         .next()
         .is_none());
-    // Deleting all content is also a persistible draft, with no publication side effects.
     let mut empty = reopened.project().clone();
     empty.steps.clear();
     opened.save(empty).unwrap();
@@ -454,7 +453,6 @@ fn failed_write_and_interrupted_staging_keep_the_last_valid_draft_and_allow_retr
     let source = root.path().join("progetti").join(&opened.project().id);
     let path = source.join("progetto.json");
     let original = fs::read(&path).unwrap();
-    // A truncated staging file from a terminated writer must not become the source on reopen.
     fs::write(source.join(".tmp-interrupted"), b"{\"schema_version\":").unwrap();
     assert_eq!(
         archive
@@ -468,7 +466,6 @@ fn failed_write_and_interrupted_staging_keep_the_last_valid_draft_and_allow_retr
     let mut permissions = fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&path, permissions).unwrap();
-    // Windows denies replacement of the readonly target. Unix permits rename despite file mode.
     #[cfg(windows)]
     {
         assert!(opened.save(edited.clone()).is_err());
@@ -608,7 +605,6 @@ fn save_boundary_refuses_identity_verification_and_unsafe_media_changes_without_
 fn filesystem_links_cannot_redirect_archive_writes() {
     let root = tempfile::tempdir().unwrap();
     let external = tempfile::tempdir().unwrap();
-    // Junction creation needs no symlink privilege on Windows.
     let status = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(root.path().join("progetti"))
@@ -852,7 +848,6 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
             .confirm_and_publish("altro", "2026-06-01", true)
             .is_err(),
     ];
-    // External filesystem changes cannot change the immutable captured publication.
     fs::write(source.join("risorse/schermata.png"), b"hostile replacement").unwrap();
     let mut changed: Value =
         serde_json::from_slice(&fs::read(source.join("progetto.json")).unwrap()).unwrap();
@@ -912,7 +907,6 @@ fn retry_binds_exact_json_and_resource_bytes_and_never_trusts_snapshot_html_or_s
     assert_eq!(fs::read(&catalog).unwrap(), b"foreign destination");
     fs::write(&resource, &original).unwrap();
     assert!(opened.publication_status().unwrap().verified);
-    // Byte changes without a revision increment still invalidate the persisted attestation.
     let mut whitespace = captured_json.clone();
     whitespace.push(b' ');
     fs::write(source.join("progetto.json"), &whitespace).unwrap();
@@ -1516,7 +1510,6 @@ fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_
     let source = legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
 
-    // Add an annotated image block so image layer composition is exercised too.
     let original_png = fs::read(source.join("risorse/schermata.png")).unwrap();
     let objects = vec![runbook_publisher::ImageObject {
         id: "nota-1".into(),
@@ -1546,7 +1539,6 @@ fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_
     };
     opened.save(edited).unwrap();
 
-    // Block catalog publication so confirm_and_publish records a valid verification snapshot without publishing.
     let catalog = root.path().join("pubblicato/catalogo");
     fs::write(&catalog, b"foreign destination").unwrap();
     let confirmed = opened
@@ -1568,7 +1560,6 @@ fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_
         let snapshot_file = snapshot.join(relative);
         let original = fs::read(&live_file).unwrap();
 
-        // Identical invalid bytes in live and snapshot: lightweight status skips media decoding/recomposition.
         fs::write(&live_file, corrupt_bytes).unwrap();
         fs::write(&snapshot_file, corrupt_bytes).unwrap();
 
@@ -1645,7 +1636,6 @@ fn publication_status_detects_live_metadata_and_snapshot_tampering() {
     let snapshot = source.join(metadata["directory"].as_str().unwrap());
     let verified_json = fs::read(source.join("progetto.json")).unwrap();
 
-    // 1. Live progetto.json tampered externally (even trailing whitespace).
     let mut whitespace = verified_json.clone();
     whitespace.push(b' ');
     fs::write(source.join("progetto.json"), &whitespace).unwrap();
@@ -1659,13 +1649,11 @@ fn publication_status_detects_live_metadata_and_snapshot_tampering() {
     fs::write(source.join("progetto.json"), &verified_json).unwrap();
     assert!(opened.publication_status().unwrap().verified);
 
-    // 2. Snapshot progetto.json diverged.
     fs::write(snapshot.join("progetto.json"), b"{}").unwrap();
     assert!(!opened.publication_status().unwrap().verified);
     fs::write(snapshot.join("progetto.json"), &verified_json).unwrap();
     assert!(opened.publication_status().unwrap().verified);
 
-    // 3. .verifica.json tampered (traversal, empty suffix, malformed, missing).
     for tampered_meta in [
         Some(serde_json::to_vec(&json!({"directory": "../outside", "status": metadata["status"]})).unwrap()),
         Some(serde_json::to_vec(&json!({"directory": ".verifica-", "status": metadata["status"]})).unwrap()),
@@ -1682,7 +1670,6 @@ fn publication_status_detects_live_metadata_and_snapshot_tampering() {
     fs::write(source.join(".verifica.json"), &metadata_bytes).unwrap();
     assert!(opened.publication_status().unwrap().verified);
 
-    // 4. Live or snapshot input resources diverged or deleted from snapshot.
     for relative in ["risorse/schermata.png", layer_path.as_str(), "risorse/esempio.mp4"] {
         let live_file = source.join(relative);
         let snapshot_file = snapshot.join(relative);
@@ -1711,7 +1698,6 @@ fn publication_status_detects_live_metadata_and_snapshot_tampering() {
         assert!(opened.publication_status().unwrap().verified);
     }
 
-    // 5. Invalid verification metadata mirrored in both live and snapshot progetto.json.
     for (pointer, replacement) in [
         ("/verification", Value::Null),
         ("/verification/revision", json!(999)),

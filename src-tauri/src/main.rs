@@ -35,7 +35,6 @@ fn main() {
                     let state = window.state::<recording::Recording>();
                     if window.label() == "recording-toolbar" || recording::protect_close(&state)
                         || (window.label() == "main" && projects::protect_close(&window.state::<projects::Projects>())) {
-                        // Finalizzare con «Termina e salva», non distruggere i controlli durante la cattura.
                         api.prevent_close();
                     }
                 }

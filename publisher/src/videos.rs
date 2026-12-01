@@ -2,7 +2,6 @@ use super::*;
 
 const MAX: u64 = 64 * 1024 * 1024;
 
-// Container structure is only an early rejection; Windows must decode/transcode captured bytes.
 fn mp4(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX {
         return Err("Video oltre 64 MiB".into());
@@ -71,7 +70,6 @@ fn supported(path: &Path) -> Result<runbook_recorder::VideoInfo, String> {
     Ok(info)
 }
 
-/// Own an immutable captured file before consulting the Windows stack; never inspect the live source.
 pub(super) fn normalize(
     bytes: &[u8],
     start_ms: u64,

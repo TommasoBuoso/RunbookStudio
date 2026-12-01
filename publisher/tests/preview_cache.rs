@@ -81,18 +81,15 @@ fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
     opened.save(project).unwrap();
     let opened = archive.open_project(&opened.project().id).unwrap();
 
-    // First preview_image composes and returns the expected PNG.
     let inline_uri = opened.preview_image(&path, Some(&edit)).unwrap();
     assert_eq!(decode_png_uri(&inline_uri).2, [0, 255, 0, 0, 0, 255]);
 
-    // Full preview produces the same composed PNG.
     let html_first = opened.preview(opened.project()).unwrap();
     assert_eq!(
         extract_data_uri(&html_first, "data:image/png;base64,"),
         inline_uri
     );
 
-    // Text-only edit updates rendered text while preserving the composed PNG.
     let mut text_edited = opened.project().clone();
     text_edited.title = "Seconda versione testuale".into();
     text_edited.steps[0].title = "Titolo aggiornato".into();
@@ -104,7 +101,6 @@ fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
         inline_uri
     );
 
-    // Reopening the project renders the same composed PNG consistently.
     let reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(
         reopened.preview_image(&path, Some(&edit)).unwrap(),
@@ -133,7 +129,6 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
     let first_uri = extract_data_uri(&first_html, "data:image/png;base64,");
     assert_eq!(decode_png_uri(&first_uri).2, [255, 0, 0, 0, 0, 255]);
 
-    // Overwriting the source image on disk with same-size bytes invalidates cache immediately.
     let source_file = root
         .path()
         .join("progetti")
@@ -147,7 +142,6 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
     assert_ne!(second_uri, first_uri);
     assert_eq!(decode_png_uri(&second_uri).2, [10, 20, 30, 40, 50, 60]);
 
-    // Adding a mask/crop annotation invalidates cache and reflects the edit immediately.
     let masked_edit = runbook_publisher::ImageEdit {
         version: 1,
         objects: vec![],
@@ -163,7 +157,6 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
     let masked_uri = opened.preview_image(&path, Some(&masked_edit)).unwrap();
     assert_eq!(decode_png_uri(&masked_uri).2, [0, 0, 0, 40, 50, 60]);
 
-    // Putting the masked edit in the project preview matches the inline composed image.
     let mut edited_project = opened.project().clone();
     edited_project.steps[0].blocks[1] = Block::Editedimage {
         path: path.clone(),
@@ -192,11 +185,9 @@ fn video_preview_reuses_cache_on_text_edits_and_invalidates_on_trim_or_file_chan
     let origin = opened.begin_video_import(&step, 0).unwrap();
     opened.complete_video_import(origin, &fixture).unwrap();
 
-    // First preview embeds the encoded video.
     let first_html = opened.preview(opened.project()).unwrap();
     let first_uri = extract_data_uri(&first_html, "data:video/mp4;base64,");
 
-    // Text-only edit updates rendered text while preserving the video URI.
     let mut text_edited = opened.project().clone();
     text_edited.title = "Solo testo modificato".into();
     let second_html = opened.preview(&text_edited).unwrap();
@@ -206,13 +197,11 @@ fn video_preview_reuses_cache_on_text_edits_and_invalidates_on_trim_or_file_chan
         first_uri
     );
 
-    // Trimming the video produces a new asset/range and invalidates cache.
     opened.trim_video(&step, 0, 200, 800).unwrap();
     let trimmed_html = opened.preview(opened.project()).unwrap();
     let trimmed_uri = extract_data_uri(&trimmed_html, "data:video/mp4;base64,");
     assert_ne!(trimmed_uri, first_uri);
 
-    // Tampering with the selected video file on disk invalidates cache immediately.
     let Block::Editedvideo { path, .. } = &opened.project().steps[0].blocks[0] else {
         panic!("expected edited video");
     };

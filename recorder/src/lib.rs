@@ -79,7 +79,6 @@ impl Default for Recorder {
     }
 }
 impl Recorder {
-    /// Failed capture sessions still need an explicit finalization attempt before restart.
     pub fn needs_finalization(&self) -> bool {
         #[cfg(windows)]
         {
@@ -100,7 +99,6 @@ impl Recorder {
             Err("Recording requires Windows 11".into())
         }
     }
-    /// One PNG frame, using physical monitor-relative pixels; recording state is untouched.
     pub fn capture_image(&mut self, monitor_id: usize, area: Option<Area>) -> Result<Vec<u8>, String> {
         if self.needs_finalization() {
             return Err("Stop the previous recording before taking a screenshot".into());
@@ -111,7 +109,6 @@ impl Recorder {
             self.screenshot = Some(std::thread::spawn(move || {
                 let _ = sender.send(native::capture_image(monitor_id, area));
             }));
-            // Bound native startup and shutdown too; an unfinished worker continues to exclude new sessions.
             match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
                 Ok(result) => {
                     self.screenshot.take().unwrap().join().map_err(|_| "Screenshot worker interrupted")?;
@@ -221,7 +218,6 @@ impl Drop for Recorder {
     }
 }
 
-/// Decode metadata through the Windows media stack; playback remains a hardware check.
 pub fn inspect(input: &Path) -> Result<VideoInfo, String> {
     #[cfg(windows)]
     {
@@ -234,7 +230,6 @@ pub fn inspect(input: &Path) -> Result<VideoInfo, String> {
     }
 }
 
-/// Never overwrites input or destination. Failed intermediates remain beside output.
 pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path) -> Result<(), String> {
     trim_inner(input, start_ms, end_ms, output, None)
 }

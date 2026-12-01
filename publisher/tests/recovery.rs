@@ -33,7 +33,6 @@ fn conflict_versions_survive_restart_and_explicit_choice() {
     assert_eq!(reopened.project().revision, 3);
     assert_eq!(reopened.project().id, id);
     assert!(reopened.project().verification.is_none());
-    // Both choices remain reachable after another restart.
     let mut reopened = Archive::open(root.path())
         .unwrap()
         .open_project(&id)
@@ -86,7 +85,6 @@ fn hostile_recovery_and_unsupported_external_sources_are_never_overwritten() {
     assert!(local.resolve_recovery(true).is_err());
     assert!(local.resolve_recovery(false).is_err());
     assert_eq!(fs::read(source.join("progetto.json")).unwrap(), unsupported);
-    // A malformed source must not hide its recoverable local work after restart.
     let recovered = Archive::open(root.path())
         .unwrap()
         .open_recovery(&local.project().id)
@@ -181,7 +179,6 @@ fn failed_real_replacement_and_version_choice_preserve_resources_and_previous_pu
         fs::read(publication.join("risorse/esempio.mp4")).unwrap(),
         video
     );
-    // Snapshot media is untrusted too: a junction must never redirect a recovery write.
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(source.join(".recupero.json")).unwrap()).unwrap();
     let snapshot = source.join(record["local"].as_str().unwrap());
@@ -299,7 +296,7 @@ fn production_staging_survives_abort_failure_and_late_conflict() {
         if action.starts_with("conflict") {
             gate.write_all(b"x").unwrap();
         }
-        drop(gate); // A real staging error, not a fabricated temporary file.
+        drop(gate);
         let output = child.wait_with_output().unwrap();
         assert_eq!(
             output.status.success(),
@@ -329,7 +326,6 @@ fn production_staging_survives_abort_failure_and_late_conflict() {
             reopened.recovery_project().unwrap().title,
             "Lavoro prima della interruzione"
         );
-        // The frontend may checkpoint newer text after the save failed; retain captured local media.
         let mut latest = reopened.recovery_project().unwrap();
         latest.title = "Testo più recente".into();
         reopened.preserve_local(latest).unwrap();

@@ -197,7 +197,6 @@ impl Encoding {
     }
 }
 
-// The raw-buffer encoder expects bottom-up BGRA, unlike the top-down capture texture.
 fn bottom_up_bgra(bytes: &[u8], width: u32) -> Vec<u8> {
     bytes
         .chunks_exact(width as usize * 4)
@@ -323,7 +322,6 @@ impl GraphicsCaptureApiHandler for Capture {
             if let Some(e) = &state.error {
                 return Err(e.clone());
             }
-            // WGC timestamps and QPC share a clock; callback delays must not move frames across a pause.
             let captured = frame.timestamp().map_err(err)?.Duration;
             if captured < state.origin_tick {
                 return Ok(());
@@ -371,7 +369,6 @@ pub(crate) struct Session {
 }
 impl Session {
     pub fn start(options: StartOptions, output: PathBuf) -> Result<Self, String> {
-        // index() is the DISPLAYn device number, whereas from_index() uses enumeration order.
         let monitor = NativeMonitor::enumerate()
             .map_err(err)?
             .into_iter()
@@ -550,7 +547,6 @@ impl Session {
             let now = s.elapsed();
             s.timeline.stop(now);
         }
-        // Stop delivery before finalization, but always attempt to finalize useful data on errors.
         self.audio.take();
         let capture_error = capture.stop().err().map(err);
         let (encoder, mut failure, frames) = {
@@ -645,7 +641,6 @@ where
 }
 
 fn promote(staging: &Path, output: &Path) -> Result<(), String> {
-    // Hard-link creates a new name without ever replacing a concurrent destination.
     fs::hard_link(staging, output).map_err(|e| {
         format!(
             "Cannot publish video: {e}; preserved: {}",
@@ -676,7 +671,6 @@ fn winrt_path(path: &Path) -> Result<HSTRING, String> {
     use std::os::windows::ffi::OsStrExt;
     let path = fs::canonicalize(path).map_err(err)?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    // StorageFile rejects Rust's canonical verbatim prefix, including for ordinary local files.
     let unc = HSTRING::from(r"\\?\UNC\");
     let verbatim = HSTRING::from(r"\\?\");
     let plain = if wide.starts_with(&unc) {
@@ -784,7 +778,6 @@ pub fn trim(input: &Path, start_ms: u64, end_ms: u64, output: &Path, max_bytes: 
             if let Some(max) = max_bytes {
                 let staging = staging.clone();
                 let exceeded = exceeded.clone();
-                // shortcut: progress callbacks can overshoot the limit; use a bounded output stream for a hard cap.
                 operation.SetProgress(&windows_future::AsyncActionProgressHandler::new(move |action, _| {
                     if fs::metadata(&staging).map_or(true, |metadata| metadata.len() > max) {
                         if !exceeded.swap(true, std::sync::atomic::Ordering::Relaxed) {

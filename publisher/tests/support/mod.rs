@@ -1,4 +1,3 @@
-// Legacy unedited publications preserve the independent fixture's visible pixels, not its encoding.
 pub fn assert_sample_pixels(bytes: &[u8]) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()

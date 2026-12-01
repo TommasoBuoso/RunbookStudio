@@ -306,7 +306,6 @@ fn locked_control_files_preserve_catalog_and_allow_retry_after_unlock() {
             data["title"] = json!("Guida aggiornata");
         });
         let sources = snapshot(&a);
-        // Allow reads/writes, deny replacement while the handle is open.
         let lock = fs::OpenOptions::new().read(true).share_mode(3)
             .open(catalog.join(locked)).unwrap();
         assert!(publish_to_catalog(&a, &catalog).is_err(), "Accepted locked {locked}");
@@ -505,7 +504,6 @@ fn partial_cleanup_reports_failure_and_can_be_retried_after_unlock() {
     assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
     assert!(current.exists());
     drop(lock);
-    // Simulate restart: a new publish still works with a recognized partial OLD version.
     publish_to_catalog(&source, &catalog).unwrap();
     let latest = current_guide(&catalog, "guida-a");
     cleanup_previous(&catalog, "guida-a", true).unwrap();
@@ -553,7 +551,6 @@ fn cleanup_rejects_junctions_and_preserves_foreign_files() {
     fs::write(foreign.join("private.txt"), "do not delete").unwrap();
     let resources = prior.join("risorse");
     fs::remove_dir(&resources).unwrap();
-    // Directory junctions exercise Windows reparse-point protection without symlink privileges.
     let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(resources.to_str().unwrap().replace('/', "\\"))

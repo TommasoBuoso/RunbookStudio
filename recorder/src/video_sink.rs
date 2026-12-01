@@ -1,4 +1,3 @@
-//! Video-only H.264: windows-capture 2.0.1's disabled-audio encoder never finishes.
 use std::{os::windows::ffi::OsStrExt, path::Path};
 use windows::{core::PCWSTR, Win32::Media::MediaFoundation::*};
 
@@ -8,7 +7,6 @@ pub struct VideoSink {
     bytes_per_frame: usize,
     first_tick: Option<i64>,
 }
-// Sink Writer is free-threaded; the recorder serializes every call with its encoding mutex.
 unsafe impl Send for VideoSink {}
 
 impl VideoSink {

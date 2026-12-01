@@ -81,7 +81,6 @@
     return editor?.isActive(name, attrs) ?? false;
   }
 
-  // Synchronous ProseMirror focus avoids Tiptap's deferred focus stealing input from the link field.
   function focused() { editor?.view.focus(); return editor?.chain(); }
 
   function link() {
@@ -102,7 +101,6 @@
           blockquote: false, codeBlock: false, hardBreak: false, horizontalRule: false,
           strike: false, underline: false,
           trailingNode: { notAfter: ['heading', 'bulletList', 'orderedList', 'codeBlock'] },
-          // Keep inline code readable in legacy documents; no new code control.
           code: { HTMLAttributes: {} },
           link: { openOnClick: false, autolink: false, linkOnPaste: false,
             isAllowedUri: allowedLink },

@@ -218,7 +218,6 @@ fn late_filesystem_failure_preserves_sources_and_previous_publication() {
         parent.push("p".repeat(100));
         fs::create_dir(&parent).unwrap();
     }
-    // Linux PATH_MAX=4096: claiming the destination succeeds, creating its risorse directory fails.
     let destination =
         parent.join("d".repeat(4090 - parent.as_os_str().as_encoded_bytes().len() - 1));
     let error = publish(&project, &destination).unwrap_err();

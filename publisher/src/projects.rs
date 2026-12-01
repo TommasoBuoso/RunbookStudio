@@ -92,7 +92,6 @@ impl Default for PreviewMediaCache {
     }
 }
 
-// The application boundary excludes overlapping local operations, even through another open handle.
 static ACTIVE: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
 struct ArchiveOperation(PathBuf);
 impl ArchiveOperation {
@@ -116,7 +115,6 @@ impl Drop for ArchiveOperation {
     }
 }
 
-/// One local writer per project. Paths are owned by the archive, never supplied by the UI.
 pub struct Archive {
     root: PathBuf,
 }
@@ -165,7 +163,6 @@ struct Recovery {
     conflict: bool,
 }
 
-/// An exact saved destination, not an index into whichever project is open later.
 pub struct ImageCaptureOrigin {
     project: Project,
     step: String,
@@ -209,7 +206,6 @@ impl Archive {
                 return Err("Area archivio non regolare".into());
             }
         }
-        // Reuse catalog recovery on archive reopen; source-conflict recovery remains separate.
         recover_inner(&root.join("pubblicato/catalogo")).map_err(|e| e.to_string())?;
         Ok(Self { root })
     }
@@ -354,7 +350,6 @@ impl Archive {
     }
 }
 
-/// Durable recorder-owned output and immutable destination; never follows the current UI selection.
 pub struct ProjectRecording {
     directory: PathBuf,
     archive: PathBuf,
@@ -399,7 +394,6 @@ impl ProjectRecording {
         runbook_recorder::inspect(&self.input()?)
     }
 
-    /// Called only after the native encoder reports successful finalization.
     pub fn finalized(&self) -> Result<()> {
         let output = self.input()?;
         runbook_recorder::inspect(&output)?;
@@ -427,7 +421,6 @@ impl ProjectRecording {
         read_source(&self.directory.join("finalizzata"), 2).map_err(|_| "Finalizzazione non confermata: conservare i file di recupero".to_string())?;
         let archive = Archive::open(&self.archive)?;
         let mut opened = archive.open_project(&self.origin.project.id)?;
-        // Reconstruct only the captured origin, never a destination supplied during completion.
         let origin = VideoImportOrigin { project: self.origin.project.clone(), step: self.origin.step.clone(), index: self.origin.index };
         opened.complete_video_import_file(origin, source).map_err(|e|
             format!("{e}. Registrazione integrale conservata fuori dal progetto: {}. Se supera 64 MiB, selezionare un intervallo nel recupero registrazioni", self.output().display()))?;
@@ -476,7 +469,6 @@ impl OpenProject {
         self.save(candidate).map_err(|error| format!("{error}. Video conservati nelle risorse del progetto; riaprire o recuperare la bozza"))
     }
 
-    /// Times are absolute in the retained original; every result gets a new owned filename.
     pub fn trim_video(&mut self, step: &str, index: usize, start_ms: u64, end_ms: u64) -> Result<()> {
         let operation = self.operation()?;
         self.unchanged()?;
@@ -521,7 +513,6 @@ impl OpenProject {
         videos::info(&bytes)
     }
 
-    /// Only a selected video owned by this project may enter a browser; never a caller-supplied file.
     pub fn video_source(&self, path: &str) -> Result<String> {
         use base64::Engine;
         if !valid_asset(path, ".mp4") { return Err("Video non selezionato nel progetto".into()); }
@@ -542,7 +533,6 @@ impl OpenProject {
         Ok(ImageCaptureOrigin { project: self.project.clone(), step: step.into(), index, replace })
     }
 
-    /// The caller retains the captured PNG until this succeeds; stale destinations never receive it.
     pub fn complete_image_capture(&mut self, origin: ImageCaptureOrigin, bytes: &[u8]) -> Result<()> {
         if self.project != origin.project {
             return Err("Destinazione cattura modificata: progetto, passaggio o revisione non più disponibili".into());
@@ -554,7 +544,6 @@ impl OpenProject {
             .ok_or("Passaggio cattura non più disponibile")?.blocks;
         if origin.replace {
             let alt = match &blocks[origin.index] { Block::Image { alt,.. } | Block::Editedimage { alt,.. } => alt.clone(), _ => return Err("Blocco non immagine".into()) };
-            // Replacement never applies old coordinates or layers to a different original.
             blocks[origin.index] = Block::Image { path, alt };
         } else {
             blocks.insert(origin.index, Block::Image { path, alt: String::new() });
@@ -562,13 +551,11 @@ impl OpenProject {
         self.save(project)
     }
 
-    /// Import file bytes without trusting its name, extension or MIME type.
     pub fn import_image_file(&self, source: &Path) -> Result<String> {
         let bytes = read_source(source, 64 * 1024 * 1024).map_err(|e| e.to_string())?;
         self.import_image(&bytes)
     }
 
-    /// Store a private derived cache from the same immutable object/Canvas capture.
     pub fn create_annotation_layer(&self, objects: &[ImageObject], bytes: &[u8]) -> Result<String> {
         self.import_image(&images::annotation_layer(bytes, objects)?)
     }
@@ -590,11 +577,9 @@ impl OpenProject {
         file.as_file().sync_all().map_err(|e| e.to_string())?;
         let name = file.path().file_name().unwrap().to_string_lossy().into_owned();
         file.keep().map_err(|e| e.to_string())?;
-        // Resources are append-only: undo, recovery and verification may still need unused images.
         Ok(format!("risorse/{name}"))
     }
 
-    /// Original pixels are private authoring input, never a publication resource.
     pub fn image_source(&self, path: &str) -> Result<String> {
         use base64::Engine;
         let _operation = self.operation()?;
@@ -612,7 +597,6 @@ impl OpenProject {
             .unwrap_or_default()
     }
 
-    /// Render a single image block for inline editor display, sharing the session preview cache.
     pub fn preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<String> {
         use base64::Engine;
         use sha2::{Digest, Sha256};
@@ -739,7 +723,6 @@ impl OpenProject {
         Ok(data)
     }
 
-    /// Only validated images owned by this open project can enter the inert preview.
     pub fn preview(&self, project: &Project) -> Result<String> {
         if project.id != self.project.id { return Err("Progetto anteprima diverso da quello aperto".into()); }
         let mut html = render_preview(project)?;
@@ -831,7 +814,6 @@ impl OpenProject {
         Ok(())
     }
 
-    /// Readiness uses the same validation and media preparation as publication, without attesting.
     pub fn readiness(&self, verifier: &str, date: &str) -> Vec<String> {
         let _operation = match self.operation() {
             Ok(guard) => guard,
@@ -888,7 +870,6 @@ impl OpenProject {
         &self,
     ) -> Result<(SavedVerification, Project, BTreeMap<String, Vec<u8>>)> {
         let (saved, snapshot) = self.saved_verification_snapshot()?;
-        // Rebuild only from captured inputs; snapshot HTML and generated rasters are never trusted.
         let (p, artifacts) = prepare_project(self.project.clone(), &snapshot, true).map_err(|e| e.to_string())?;
         Ok((saved, p, artifacts))
     }
@@ -942,7 +923,6 @@ impl OpenProject {
         }
     }
 
-    /// Manual withdrawal changes catalog controls only, never sources or retained versions.
     pub fn withdraw(&mut self, confirmed: bool) -> Result<PublicationStatus> {
         let _operation = self.operation()?;
         if confirmed {
@@ -953,7 +933,6 @@ impl OpenProject {
         Ok(self.publication_status_unlocked())
     }
 
-    /// Persist the exact verified source and captured resources before recording its attestation.
     pub fn confirm_and_publish(
         &mut self,
         verifier: &str,
@@ -986,7 +965,6 @@ impl OpenProject {
             let captured = read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
             write_new(&snapshot.path().join(name), &captured)?;
         }
-        // Validate precisely the captured bytes, not another read of live inputs.
         prepare_project(candidate.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
         write_new(&snapshot.path().join("progetto.json"), &bytes)?;
         let directory = snapshot
@@ -1015,7 +993,6 @@ impl OpenProject {
             replace_file(&self.path.join("progetto.json"), &bytes).map_err(|e| e.to_string())
         });
         if let Err(error) = commit {
-            // A failed source replacement must not invalidate the previous bound attestation.
             let rollback = match previous {
                 Some(previous) => replace_file(&metadata, &previous).map_err(|e| e.to_string()),
                 None => fs::remove_file(&metadata).map_err(|e| e.to_string()),
@@ -1027,7 +1004,6 @@ impl OpenProject {
         }
         self.original = bytes;
         self.project = candidate;
-        // Once attestation is committed, failures must still return authoritative server metadata.
         match self.publish_verified() {
             Ok(status) => Ok(status),
             Err(error) => {
@@ -1137,7 +1113,6 @@ impl OpenProject {
         Ok(name)
     }
 
-    /// Checkpoint only content; callers cannot restore an obsolete attestation or choose a revision.
     pub fn preserve_local(&self, mut project: Project) -> Result<()> {
         let _operation = self.operation()?;
         if project.id != self.project.id {
@@ -1197,7 +1172,6 @@ impl OpenProject {
         Ok(p)
     }
 
-    /// Explicit selection preserves both sources; it never merges content or replaces media in place.
     pub fn resolve_recovery(&mut self, local: bool) -> Result<()> {
         let _operation = self.operation()?;
         let mut recovery = self.recovery()?.ok_or("Nessuna bozza da recuperare")?;
@@ -1210,7 +1184,6 @@ impl OpenProject {
             return Err("Identità archivio diversa dal progetto".into());
         }
         if !local && recovery.archive.is_none() {
-            // Keep the local version reachable even after choosing the archive version.
             recovery.conflict = false;
             self.persist_recovery(&recovery)?;
             self.original = external_bytes;
@@ -1232,7 +1205,6 @@ impl OpenProject {
         } else {
             recovery.archive.clone()
         };
-        // New asset names leave the archive version's resources intact, including on failure.
         let suffix = directory.strip_prefix(".recupero-").unwrap();
         let mut mapping = BTreeMap::new();
         for (resource_index, resource) in images::input_paths(&selected).into_iter().enumerate() {
@@ -1300,13 +1272,10 @@ impl OpenProject {
         if read_source(&path, LIMIT).ok().as_deref() != Some(expected) {
             return Err("Conflitto durante il salvataggio: nessuna sovrascrittura; bozza locale conservata. Scegliere la versione da riaprire".into());
         }
-        // shortcut: external processes cannot join this lock; use coordinated storage if multiwriter is required.
         rename_file(staging.path(), &path).map_err(|e| format!("{e}. Destinazione salvataggio: {}", path.display()))?;
         Ok(())
     }
 
-    /// Incomplete content is persistible, but identity, schema and local paths remain checked.
-    /// Replacing the file is atomic on the same volume; interrupted staging never replaces it.
     pub fn save(&mut self, mut project: Project) -> Result<()> {
         let _operation = self.operation()?;
         if self.recovery_only {
@@ -1373,7 +1342,6 @@ impl OpenProject {
         }
         self.original = bytes;
         self.project = project;
-        // Housekeeping must not turn a committed save into stale client metadata.
         if fs::remove_file(self.path.join(".recupero.json")).is_ok() {
             let _ = fs::remove_dir_all(self.path.join(recovery.local));
         }
@@ -1382,7 +1350,6 @@ impl OpenProject {
 }
 
 fn recovery_resource(path: &Path) -> Result<Option<Vec<u8>>> {
-    // Missing media is valid in an incomplete draft; existing links and unreadable media are not.
     let parent = path.parent().ok_or("Cartella risorse mancante")?;
     match fs::symlink_metadata(parent) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1394,7 +1361,6 @@ fn recovery_resource(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
-        // Preserve even externally corrupted draft media; preview and publication decode before use.
         Ok(_) => read_source(path, 64 * 1024 * 1024)
             .map(Some)
             .map_err(|e| e.to_string()),
@@ -1435,7 +1401,6 @@ fn operation_test_gate() -> Result<()> {
 
 #[cfg(debug_assertions)]
 fn test_gate(variable: &str) -> Result<()> {
-    // Deterministic integration-test barrier while archive exclusion is held.
     if let Some(address) = std::env::var_os(variable) {
         let address: std::net::SocketAddr = address
             .to_string_lossy()
@@ -1550,7 +1515,6 @@ mod tests {
         opened.save(project).unwrap();
         let opened = archive.open_project(&opened.project().id).unwrap();
 
-        // First inline preview_image is a miss.
         let inline_uri = opened.preview_image(&path, None).unwrap();
         assert_eq!(
             opened.preview_cache_stats(),
@@ -1562,20 +1526,17 @@ mod tests {
             }
         );
 
-        // Full preview shares the same cache entry -> hit.
         let html = opened.preview(opened.project()).unwrap();
         assert!(html.contains(&inline_uri));
         assert_eq!(opened.preview_cache_stats().image_hits, 1);
         assert_eq!(opened.preview_cache_stats().image_misses, 1);
 
-        // Text-only edit reuses cached image -> another hit.
         let mut text_edited = opened.project().clone();
         text_edited.title = "Titolo modificato".into();
         opened.preview(&text_edited).unwrap();
         assert_eq!(opened.preview_cache_stats().image_hits, 2);
         assert_eq!(opened.preview_cache_stats().image_misses, 1);
 
-        // Overwriting source bytes invalidates cache -> miss.
         let source_file = root
             .path()
             .join("progetti")
@@ -1586,7 +1547,6 @@ mod tests {
         assert_eq!(opened.preview_cache_stats().image_hits, 2);
         assert_eq!(opened.preview_cache_stats().image_misses, 2);
 
-        // Adding a mask/edit misses once, then hits on repeat.
         let masked_edit = ImageEdit {
             version: 1,
             objects: vec![],
@@ -1604,7 +1564,6 @@ mod tests {
         opened.preview_image(&path, Some(&masked_edit)).unwrap();
         assert_eq!(opened.preview_cache_stats().image_hits, 3);
 
-        // Reopening the project starts a fresh session cache.
         let reopened = archive.open_project(&opened.project().id).unwrap();
         assert_eq!(reopened.preview_cache_stats(), PreviewCacheStats::default());
         reopened.preview_image(&path, None).unwrap();

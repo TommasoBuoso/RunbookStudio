@@ -11,7 +11,6 @@ pub fn synthesize_format(path: &Path, rate: u32, channels: u16) -> Result<(), St
     let mut encoder =
         audio_encoder::new(path, 640, 480, rate, channels).map_err(|e| e.to_string())?;
     for i in 0..61 {
-        // BGRA, bottom-up: constant colours make orientation irrelevant to interval checks.
         let pixel = if i < 15 {
             [0, 0, 255, 255]
         } else if i < 45 {

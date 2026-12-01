@@ -1,11 +1,9 @@
-// Execute the published script against the published HTML; DOM events are the browser boundary.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
-// shortcut: decode only the publisher's five escapes; use a full DOM parser if its encoding changes.
 const entities = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
 const decodeAttribute = value => value.replace(/&(amp|lt|gt|quot|#39);/g, entity => entities[entity]);
 assert.equal(decodeAttribute("&lt;&gt;&quot;&#39;&amp; &amp;lt;"), '<>"\'& &lt;');

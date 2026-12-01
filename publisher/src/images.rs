@@ -36,7 +36,6 @@ pub enum ImageArrowDirection {
 pub struct ImageObject {
     pub id: String,
     pub kind: ImageObjectKind,
-    // Absent legacy direction means down-right; only arrows accept this property.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<ImageArrowDirection>,
     pub x: u32,
@@ -112,7 +111,6 @@ fn binding(objects: &[ImageObject]) -> Result<String, String> {
     serde_json::to_string(&(1u32, objects)).map_err(|e| e.to_string())
 }
 
-// Binds a Canvas snapshot to typed objects, not an attestation of its glyph/shape pixels.
 pub(super) fn annotation_layer(bytes: &[u8], objects: &[ImageObject]) -> Result<Vec<u8>, String> {
     let (width, height, rgba, _) = decode(bytes)?;
     if !objects_safe(objects, width, height) || objects.is_empty() {
@@ -136,7 +134,6 @@ fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<png::text_metadata::IT
         return Err("Formato immagine non supportato: usare PNG statico (massimo 64 MiB)".into());
     }
     let read = || -> Result<_, Box<dyn std::error::Error>> {
-        // Check the entire stream: the decoder's initial info omits late APNG controls.
         let mut offset = 8usize;
         loop {
             let header = bytes.get(offset..offset + 8).ok_or("PNG troncato")?;
@@ -198,7 +195,6 @@ pub(super) fn validate_image(bytes: &[u8]) -> Result<(), String> {
     decode(bytes).map(|_| ())
 }
 
-// Original coordinates are immutable; crop is a viewport, masks are enforced after every layer.
 pub(super) fn compose(
     original: &[u8],
     edit: Option<&ImageEdit>,
@@ -215,7 +211,6 @@ pub(super) fn compose(
                 .iter()
                 .filter(|chunk| chunk.keyword == CACHE_BINDING)
                 .collect();
-            // Empty objects must never retain visible old annotations, even with rewritten metadata.
             if edit.objects.is_empty()
                 || bindings.len() != 1
                 || bindings[0].compressed
@@ -227,7 +222,6 @@ pub(super) fn compose(
                 return Err("Dimensioni livello diverse dall’originale".into());
             }
             for (base, over) in pixels.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-                // Flatten original alpha against white first: hidden RGB never reaches an artifact.
                 for c in 0..3 {
                     base[c] =
                         ((base[c] as u32 * base[3] as u32 + 255 * (255 - base[3] as u32) + 127)
@@ -287,7 +281,6 @@ pub(super) fn output_name(step: usize, block: usize) -> String {
     format!("risorse/immagine-{step}-{block}.png")
 }
 
-// Private inputs, not generated artifacts: used by verification, recovery and remapping.
 pub(super) fn input_paths(project: &Project) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for step in &project.steps {

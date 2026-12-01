@@ -156,7 +156,6 @@ fn delete_recovery(directory: &std::path::Path, id: &str, confirmed: bool) -> Re
     if !checked_metadata(&path.join("destinazione.json"))?.is_file() {
         return Err("Destinazione recupero mancante o non valida".into());
     }
-    // Validate the whole tree before deletion, including dangling links and Windows junctions.
     let mut pending = vec![path.clone()];
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory).map_err(|e| e.to_string())? {
@@ -166,7 +165,6 @@ fn delete_recovery(directory: &std::path::Path, id: &str, confirmed: bool) -> Re
             else if !metadata.is_file() { return Err("File recupero non valido".into()); }
         }
     }
-    // shortcut: assumes no external folder replacement; use handle-relative deletion if hostile concurrent edits must be supported.
     std::fs::remove_dir_all(path).map_err(|e| e.to_string())
 }
 

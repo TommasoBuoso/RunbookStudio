@@ -18,7 +18,6 @@ fn recorded_video_returns_to_immutable_origin_then_reopens_trims_and_publishes()
     pending.finalized().unwrap();
     let other = archive.create().unwrap();
     let other_before = other.project().clone();
-    // Reopening recovery uses only the persisted native-owned origin and output.
     let pending = ProjectRecording::load(pending.directory()).unwrap();
     let copied_root = tempfile::tempdir().unwrap();
     let copied_archive = Archive::open(copied_root.path()).unwrap();
@@ -57,7 +56,7 @@ fn recorded_video_returns_to_immutable_origin_then_reopens_trims_and_publishes()
     assert_eq!(published.audio_codec.as_deref(), Some("AAC"));
     assert!(published.duration_ms.abs_diff(1000) <= 100);
     assert_eq!(fs::read(pending.output()).unwrap(), captured);
-    assert!(pending.complete().is_err()); // Never duplicate insertion on a repeated completion.
+    assert!(pending.complete().is_err());
 }
 
 #[test]
@@ -81,7 +80,6 @@ fn stale_project_step_block_and_unfinalized_or_corrupt_recordings_preserve_files
         let pending = author.begin_recording(&step, 1, recordings.path()).unwrap();
         synthetic_video::synthesize(&pending.output()).unwrap();
         let captured = fs::read(pending.output()).unwrap();
-        // Cancel/close before finalization cannot silently promote a decodable partial MP4.
         assert!(pending.complete().unwrap_err().contains("Finalizzazione"));
         assert!(pending.complete_trim(0, 1000).unwrap_err().contains("Finalizzazione"));
         pending.finalized().unwrap();
@@ -136,7 +134,6 @@ fn oversized_recording_can_select_a_bounded_trim_before_automatic_association() 
     let author = archive.create().unwrap();
     let pending = author.begin_recording(&author.project().steps[0].id, 1, recordings.path()).unwrap();
     synthetic_video::synthesize(&pending.output()).unwrap();
-    // A legal trailing free box makes a real decodable MP4 larger than the import boundary.
     let mut file = fs::OpenOptions::new().append(true).open(pending.output()).unwrap();
     file.write_all(&(65u32 * 1024 * 1024).to_be_bytes()).unwrap();
     file.write_all(b"free").unwrap();

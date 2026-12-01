@@ -1,4 +1,3 @@
-//! Developer-only smoke command. No arbitrary project, output or shell arguments.
 use std::path::Path;
 
 fn main() -> Result<(), String> {

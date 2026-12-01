@@ -293,7 +293,6 @@ pub fn leave_recovered_project(
         .0
         .try_lock()
         .map_err(|_| "Operazione in corso")?;
-    // No discard/reset API: leaving an unsaved project requires a readable durable local version.
     session
         .opened
         .as_ref()
@@ -606,7 +605,6 @@ pub async fn capture_project_image(
     area: Option<runbook_recorder::Area>,
 ) -> Result<Project, String> {
     controller(&window)?;
-    // Match native physical geometry to Tauri's DPI-aware desktop before hiding anything.
     let monitors = crate::recording::list_monitors(window.clone(), app.state::<crate::recording::Recording>()).await?;
     if !monitors.iter().any(|monitor| monitor.id == monitor_id) {
         return Err("Monitor non disponibile".into());
@@ -636,7 +634,6 @@ pub async fn capture_project_image(
             window.hide().map_err(|e| e.to_string())?;
             flush_desktop()?;
             let bytes = crate::recording::capture_image(&mut recording, monitor_id, area)?;
-            // Durable independent copy precedes any origin check or insertion; never delete on error.
             use std::io::Write;
             let mut file = tempfile::Builder::new().prefix("cattura-").suffix(".png")
                 .tempfile_in(&directory).map_err(|e| e.to_string())?;
@@ -787,7 +784,6 @@ mod startup_tests {
 #[cfg(windows)]
 fn pick_folder() -> Result<Option<std::path::PathBuf>, String> {
     use windows_sys::Win32::{System::Com::*, UI::Shell::*};
-    // The picker runs on its own STA thread; no webview permissions or typed paths required.
     unsafe {
         let hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
         if hr < 0 {

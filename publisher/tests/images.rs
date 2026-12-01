@@ -1,7 +1,6 @@
 use runbook_publisher::{Archive, Block};
 use std::fs;
 
-// Independent PNG fixture: a 1x1 image, unlike the bundled screenshot.
 fn image() -> Vec<u8> {
     vec![
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
@@ -283,7 +282,6 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     assert!(fs::read_to_string(publication.join("index.html"))
         .unwrap()
         .contains("alt=\"Punto di controllo\""));
-    // Delete, save and restore content exactly as undo does; no resource collection on save.
     let restored = reopened.project().clone();
     let mut deleted = restored.clone();
     deleted.steps[0].blocks.remove(0);
@@ -297,7 +295,6 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
         .unwrap()
         .contains("data:image/png;base64,"));
     assert_eq!(fs::read(publication.join("risorse/immagine-0-0.png")).unwrap(), published_bytes);
-    // A durable recovery copy survives loss of the live resource and is restored with a new owned path.
     reopened.preserve_local(reopened.project().clone()).unwrap();
     let source = root.path().join("progetti").join(&opened.project().id);
     fs::remove_file(source.join(&path)).unwrap();

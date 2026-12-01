@@ -8,7 +8,6 @@ export function selectionArea(from: Point, to: Point, viewport: { width: number;
   const y = (value: number) => Math.max(0, Math.min(monitor.height, Math.round(value * monitor.height / viewport.height)));
   const left = Math.min(x(from.x), x(to.x));
   const top = Math.min(y(from.y), y(to.y));
-  // H.264 requires even dimensions; shrink inside the selection by at most one physical pixel.
   const unit = evenDimensions ? 2 : 1;
   const width = Math.floor(Math.abs(x(to.x) - x(from.x)) / unit) * unit;
   const height = Math.floor(Math.abs(y(to.y) - y(from.y)) / unit) * unit;

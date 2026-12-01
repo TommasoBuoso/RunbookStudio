@@ -411,7 +411,6 @@ pub async fn recording_status(
     let session = state.lock().map_err(|e| e.to_string())?;
     let mut result = view(&session);
     if window.label() != "main" { result.project = None; }
-    // Keep restoration serialized with start: a stale terminal poll must not close a new toolbar.
     if matches!(result.phase, "failed" | "finished" | "cancelled") {
         restore(&app)?;
     }

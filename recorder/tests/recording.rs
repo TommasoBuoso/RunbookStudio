@@ -112,7 +112,6 @@ fn windows_trims_real_fixture_without_changing_original() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-// Autonomous controlled desktop check; ignored in unattended/locked-session regressions.
 #[cfg(windows)]
 #[test]
 #[ignore = "requires an unlocked Windows desktop; creates its own black/white test window"]
@@ -125,7 +124,7 @@ fn screenshot_captures_controlled_physical_pixels_and_odd_crop() {
         let monitor = recorder.monitors().unwrap().remove(0);
         let window = CreateWindowExW(WS_EX_TOPMOST, w!("STATIC"), w!("Runbook screenshot test"),
             WS_POPUP | WS_VISIBLE | WINDOW_STYLE(6), monitor.x + 40, monitor.y + 40,
-            200, 200, None, None, None, None).unwrap(); // SS_WHITERECT
+            200, 200, None, None, None, None).unwrap();
         assert!(UpdateWindow(window).as_bool());
         let dc = GetDC(Some(window));
         assert_ne!(FillRect(dc, &RECT { left: 20, top: 20, right: 51, bottom: 30 }, HBRUSH(GetStockObject(BLACK_BRUSH).0)), 0);
@@ -203,7 +202,6 @@ fn screenshot_captures_controlled_physical_pixels_and_odd_crop() {
     }
 }
 
-// Run explicitly on the interactive Windows desktop; this is not a mock encoder test.
 #[cfg(windows)]
 #[test]
 #[ignore = "captures the real desktop; requires an interactive Windows session"]
@@ -248,6 +246,5 @@ fn recording_produces_decodable_video_and_trim() {
         assert!(runbook_recorder::inspect(&trimmed).unwrap().duration_ms <= 2500);
         assert!(output.exists());
     }
-    // Preserve videos for playback / A/V synchronization inspection.
     eprintln!("Hardware artifacts: {}", directory.display());
 }

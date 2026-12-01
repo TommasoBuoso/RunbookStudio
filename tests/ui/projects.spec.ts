@@ -35,7 +35,6 @@ async function openMetadata(page: Page) {
 
 async function moveCaret(editor: import('@playwright/test').Locator, key: string) {
   await editor.press(key);
-  // Edge delivers native caret changes to ProseMirror asynchronously.
   await editor.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
@@ -47,7 +46,6 @@ async function insert(page: Page, action: string, index = 0, after = false) {
   const articles = page.locator(`.writing-surface article[data-block-index="${index}"]`);
   let editor = articles.getByRole('textbox', { name: `Azione testuale ${index + 1}`, exact: true });
   if (after) editor = page.locator(`.writing-surface article[data-block-index="${index + 1}"]`).getByRole('textbox', { name: `Azione testuale ${index + 2}`, exact: true });
-  // Split a real text block at its edge; an existing blank gap needs no extra paragraph.
   if (after && await articles.locator('.tiptap').count()) {
     editor = articles.getByRole('textbox', { name: `Azione testuale ${index + 1}`, exact: true });
     await moveCaret(editor, 'ControlOrMeta+End');
@@ -107,9 +105,7 @@ async function errorPath(page: Page, type: string) {
   await field.selectOption(type);
 }
 
-// Only the desktop IPC boundary is simulated. Lifecycle/filesystem behavior is tested in Rust.
 test.beforeEach(async ({ page }) => {
-  // Native session outlives page reloads, unlike the JavaScript application state.
   let nativeSequence = 0;
   let nativeDirty = false;
   await page.exposeFunction('__nativeSetProjectDirty', (args: { sequence: number; dirty: boolean }) => {
@@ -293,7 +289,6 @@ test.beforeEach(async ({ page }) => {
         if (command === 'test_image_layer') return imageLayer;
         if (command === 'test_image_objects') return imageObjects;
         if (command === 'test_image_import') { pauseImageImport = args.pause; failImageImport = args.fail; return; }
-        // Opening the gate must survive release before asynchronous PNG encoding reaches IPC.
         if (command === 'test_release_image_import') { pauseImageImport = false; releaseImageImport?.(); return; }
         if (command === 'import_project_image' || command === 'create_project_annotation_layer') {
           if (command === 'create_project_annotation_layer') {
@@ -327,7 +322,6 @@ test.beforeEach(async ({ page }) => {
           previewCalls++;
           if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-          // Placeholder IPC preview; actual shared rich rendering is exercised through Rust lifecycle.
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
           return `<html><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" alt="${escape(b.alt)}">` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
@@ -417,7 +411,6 @@ test.beforeEach(async ({ page }) => {
           recovery = null;
           persist();
           statuses.set(opened, emptyStatus());
-          // IPC JSON object key order is not a content change (Rust serialization may differ).
           const transported = (value: any): any => Array.isArray(value) ? value.map(transported)
             : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, transported(item)])) : value;
           return transported(saved);
@@ -495,7 +488,6 @@ test('startup stays minimal, creates an archive and restores its project list af
   await openMetadata(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Ultimo lavoro');
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  // A process restart retains the archive preference, not the open editor.
   await page.evaluate(() => {
     const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
     stored.opened = '';
@@ -950,7 +942,6 @@ test('command and warning controls insert between content, edit, reorder, undo a
   await expect(page.getByLabel('Testo avviso 3', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(page.getByLabel('Testo avviso 3', { exact: true })).toHaveValue('<img src=x onerror=alert(1)> & rischio');
-  // Clipboard-denied/offline fallback selects the literal command, never runs it.
   await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('offline'); } } }));
   await selectBlock(page, 2);
   await page.getByRole('group', { name: 'Blocco 2', exact: true }).getByRole('button', { name: 'Copia comando', exact: true }).click();
@@ -972,7 +963,6 @@ test('command and warning controls insert between content, edit, reorder, undo a
 });
 
 test('published command copies offline in Edge and falls back to literal selection', async ({ page, context }) => {
-  // Reuse the real publisher smoke command, not another rendering or filesystem harness.
   const { stdout } = await promisify(execFile)('cargo', ['run', '--locked',
     '--example', 'publish_sample'], { timeout: 90000 });
   const catalog = stdout.trim();
@@ -1236,7 +1226,6 @@ test('accessible subheadings, lists, links and editable simple table survive reo
   page.once('dialog', dialog => dialog.accept('https://example.com/manuale'));
   await editor.press('ControlOrMeta+k');
   await expect(editor.getByRole('link', { name: 'Formato' })).toHaveAttribute('href', 'https://example.com/manuale');
-  // Native navigation updates ProseMirror through Edge's asynchronous selectionchange event.
   const caretMoved = page.evaluate(() => new Promise<void>(resolve => {
     const changed = () => {
       const selection = getSelection();
@@ -2094,7 +2083,6 @@ test('arrow directions persist after reopen and rasterize actual arrowheads in e
     }, { tip, tail });
     const capturedObjects = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_image_objects'));
     expect(capturedObjects).toMatchObject([{ kind: 'arrow', direction, x: 0, y: 0, width: 100, height: 100 }]);
-    // Off-axis arrowhead pixels distinguish tip from shaft in both cardinal and diagonal arrows.
     expect(raster).toEqual({ width: 100, height: 100, tip: [224, 32, 32, 255], tail: [0, 0, 0, 0], background: [0, 0, 0, 0] });
     await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
@@ -2480,7 +2468,6 @@ test('manual open and automatic resume unlock text editing while publication sta
   await expect(publishButton).toBeEnabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_guides'));
 
-  // Automatic resume on startup also unlocks editing immediately while background requests are pending.
   await page.reload();
   await expect(editor).toHaveText('Scritto subito');
   await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_pending_background')))
@@ -2557,7 +2544,6 @@ test('switching projects ignores stale background publication status and guide o
   const publishButton = page.getByRole('button', { name: 'Pubblica', exact: true });
   await expect(publishButton).toBeDisabled();
 
-  // Resolve stale Guida A requests first with verified status and a stale guide list.
   await page.evaluate(async () => {
     const invoke = (window as any).__TAURI_INTERNALS__.invoke;
     await invoke('test_release_status', {
@@ -2574,7 +2560,6 @@ test('switching projects ignores stale background publication status and guide o
   await expect(page.getByText('Versione verificata: ogni modifica crea una bozza.', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
 
-  // Now resolve Guida B's own background requests.
   await page.evaluate(async () => {
     const invoke = (window as any).__TAURI_INTERNALS__.invoke;
     await invoke('test_release_status', {
@@ -2621,7 +2606,6 @@ test('inline images of the active step load independently of full guide preview 
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview', { hold: true }));
 
-  // Insert an image while full guide preview is held in-flight.
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   await insert(page, 'image', 0, true);
   await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
@@ -2630,13 +2614,11 @@ test('inline images of the active step load independently of full guide preview 
     buffer: pngBytes,
   });
 
-  // Inline image appears immediately without waiting for preview_project.
   const inlineImage = page.locator('.writing-surface img.inline-image');
   await expect(inlineImage).toBeVisible();
   const initialSrc = await inlineImage.getAttribute('src');
   expect(initialSrc).toMatch(/^data:image\/png;base64,/);
 
-  // Applying an image edit updates the inline image independently while preview is still held.
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await blockAction(page, 'Modifica immagine 1');
   const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
@@ -2693,7 +2675,6 @@ test('reopening local version during pending background guides re-fetches guides
   const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
   await expect(destination).toContainText('Soccorso pubblicato');
 
-  // Replacing an image that reuses the same path refreshes the inline image cache.
   const thirdPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
   await page.evaluate(source => (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source }), thirdPng);
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();

@@ -27,8 +27,8 @@ jobs:
           rustc -vV
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
-      - name: Frontend unit tests and build check
-        run: bun run test:unit && bun run build
+      - name: Frontend unit tests, comment lint and build check
+        run: bun run lint:comments && bun run test:unit && bun run build
       - name: Rust lint (clippy correctness and suspicious)
         run: bun run lint:rust
       - name: Rust workspace tests

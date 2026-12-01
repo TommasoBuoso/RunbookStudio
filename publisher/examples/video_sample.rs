@@ -1,4 +1,3 @@
-//! Controlled real-media smoke fixture for the offline Edge author-lifecycle test.
 use runbook_publisher::{Archive, Block};
 #[cfg(windows)]
 #[path = "../tests/support/synthetic_video.rs"]

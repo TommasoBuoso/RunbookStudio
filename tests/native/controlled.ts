@@ -1,5 +1,3 @@
-// Explicit opt-in: isolated debug build, unlocked Windows desktop, own opaque ROI, no microphone.
-// No replacement IPC or application test commands: this drives the shipped controls via WebView2 CDP.
 import { chromium, expect, type Page } from '@playwright/test';
 import { videoPixels } from '../media';
 import { spawn, execFile } from 'node:child_process';
@@ -118,7 +116,6 @@ try {
   const recordingDialog = page.getByRole('dialog', { name: 'Registra video nel passaggio', exact: true });
   await expect(recordingDialog).toBeVisible();
   const monitors = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('list_monitors'));
-  // The owned opaque window is at desktop (100,100); enumeration order is not monitor position.
   const ownedMonitor = monitors.find((m: any) => m.x === 0 && m.y === 0);
   expect(ownedMonitor).toBeTruthy();
   expect(ownedMonitor.width).toBeGreaterThan(700); expect(ownedMonitor.height).toBeGreaterThan(600);
@@ -126,7 +123,6 @@ try {
   expect(ownedBounds[2]).toBeGreaterThan(456); expect(ownedBounds[3]).toBeGreaterThan(478);
   await recordingDialog.getByRole('combobox', { name: /^Monitor/ }).selectOption(String(ownedMonitor.id));
   await recordingDialog.getByLabel('Registra soltanto un’area').check();
-  // Cancel the visual selector without capturing any pixels; specify the safe interior ROI via keyboard controls.
   let selector: Page | undefined;
   await expect(() => { selector = context.pages().find(p => p.url().includes('view=area-selection')); expect(selector).toBeTruthy(); }).toPass({ timeout: 15000 });
   await selector!.getByRole('button', { name: 'Annulla', exact: true }).click();
@@ -182,7 +178,7 @@ try {
   const recordedBlock = project.steps[0].blocks[5];
   const info = await page.evaluate(args => (window as any).__TAURI_INTERNALS__.invoke('project_video_info', args), { projectId: project.id, path: recordedBlock.path });
   expect(info.has_audio).toBe(false); expect([info.width, info.height]).toEqual([256, 128]);
-  expect(info.duration_ms).toBeGreaterThan(3900); // This API deliberately describes the retained original.
+  expect(info.duration_ms).toBeGreaterThan(3900);
   const selectedPlayer = page.locator('video[aria-label="Registrazione controllata annotata"]');
   await expect.poll(() => selectedPlayer.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2);
   expect(await selectedPlayer.evaluate((v: HTMLVideoElement) => Math.abs(v.duration * 1000 - 1500))).toBeLessThan(100);
@@ -239,7 +235,7 @@ try {
     const image = reader.getByRole('img', { name: 'Immagine oscurata', exact: true });
     const imageSrc = await image.getAttribute('src');
     const imageBytes = await readFile(new URL(imageSrc!, reader.url()));
-    expect(imageBytes[25]).toBe(2); // Canonical opaque RGB, not the private original/layer.
+    expect(imageBytes[25]).toBe(2);
     for (let offset = 8; offset < imageBytes.length; offset += imageBytes.readUInt32BE(offset) + 12) {
       expect(['iTXt', 'tEXt', 'zTXt', 'eXIf']).not.toContain(imageBytes.subarray(offset + 4, offset + 8).toString());
     }
@@ -271,7 +267,7 @@ try {
       const i = (y * 256 + x) * 4;
       if (colour[i] > 180 && colour[i + 1] < 100) corner++;
     }
-    expect(corner).toBeGreaterThan(5); // Physical top-left (20,20), catches a vertical flip/crop offset.
+    expect(corner).toBeGreaterThan(5);
     await media.evaluate((v: HTMLVideoElement) => { v.muted = true; return v.play(); });
     await expect.poll(() => media.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
     await reader.getByRole('link', { name: 'Prosegui esplicitamente', exact: true }).click();
@@ -289,7 +285,6 @@ try {
   own.kill();
   if (own.exitCode === null) await once(own, 'close');
   for (const directory of [data, root]) {
-    // WebView2 teardown releases its temporary profile handles asynchronously.
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => { console.error('Owned temporary cleanup', directory, error); process.exitCode = 1; });
   }
 }

@@ -32,7 +32,6 @@ fn to_wide_null(text: &str) -> Vec<u16> {
 fn show_native_error_dialog(title: &str, message: &str) {
     let message = to_wide_null(message);
     let title = to_wide_null(title);
-    // Native dialog works even when no webview or console window is available.
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
             std::ptr::null_mut(),

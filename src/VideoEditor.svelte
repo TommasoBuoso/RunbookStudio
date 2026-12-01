@@ -8,7 +8,6 @@
   let end = $state(0);
   let error = $state('');
   let loading = $state(true);
-  // Autosave replaces block objects; only a changed media identity/range should reset the controls.
   const mediaPath = $derived(block.path);
   const mediaProject = $derived(projectId);
   const mediaStart = $derived(block.type === 'editedvideo' ? block.start_ms : 0);

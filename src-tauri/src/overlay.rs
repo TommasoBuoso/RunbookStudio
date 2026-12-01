@@ -52,7 +52,6 @@ mod focus {
         _: u32,
         _: u32,
     ) {
-        // Ignore all our windows, including toolbar activation; retain only an external HWND.
         remember(hwnd);
     }
 
@@ -81,7 +80,6 @@ mod focus {
                         std::io::Error::last_os_error()
                     ));
                 }
-                // App-lifetime hook: Windows removes it on process exit. Delivery uses the setup thread's message loop.
                 remember(unsafe { GetForegroundWindow() });
                 Ok(())
             })
@@ -123,7 +121,6 @@ mod focus {
             };
             assert!(!super::is_external(std::ptr::null_mut()));
             assert!(!super::is_external(usize::MAX as _));
-            // A message-only window tests own-process filtering without UI, focus changes, or capture.
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -151,14 +148,11 @@ mod focus {
     }
 }
 
-/// Call at the start of main, before Tauri creates its configured main window.
 pub fn remember_foreground_application() {
     #[cfg(windows)]
     focus::remember_foreground();
 }
 
-/// Call in Tauri setup on the main thread (which runs the native message loop).
-/// Failure disables recording, not publisher startup.
 pub fn install_focus_tracking() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -180,7 +174,6 @@ pub fn annotation_overlay_ready(window: tauri::WebviewWindow) -> Result<(), Stri
     Ok(())
 }
 
-/// Call only from a worker, after opening windows and before starting capture.
 pub fn wait_overlay_ready() -> Result<(), String> {
     let ready = OVERLAY_READY.0.lock().map_err(|e| e.to_string())?;
     let (ready, _) = OVERLAY_READY
@@ -194,7 +187,6 @@ pub fn wait_overlay_ready() -> Result<(), String> {
     }
 }
 
-/// A visible toolbar is allowed only after Windows confirms its exclusion policy.
 pub fn ensure_toolbar_excluded(app: &tauri::AppHandle) -> Result<(), String> {
     let toolbar = app
         .get_webview_window(TOOLBAR)
@@ -206,7 +198,6 @@ pub fn ensure_toolbar_excluded(app: &tauri::AppHandle) -> Result<(), String> {
         };
         let hwnd = toolbar.hwnd().map_err(|e| e.to_string())?.0 as _;
         let mut affinity = 0;
-        // Fail closed: neither unsupported Windows nor a failed affinity check may record the toolbar.
         unsafe {
             if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0
                 || GetWindowDisplayAffinity(hwnd, &mut affinity) == 0
@@ -228,8 +219,6 @@ pub fn ensure_toolbar_excluded(app: &tauri::AppHandle) -> Result<(), String> {
     }
 }
 
-/// Called by start_recording with the capture backend's selected monitor geometry.
-/// Do not infer capture identity from Tauri monitor enumeration order.
 pub fn open_recording_overlay(
     app: &tauri::AppHandle,
     position: PhysicalPosition<i32>,
@@ -263,7 +252,6 @@ pub fn open_recording_overlay(
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-        // Tauri builder dimensions are logical; explicitly place and size in desktop physical pixels.
         overlay.set_position(position).map_err(|e| e.to_string())?;
         overlay.set_size(size).map_err(|e| e.to_string())?;
         overlay
@@ -318,7 +306,6 @@ pub fn set_annotation_input(app: tauri::AppHandle, enabled: bool) -> Result<(), 
         let result = focus::restore();
         #[cfg(not(windows))]
         let result = Err("Ripristino focus disponibile soltanto su Windows.".into());
-        // End annotation mode even when Windows refuses foreground activation; surface the error.
         app.emit("annotation-input", false)
             .map_err(|e| e.to_string())?;
         return result;
@@ -338,7 +325,6 @@ pub fn set_annotation_input(app: tauri::AppHandle, enabled: bool) -> Result<(), 
                 .get_webview_window(TOOLBAR)
                 .ok_or("Barra non disponibile")?;
             let hwnd = toolbar.hwnd().map_err(|e| e.to_string())?.0 as _;
-            // Focusing the full-monitor overlay must not put its input surface above the controls.
             if unsafe {
                 SetWindowPos(
                     hwnd,

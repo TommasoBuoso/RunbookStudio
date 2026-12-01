@@ -1,6 +1,5 @@
 import type { Page } from '@playwright/test';
 
-// file:// media taints Canvas in Edge. Decode the same exported bytes through an origin-local Blob.
 export async function videoPixels(page: Page, bytes: Uint8Array, width: number, height: number, time: number) {
   const decoder = await page.context().newPage();
   try { return await decoder.evaluate(async ({ bytes, width, height, time }) => {

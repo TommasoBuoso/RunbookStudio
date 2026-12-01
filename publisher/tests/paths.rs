@@ -99,7 +99,6 @@ fn nested_guide_paths_use_latest_publication_and_all_catalog_guards() {
         html_before,
         std::fs::read(version.join("index.html")).unwrap()
     );
-    // Replace the choice reference: the parent error path alone still blocks withdrawal.
     let mut changed = caller.project().clone();
     changed.steps[0].error_path = Some(runbook_publisher::Target::Guide {
         id: target_id.clone(),

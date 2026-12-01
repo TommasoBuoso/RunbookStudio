@@ -72,7 +72,6 @@
         const bytes = new Uint8Array(await blob.arrayBuffer());
         value.layer = await invoke<string>('create_project_annotation_layer', { projectId: input.projectId, objects: value.objects, bytes: Array.from(bytes) });
       }
-      // Only this immutable object snapshot may be associated with this completed raster.
       if (alive) { onbusy(false); onapply({ type: 'editedimage', path: input.block.path, alt: input.block.alt, edit: value }); }
     } catch (cause) { if (alive) error = String(cause); }
     finally { processing = false; onbusy(false); }

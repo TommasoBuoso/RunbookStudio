@@ -13,7 +13,6 @@ use images::validate_image;
 pub use images::{ImageArrowDirection, ImageEdit, ImageRect, ImageObject, ImageObjectKind};
 pub use projects::{Archive, GuideOption, ImageCaptureOrigin, VideoImportOrigin, OpenProject, ProjectRecording, ProjectSummary, PublicationStatus};
 
-/// Schema 1 is legacy verified; 2 permits drafts; 3 adds private editable image compositions.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
@@ -74,7 +73,6 @@ pub struct Alternative {
     pub target: Option<Target>,
 }
 
-// One collection for manifests, catalog integrity, readiness and inbound/withdrawal controls.
 fn guide_references(p: &Project) -> Vec<String> {
     let mut references = Vec::new();
     for step in &p.steps {
@@ -116,7 +114,6 @@ pub enum Block {
     Errorpath {},
 }
 
-// Explicit Tiptap subset; legacy paragraph/text/code remains readable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Document {
@@ -179,7 +176,6 @@ pub enum Mark {
 pub struct LinkAttrs { pub href: String }
 
 fn safe_link(href: &str) -> bool {
-    // Explicit web/mail links only: no relative paths, file/data URLs or obfuscated schemes.
     !href.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '<' | '>'))
         && ((href.starts_with("https://") && href.len() > 8)
             || (href.starts_with("http://") && href.len() > 7)
@@ -328,7 +324,6 @@ fn valid_asset(path: &str, extension: &str) -> bool {
         .contains(&stem.as_str())
 }
 
-/// Step IDs only identify HTML anchors; invalid IDs are advisory, never filesystem paths.
 pub fn publication_warnings(p: &Project) -> Vec<String> {
     let mut ids = HashSet::new();
     p.steps.iter().enumerate().filter_map(|(index, step)| {
@@ -463,7 +458,7 @@ fn checked_existing(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> 
     for component in path.components() {
         current.push(component.as_os_str());
         if matches!(component, Component::Prefix(_)) {
-            continue; // A Windows drive/UNC prefix is not a complete root until RootDir is appended.
+            continue;
         }
         let metadata = fs::symlink_metadata(&current)?;
         let link = metadata.file_type().is_symlink();
@@ -493,11 +488,9 @@ fn checked_existing(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> 
 #[cfg(windows)]
 fn ready_cloud_path(attributes: u32, tag: u32, directory: bool) -> bool {
     use windows_sys::Win32::Storage::CloudFilters::*;
-    // Only Microsoft's CLOUD..CLOUD_F family; never name-surrogates or unknown tags.
     if tag & !0x0000_f000 != 0x9000_001a { return false; }
     let state = unsafe { CfGetPlaceholderStateFromAttributeTag(attributes, tag) };
     state != CF_PLACEHOLDER_STATE_INVALID && state & CF_PLACEHOLDER_STATE_PLACEHOLDER != 0
-        // A partial ancestor directory says nothing about the selected child's readiness.
         && (directory || state & (CF_PLACEHOLDER_STATE_PARTIAL | CF_PLACEHOLDER_STATE_PARTIALLY_ON_DISK) == 0)
 }
 
@@ -531,8 +524,6 @@ fn read_source(path: &Path, limit: u64) -> Result<Vec<u8>, Box<dyn std::error::E
     Ok(bytes)
 }
 
-/// Publish a verified project to a new, separate directory. Never updates a source project.
-/// Requires exclusive access to project/destination parents; concurrent local writers are unsupported.
 pub fn publish(project: &Path, destination: &Path) -> Result<PathBuf, String> {
     publish_inner(project, destination).map_err(|error| error.to_string())
 }
@@ -559,7 +550,7 @@ fn publish_inner(
         return Err("Sorgenti e pubblicazione devono essere separati".into());
     }
     let (_, artifacts) = prepare(&project, false)?;
-    fs::create_dir(&destination)?; // Claim ownership before writing; never replace an existing directory.
+    fs::create_dir(&destination)?;
     copy_artifacts(&destination, &artifacts)?;
     Ok(destination.join("index.html"))
 }
@@ -606,8 +597,6 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
     Ok((p, artifacts))
 }
 
-/// The publisher's content renderer, without verification or filesystem side effects.
-/// Preview is inert: no scripts, remote resources, forms or embedded objects.
 pub fn render_preview(project: &Project) -> Result<String, String> {
     projects::validate_draft(project)?;
     Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), escape(&project.title), content_html(project)))
@@ -681,13 +670,12 @@ fn error_path_html(step: &Step, p: &Project) -> String {
 }
 
 fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Result<(), Box<dyn std::error::Error>> {
-    let staging = tempfile::tempdir()?; // Local staging, never the synchronized destination.
+    let staging = tempfile::tempdir()?;
     fs::create_dir(staging.path().join("risorse"))?;
     for (name, bytes) in artifacts {
         fs::write(staging.path().join(name), bytes)?;
     }
     fs::create_dir(destination.join("risorse"))?;
-    // Index is copied last. On I/O failure retain the incomplete directory for inspection; never delete user data.
     for (name, expected) in artifacts
         .iter()
         .filter(|(name, _)| name.as_str() != "index.html")
@@ -723,7 +711,6 @@ fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> 
             && destination.components().any(|part| part.as_os_str() == "versions") {
             return Err("Errore di copia simulato".into());
         }
-        // Debug-only subprocess interruption test: abort after a verified copy reached the destination.
         #[cfg(debug_assertions)]
         if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("copy"))
             && destination.components().any(|part| part.as_os_str() == "versions") {
@@ -777,7 +764,6 @@ fn pointer(version: &str) -> String {
 fn generated_text_matches(actual: &[u8], expected: &[u8]) -> bool {
     let Ok(actual) = std::str::from_utf8(actual) else { return false; };
     let Ok(expected) = std::str::from_utf8(expected) else { return false; };
-    // Git checkouts may change line endings without changing trusted JS/CSS content.
     actual.replace("\r\n", "\n") == expected.replace("\r\n", "\n")
 }
 
@@ -810,8 +796,6 @@ fn known_entries(path: &Path, allowed: &[&str]) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
-/// Publish to an owned offline catalog; source and previous revisions remain untouched.
-/// Requires exclusive access to the catalog (no concurrent local writers).
 pub fn publish_to_catalog(project: &Path, catalog: &Path) -> Result<PathBuf, String> {
     catalog_inner(project, catalog).map_err(|error| error.to_string())
 }
@@ -824,7 +808,6 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     if project.starts_with(&catalog) || catalog.starts_with(&project) {
         return Err("Sorgenti e catalogo devono essere separati".into());
     }
-    // Preserve recovery before source validation for existing API callers.
     recover_inner(&catalog)?;
     let (p, artifacts) = prepare(&project, true)?;
     catalog_artifacts(&catalog, p, artifacts)
@@ -927,7 +910,6 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
     if state_bytes.len() > 1024 * 1024 || html.len() > 8 * 1024 * 1024 {
         return Err("Catalogo oltre i limiti di lettura supportati".into());
     }
-    // Prepare index/state in local staging before touching the operational directory.
     let staging = tempfile::tempdir()?;
     fs::write(staging.path().join("index.html"), &html)?;
     fs::write(staging.path().join("catalog-state.json"), &state_bytes)?;
@@ -968,7 +950,7 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
         fs::create_dir(&guide)?;
         fs::create_dir(guide.join("versions"))?;
     }
-    fs::create_dir(&revision_dir)?; // Claimed only after the durable local recovery record.
+    fs::create_dir(&revision_dir)?;
     if let Err(error) = copy_artifacts(&revision_dir, &artifacts) {
         discard_revision(&revision_dir, &guide, new_guide)?;
         recover_inner(&catalog)?;
@@ -977,7 +959,6 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
     let mut applied = 0;
     let result = apply_controls(&updates, &mut applied);
     if let Err(error) = result {
-        // A failed replacement leaves its old file intact; roll back only completed swaps.
         rollback_controls(&updates, applied)?;
         discard_revision(&revision_dir, &guide, new_guide)?;
         recover_inner(&catalog)?;
@@ -1062,10 +1043,7 @@ struct Operation {
     withdrawal: bool,
 }
 
-// Journal contract: OS-local app data/runbook-publisher/<hash>.json, never inside the synced catalog.
-// Keep local app data persistent until recover_catalog succeeds; moving the catalog abandons its journal.
 fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    // Stable FNV-1a: a release must be able to locate a previous release's journal.
     let mut hash = 0xcbf29ce484222325u64;
     for byte in catalog.to_string_lossy().as_bytes() {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
@@ -1082,8 +1060,6 @@ fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(dir.join(format!("{hash:016x}.json")))
 }
 
-/// Finish a locally interrupted catalog update. Call on startup and before retrying publication.
-/// Requires exclusive catalog access and the same OS-local app-data directory as the original publish.
 pub fn recover_catalog(catalog: &Path) -> Result<(), String> {
     recover_inner(catalog).map_err(|error| error.to_string())
 }
@@ -1171,7 +1147,6 @@ fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> 
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
     validate_catalog_files(catalog, &before, Some(&operation.guide))?;
-    // An interrupted withdrawal never returned success: restore the last operational state.
     let updates: Vec<_> = paths.into_iter().zip(operation.new.iter().cloned()).zip(operation.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
     rollback_controls(&updates, updates.len())?;
     fs::remove_file(journal)?;
@@ -1188,7 +1163,6 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
-    // The record contains exact expected output bytes so an interrupted final write cannot be mistaken for a complete copy.
     let operation: Operation = serde_json::from_slice(&read_source(&journal, 1024 * 1024 * 1024)?)?;
     if operation.catalog != catalog || !identity(&operation.guide) || !identity(&operation.version)
         || operation.old.len() != 3 || operation.new.len() != 3 {
@@ -1347,7 +1321,6 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
         return Err("Aggiornamento locale incoerente".into());
     }
     let paths = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
-    // Never overwrite controls changed by someone else since the interrupted operation.
     for (index, path) in paths.iter().enumerate() {
         let actual = match fs::symlink_metadata(path) {
             Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
@@ -1371,7 +1344,6 @@ fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box
     let html = read_source(&revision.join("index.html"), 8 * 1024 * 1024)?;
     let script = read_source(&revision.join("reader.js"), 1024 * 1024)?;
     let style = read_source(&revision.join("reader.css"), 1024 * 1024)?;
-    // Recognize complete shipped pairs, including earlier theme controls and pre-theme publications.
     let recognized_reader = [
         (include_bytes!("reader.js").as_slice(), include_bytes!("reader.css").as_slice()),
         (include_bytes!("reader.legacy.js").as_slice(), include_bytes!("reader.legacy.css").as_slice()),
@@ -1393,9 +1365,6 @@ fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box
     Ok(())
 }
 
-/// Delete only recognized older publications after explicit consent. A refusal leaves all files intact.
-/// OneDrive may propagate deletions before new files; local success is not remote availability or backup.
-/// Requires exclusive catalog access; retry after a partial I/O failure is safe.
 pub fn cleanup_previous(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), String> {
     cleanup_inner(catalog, guide_id, confirmed).map_err(|error| error.to_string())
 }
@@ -1443,7 +1412,6 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         if version == &current { continue; }
         let revision = versions.join(version);
         if fs::symlink_metadata(&revision).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-            // A previous cleanup may have deleted this version before its catalog-state swap.
             state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
             replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
             continue;
@@ -1467,7 +1435,6 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
             return Err("File del manifest non validi".into());
         }
         let media: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
-        // Validate the entire target before removing anything, including reparse points and unknown files.
         let allowed = ["index.html", "reader.css", "reader.js", "manifest.json", "risorse"];
         for entry in fs::read_dir(&revision)? {
             let entry = entry?;
@@ -1512,7 +1479,6 @@ fn remove_publication_file(path: &Path) -> Result<(), Box<dyn std::error::Error>
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::DeleteFileW;
         let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        // Unlike this toolchain's remove_file, DeleteFileW preserves readonly file protection.
         if unsafe { DeleteFileW(name.as_ptr()) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -1540,7 +1506,6 @@ fn remove_publication_directory(path: &Path) -> Result<(), Box<dyn std::error::E
                 && !ready_cloud_path(info.FileAttributes, info.ReparseTag, true)) {
             return Err("Directory di pubblicazione non regolare".into());
         }
-        // Directory readonly is customization metadata; never ignore readonly on a file.
         let disposition = FILE_DISPOSITION_INFO_EX {
             Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
         };
@@ -1582,9 +1547,7 @@ fn rename_file(source: &Path, target: &Path) -> std::io::Result<()> {
         let file = fs::OpenOptions::new().access_mode(DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(source)?;
         let name: Vec<u16> = target.as_os_str().encode_wide().collect();
         let size = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
-        // Align the variable-length FILE_RENAME_INFO header and its trailing UTF-16 name.
         let mut storage = vec![0u64; size.div_ceil(8)];
-        // Atomic name replacement permits share-delete readers; deny-delete/readonly/ACL errors still fail.
         unsafe {
             let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
             const FILE_RENAME_REPLACE_IF_EXISTS: u32 = 1;

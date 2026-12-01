@@ -87,7 +87,6 @@
   if (event.key === 'Escape') { event.preventDefault(); void returnToApplication(); }
 }} />
 
-<!-- The native window alone handles click-through; a transparent DOM background is not sufficient. -->
 <svg class="overlay-surface" class:editing={enabled} aria-label="Annotazioni sul monitor; Esc torna all’applicazione" role="img"
   width="100%" height="100%" onpointerdown={down} onpointermove={event => { if (start) end = point(event); }}
   onpointerup={up} onpointercancel={() => { start = end = null; }}>

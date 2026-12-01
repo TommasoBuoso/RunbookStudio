@@ -37,7 +37,6 @@
   let guidesSequence = 0;
   let timer: ReturnType<typeof setTimeout>;
   let edit = 0;
-  // The native guard survives reloads; its sequence must survive them too.
   const closeSequenceKey = 'runbook-project-close-sequence';
   let closeSequence = Number(sessionStorage.getItem(closeSequenceKey) || 0);
   let tags = $state('');
@@ -47,11 +46,9 @@
   const draftIds = new Map<string, string>();
   const stepBlocks = $derived.by((): Block[] => {
     if (!step) return [];
-    // Legacy projects store the error path outside the ordered blocks.
     return !step.blocks.some(block => block.type === 'errorpath') && (step.error_path || step.alternative !== null)
       ? [...step.blocks, { type: 'errorpath' }] : step.blocks;
   });
-  // shortcut: text selection stays within each block; use one document editor if cross-block selection is needed.
   const editorEntries = $derived.by(() => {
     if (!step) return [];
     const entries: { block: Block; index: number; draft: boolean }[] = [];
@@ -303,7 +300,6 @@
     project = result;
     busy = false;
     changed();
-    // Native insertion already saved this revision; keep the content undo checkpoint, not another autosave.
     clearTimeout(timer);
     dirty = false;
     sessionStorage.removeItem(localKey);
@@ -467,7 +463,6 @@
     generation++;
     draftIds.clear();
     editingImage = null;
-    // Legacy blocks gain identities in memory; opening alone never rewrites a source.
     for (const step of value.steps) for (const block of step.blocks) {
       if (block.type === 'text' && !block.id) block.id = `testo-${crypto.randomUUID()}`;
     }
@@ -504,7 +499,6 @@
     editingImage = null;
     publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
     const now = performance.now();
-    // Group adjacent typing; retain at most 100 content checkpoints, never an unlimited per-key history.
     if (record) {
       if (!typing || typing !== typingGroup || now - typedAt > 500) {
         past.push(checkpoint);
@@ -533,7 +527,6 @@
     const value = source.pop();
     if (!value) return;
     target.push(content());
-    // Only content travels through history: keep the latest server revision/schema/verification.
     Object.assign(project, structuredClone($state.snapshot(value)));
     tags = project.tags.join(', ');
     authors = project.authors.join(', ');
@@ -618,7 +611,6 @@
     }
     const block = step.blocks[index];
     if (block?.type !== 'text') return;
-    // Tiptap supplies a fresh immutable tree: reuse the rest of the checkpoint instead of cloning the project per key.
     const next = { ...checkpoint, steps: checkpoint.steps.map(item => item.id === step!.id
       ? { ...item, blocks: item.blocks.map((value, position) => position === index && value.type === 'text' ? { ...value, document } : value) }
       : item) };
@@ -699,7 +691,6 @@
       preview = '';
       return;
     }
-    // Track only preview-relevant content, not server revision/schema/verification metadata.
     const id = project.id;
     const title = project.title;
     const tags = $state.snapshot(project.tags);
@@ -784,7 +775,6 @@
     publication.error = null;
     try {
       const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: true });
-      // Content and undo history stay in place; only authoritative server metadata changes.
       project.revision = result.project.revision;
       project.schema_version = result.project.schema_version;
       project.verification = result.project.verification;
@@ -822,7 +812,6 @@
     error = '';
     try {
       const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
-      // Update only authoritative server metadata so unchanged autosaves do not re-trigger preview.
       project.revision = saved.revision;
       project.schema_version = saved.schema_version;
       project.verification = saved.verification;
@@ -836,7 +825,6 @@
     } catch (cause) {
       error = String(cause);
       try {
-        // Capture edits typed while the failed write was in flight before enabling version choice.
         await invoke('preserve_local_project', { project: $state.snapshot(project) });
         recovery = await invoke('project_recovery');
       } catch (preservation) { error += ` · Recupero non completato: ${preservation}`; }
@@ -884,7 +872,6 @@
       const value = await invoke<Project>('resolve_project_recovery', { local });
       if (local) {
         resetProjectSession();
-        // Keep undo/redo content, but adopt only authoritative server metadata and resource names.
         project = value;
         checkpoint = content();
         tags = value.tags.join(', ');

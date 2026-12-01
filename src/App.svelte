@@ -8,13 +8,13 @@
   const view = new URLSearchParams(location.search).get('view');
 
   let dark = $state(false);
-  try { dark = localStorage.getItem('runbook-theme') === 'dark'; } catch { /* Storage may be disabled. */ }
+  try { dark = localStorage.getItem('runbook-theme') === 'dark'; } catch {}
   $effect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   });
   function toggleTheme() {
     dark = !dark;
-    try { localStorage.setItem('runbook-theme', dark ? 'dark' : 'light'); } catch { /* The toggle still works without storage. */ }
+    try { localStorage.setItem('runbook-theme', dark ? 'dark' : 'light'); } catch {}
   }
 </script>
 

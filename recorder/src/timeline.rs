@@ -1,4 +1,3 @@
-/// Nanosecond wall-clock intervals, mapped to a pause-free recording clock.
 #[derive(Default)]
 pub(crate) struct Timeline {
     pauses: Vec<(u64, Option<u64>)>,

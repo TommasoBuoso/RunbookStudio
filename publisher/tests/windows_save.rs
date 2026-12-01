@@ -41,7 +41,7 @@ fn real_windows_delete_lock_preserves_source_durable_local_work_and_allows_expli
     let mut opened = archive.create().unwrap();
     let source = root.path().join("progetti").join(&opened.project().id).join("progetto.json");
     let old = fs::read(&source).unwrap();
-    let lock = fs::OpenOptions::new().read(true).share_mode(3).open(&source).unwrap(); // No FILE_SHARE_DELETE.
+    let lock = fs::OpenOptions::new().read(true).share_mode(3).open(&source).unwrap();
     let mut changed = opened.project().clone(); changed.title = "Durable work under a real lock".into();
     let error = opened.save(changed.clone()).unwrap_err();
     assert!(!error.is_empty());

@@ -95,7 +95,6 @@ fn invalid_video_intervals_corruption_and_stale_targets_preserve_all_materials()
         .windows(4)
         .position(|bytes| bytes == b"avc1")
         .unwrap();
-    // ftyp may also list avc1; corrupt every sample codec declaration too.
     for i in (avc..unknown_codec.len() - 3).rev() {
         if &unknown_codec[i..i + 4] == b"avc1" {
             unknown_codec[i..i + 4].copy_from_slice(b"zzzz");
@@ -279,7 +278,6 @@ fn pending_video_preview_does_not_block_durable_author_save() {
     let saved = author.save(changed);
     let elapsed = started.elapsed();
     eprintln!("preview pending; author save: {saved:?}; elapsed: {elapsed:?}");
-    // Always release the real preview before asserting, including the red path.
     gate.write_all(b"x").unwrap();
     let html = preview.join().unwrap().unwrap();
     std::env::remove_var("RUNBOOK_PREVIEW_TEST_GATE");
@@ -310,7 +308,6 @@ fn changed_video_range_cannot_reuse_full_length_selection() {
         *start_ms = 500;
         *end_ms = 1500;
     } else { panic!("missing video"); }
-    // A stale selection may be stored as a draft, but must never be previewed or published.
     if opened.save(changed.clone()).is_ok() {
         changed = opened.project().clone();
     }
@@ -490,7 +487,6 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
             .unwrap()
             .contains("aria-label=\"Dimostrazione accessibile\"")
     );
-    // Invalid source-relative metadata cannot be verified, even if the selected MP4 is playable.
     let mut invalid = reopened.project().clone();
     if let Block::Editedvideo { end_ms, .. } = &mut invalid.steps[0].blocks[0] {
         *end_ms = duration + 1;
@@ -506,7 +502,6 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
             .unwrap()
             .published
     );
-    // The retained private input is bound too, even though it never enters publication.
     fs::write(
         source.join(original),
         b"externally modified private original",
@@ -548,7 +543,6 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
         original_bytes
     );
     assert!(reopened.video_source(restored).is_ok());
-    // A second trim refers to the full original, not to the previous shortened selection.
     reopened.trim_video(&step, 0, 0, *duration).unwrap();
     assert_eq!(fs::read(publication.join(path)).unwrap(), published);
 }
