@@ -13,9 +13,9 @@
     "test:ui": "bun run build && cargo build --locked -p runbook-publisher --examples && playwright test",
     "lint:comments": "bun run scripts/lint-comments.ts",
     "lint:rust": "cargo clippy --locked --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -A clippy::permissions_set_readonly_false",
-    "test:unit": "bun test src/annotations.test.ts src/area-selection.test.ts src/editor-document.test.ts",
+    "test:unit": "bun test src/annotations.test.ts src/area-selection.test.ts src/editor-document.test.ts scripts/verify-plan.test.ts",
     "test": "bun run test:unit && cargo test --locked --workspace",
-    "verify": "bun run lint:comments && bun run test:unit && bun run lint:rust && bun run test:ui && cargo test --locked --workspace"
+    "verify": "bun run scripts/verify.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",
