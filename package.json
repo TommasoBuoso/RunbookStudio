@@ -15,7 +15,8 @@
     "lint:rust": "cargo clippy --locked --workspace --all-targets -- -A clippy::all -D clippy::correctness -D clippy::suspicious -A clippy::permissions_set_readonly_false",
     "test:unit": "bun test src/annotations.test.ts src/area-selection.test.ts src/editor-document.test.ts scripts/verify-plan.test.ts",
     "test": "bun run test:unit && cargo test --locked --workspace",
-    "verify": "bun run scripts/verify.ts"
+    "verify": "bun run scripts/verify.ts",
+    "verify:changed": "bun run scripts/verify.ts --changed"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

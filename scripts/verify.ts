@@ -1,5 +1,12 @@
 import { availableParallelism } from 'node:os';
-import { buildVerifyPlan, type VerifyPlan, type VerifyStep, type VerifyStepId } from './verify-plan';
+import {
+  buildVerifyPlan,
+  mergeChangedFileSources,
+  type VerifyMode,
+  type VerifyPlan,
+  type VerifyStep,
+  type VerifyStepId,
+} from './verify-plan';
 
 interface StepResult {
   step: VerifyStep;
@@ -7,6 +14,63 @@ interface StepResult {
   durationMs: number;
   stdout: string;
   stderr: string;
+}
+
+interface GitOutput {
+  exitCode: number;
+  stdout: string;
+}
+
+async function runGit(args: string[]): Promise<GitOutput> {
+  const proc = Bun.spawn(['git', ...args], {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  const [exitCode, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  return { exitCode, stdout };
+}
+
+function splitLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+async function resolveChangedFiles(): Promise<{ files: string[] | null; reason?: string }> {
+  const mergeBase = await runGit(['merge-base', 'main', 'HEAD']);
+  const baseCommit = mergeBase.stdout.trim();
+  if (mergeBase.exitCode !== 0 || baseCommit.length === 0) {
+    return {
+      files: null,
+      reason: 'Unable to resolve git merge-base with main',
+    };
+  }
+
+  const [committed, workingTree, untracked] = await Promise.all([
+    runGit(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', `${baseCommit}..HEAD`]),
+    runGit(['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', 'HEAD']),
+    runGit(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard']),
+  ]);
+
+  if (committed.exitCode !== 0 || workingTree.exitCode !== 0 || untracked.exitCode !== 0) {
+    return {
+      files: null,
+      reason: 'Unable to inspect git diff or working tree against main',
+    };
+  }
+
+  return {
+    files: mergeChangedFileSources({
+      committed: splitLines(committed.stdout),
+      workingTree: splitLines(workingTree.stdout),
+      untracked: splitLines(untracked.stdout),
+    }),
+  };
+}
+
+function parseMode(argv: string[]): VerifyMode {
+  return argv.includes('--changed') ? 'changed' : 'full';
 }
 
 function formatDuration(durationMs: number): string {
@@ -55,7 +119,7 @@ function printFailureOutput(result: StepResult): void {
 }
 
 function printSummary(plan: VerifyPlan, results: Map<VerifyStepId, StepResult>, totalMs: number): void {
-  const maxLabel = Math.max(...plan.steps.map((step) => step.label.length));
+  const maxLabel = plan.steps.length > 0 ? Math.max(...plan.steps.map((step) => step.label.length)) : 0;
   console.log('\nVerify summary:');
   for (const step of plan.steps) {
     const result = results.get(step.id);
@@ -90,7 +154,15 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
     }
   };
 
+  if (plan.fallbackReason) {
+    console.log(`[verify] fallback to full: ${plan.fallbackReason}`);
+  }
   console.log(`[verify] mode: ${plan.mode} (${plan.steps.length} steps)`);
+  if (plan.steps.length === 0) {
+    console.log('[verify] no impacted verification steps');
+    printSummary(plan, results, performance.now() - totalStart);
+    return 0;
+  }
   scheduleReady();
 
   while (running.size > 0) {
@@ -133,5 +205,18 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
   return 0;
 }
 
-const exitCode = await executeVerifyPlan(buildVerifyPlan());
+const requestedMode = parseMode(process.argv.slice(2));
+const plan =
+  requestedMode === 'changed'
+    ? await (async () => {
+        const { files, reason } = await resolveChangedFiles();
+        return buildVerifyPlan({
+          mode: 'changed',
+          changedFiles: files,
+          baseUnavailableReason: reason,
+        });
+      })()
+    : buildVerifyPlan({ mode: 'full' });
+
+const exitCode = await executeVerifyPlan(plan);
 process.exit(exitCode);
