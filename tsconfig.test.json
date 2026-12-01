@@ -3,6 +3,6 @@
   "compilerOptions": {
     "types": ["bun"]
   },
-  "include": ["src/**/*.test.ts"],
+  "include": ["src/**/*.test.ts", "scripts/verify.ts", "scripts/verify-plan.ts", "scripts/verify-plan.test.ts"],
   "exclude": []
 }
