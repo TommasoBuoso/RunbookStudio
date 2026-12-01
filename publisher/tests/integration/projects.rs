@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use runbook_publisher::{Archive, Block, Document, Paragraph, Text};
 use serde_json::{json, Value};
 use std::{
@@ -798,7 +798,7 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
     if std::env::var_os("RUNBOOK_PROJECT_GATE_CHILD").is_none() {
         for action in ["publish", "withdraw"] {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "publication_excludes_application_mutations_and_consumes_captured_not_live_artifacts", "--nocapture"])
+                .args(["--exact", "projects::publication_excludes_application_mutations_and_consumes_captured_not_live_artifacts", "--nocapture"])
                 .env("RUNBOOK_PROJECT_GATE_CHILD", action).output().unwrap();
             assert!(
                 output.status.success(),
@@ -1191,7 +1191,7 @@ fn withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_
         opened.retry_publication().unwrap();
         let before = tree(root.path());
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_on_reopen", "--nocapture"])
+            .args(["--exact", "projects::withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_on_reopen", "--nocapture"])
             .env("RUNBOOK_WITHDRAWAL_CHILD", root.path()).env(variable, boundary).output().unwrap();
         assert_eq!(
             child.status.success(),
@@ -1335,7 +1335,7 @@ fn interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery",
+                "projects::interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery",
                 "--nocapture",
             ])
             .env("RUNBOOK_REPUBLISH_WITHDRAWN_CHILD", root.path())
@@ -1777,7 +1777,7 @@ fn archive_lock_excludes_concurrent_local_processes_and_releases_on_exit() {
         command
             .args([
                 "--exact",
-                "archive_lock_excludes_concurrent_local_processes_and_releases_on_exit",
+                "projects::archive_lock_excludes_concurrent_local_processes_and_releases_on_exit",
                 "--nocapture",
             ])
             .env("RUNBOOK_ARCHIVE_LOCK_ROLE", role)

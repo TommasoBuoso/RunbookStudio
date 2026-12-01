@@ -1,4 +1,3 @@
-#![cfg(windows)]
 use runbook_publisher::Archive;
 use std::{fs, os::windows::fs::OpenOptionsExt};
 
