@@ -74,7 +74,7 @@ test('buildVerifyPlan is pure and returns independent copies with valid dependen
 test('changed mode runs only frontend lane steps for frontend-only changes', () => {
   const plan = buildVerifyPlan({
     mode: 'changed',
-    changedFiles: ['src/App.svelte', 'tests/ui/projects.spec.ts', 'vite.config.ts'],
+    changedFiles: ['src/App.svelte', 'src/annotations.test.ts', 'vite.config.ts'],
   });
 
   expect(plan.mode).toBe('changed');
@@ -82,6 +82,34 @@ test('changed mode runs only frontend lane steps for frontend-only changes', () 
   expect(plan.steps.map((step) => step.id)).toEqual(['lint:comments', 'test:unit', 'build']);
   for (const step of plan.steps) {
     expect(step.dependsOn).toEqual([]);
+  }
+});
+
+test('changed mode runs frontend and UI steps when UI tests or Playwright config change', () => {
+  for (const changedFiles of [
+    ['tests/ui/projects.spec.ts'],
+    ['playwright.config.ts'],
+    ['src/App.svelte', 'tests/ui/projects.spec.ts'],
+  ]) {
+    const plan = buildVerifyPlan({
+      mode: 'changed',
+      changedFiles,
+    });
+
+    expect(plan.mode).toBe('changed');
+    expect(plan.fallbackReason).toBeUndefined();
+    expect(plan.steps.map((step) => step.id)).toEqual([
+      'lint:comments',
+      'test:unit',
+      'build',
+      'build:examples',
+      'test:ui',
+    ]);
+    expect(stepById(plan.steps, 'lint:comments').dependsOn).toEqual([]);
+    expect(stepById(plan.steps, 'test:unit').dependsOn).toEqual([]);
+    expect(stepById(plan.steps, 'build').dependsOn).toEqual([]);
+    expect(stepById(plan.steps, 'build:examples').dependsOn).toEqual([]);
+    expect(stepById(plan.steps, 'test:ui').dependsOn).toEqual(['build', 'build:examples']);
   }
 });
 
@@ -113,6 +141,8 @@ test('changed mode falls back to full verification with a reason for mixed, shar
     'package.json',
     'scripts/lint-comments.ts',
     'scripts/comment-baseline.json',
+    'scripts/verify.ts',
+    'scripts/verify-plan.ts',
     '.github/workflows/ci.yml',
   ]) {
     const plan = buildVerifyPlan({

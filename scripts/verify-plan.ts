@@ -25,7 +25,6 @@ export interface ChangedFileSources {
 
 export interface VerifyStep {
   id: VerifyStepId;
-  label: string;
   lane: VerifyLane;
   command: string[];
   dependsOn: VerifyStepId[];
@@ -41,49 +40,42 @@ function fullSteps(): VerifyStep[] {
   return [
     {
       id: 'lint:comments',
-      label: 'lint:comments',
       lane: 'frontend',
       command: ['bun', 'run', 'lint:comments'],
       dependsOn: [],
     },
     {
       id: 'test:unit',
-      label: 'test:unit',
       lane: 'frontend',
       command: ['bun', 'run', 'test:unit'],
       dependsOn: [],
     },
     {
       id: 'build',
-      label: 'build',
       lane: 'frontend',
       command: ['bun', 'run', 'build'],
       dependsOn: [],
     },
     {
       id: 'lint:rust',
-      label: 'lint:rust',
       lane: 'cargo',
       command: ['bun', 'run', 'lint:rust'],
       dependsOn: [],
     },
     {
       id: 'build:examples',
-      label: 'build:examples',
       lane: 'cargo',
-      command: ['cargo', 'build', '--locked', '-p', 'runbook-publisher', '--examples'],
+      command: ['bun', 'run', 'build:examples'],
       dependsOn: ['lint:rust'],
     },
     {
       id: 'test:rust',
-      label: 'test:rust',
       lane: 'cargo',
       command: ['cargo', 'test', '--locked', '--workspace'],
       dependsOn: ['build:examples'],
     },
     {
       id: 'test:ui',
-      label: 'test:ui',
       lane: 'ui',
       command: ['bun', './node_modules/@playwright/test/cli.js', 'test'],
       dependsOn: ['build', 'build:examples'],
@@ -96,13 +88,16 @@ function normalizePath(rawPath: string): string {
   return normalized.startsWith('./') ? normalized.slice(2) : normalized;
 }
 
+function normalizePaths(paths: readonly string[]): string[] {
+  return [...new Set(paths.map(normalizePath).filter((item) => item.length > 0))];
+}
+
 export function mergeChangedFileSources(sources: ChangedFileSources): string[] {
-  const combined = [
+  return normalizePaths([
     ...(sources.committed ?? []),
     ...(sources.workingTree ?? []),
     ...(sources.untracked ?? []),
-  ];
-  return [...new Set(combined.map(normalizePath).filter((item) => item.length > 0))];
+  ]);
 }
 
 function matchesFrontendFilter(path: string): boolean {
@@ -121,6 +116,10 @@ function matchesFrontendFilter(path: string): boolean {
   );
 }
 
+function matchesUiFilter(path: string): boolean {
+  return path.startsWith('tests/ui/') || /^playwright\.config\.[^/]+$/.test(path);
+}
+
 function matchesRustFilter(path: string): boolean {
   return (
     path.startsWith('publisher/') ||
@@ -132,9 +131,26 @@ function matchesRustFilter(path: string): boolean {
     path === 'package.json' ||
     path === 'scripts/lint-comments.ts' ||
     path === 'scripts/comment-baseline.json' ||
+    path === 'scripts/verify.ts' ||
+    path === 'scripts/verify-plan.ts' ||
     path.startsWith('.github/actions/') ||
     path === '.github/workflows/ci.yml'
   );
+}
+
+function frontendWithUiSteps(): VerifyStep[] {
+  const all = fullSteps();
+  const frontend = all.filter((step) => step.lane === 'frontend');
+  const buildExamples = all.find((step) => step.id === 'build:examples')!;
+  const testUi = all.find((step) => step.id === 'test:ui')!;
+  return [
+    ...frontend,
+    {
+      ...buildExamples,
+      dependsOn: [],
+    },
+    testUi,
+  ];
 }
 
 function rustOnlySteps(): VerifyStep[] {
@@ -177,7 +193,7 @@ export function buildVerifyPlan(input: VerifyPlanInput = {}): VerifyPlan {
     return fullFallback(input.baseUnavailableReason ?? 'Unable to resolve base branch main');
   }
 
-  const normalized = [...new Set(input.changedFiles.map(normalizePath).filter((item) => item.length > 0))];
+  const normalized = normalizePaths(input.changedFiles);
   if (normalized.length === 0) {
     return {
       mode: 'changed',
@@ -186,6 +202,7 @@ export function buildVerifyPlan(input: VerifyPlanInput = {}): VerifyPlan {
   }
 
   let hasFrontend = false;
+  let hasUi = false;
   let hasRust = false;
 
   for (const path of normalized) {
@@ -197,6 +214,9 @@ export function buildVerifyPlan(input: VerifyPlanInput = {}): VerifyPlan {
     }
     if (isFrontend) {
       hasFrontend = true;
+      if (matchesUiFilter(path)) {
+        hasUi = true;
+      }
     } else if (isRust) {
       hasRust = true;
     } else if (!isDocsOnlyPath(path)) {
@@ -206,6 +226,12 @@ export function buildVerifyPlan(input: VerifyPlanInput = {}): VerifyPlan {
 
   if (hasFrontend && hasRust) {
     return fullFallback('Changes span both frontend and Rust lanes');
+  }
+  if (hasUi) {
+    return {
+      mode: 'changed',
+      steps: frontendWithUiSteps(),
+    };
   }
   if (hasFrontend) {
     return {
