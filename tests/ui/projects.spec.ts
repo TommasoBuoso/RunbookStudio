@@ -1,10 +1,27 @@
 import { expect, test } from '@playwright/test';
 import { videoPixels } from '../media';
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { rm, readFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+async function runPublisherExample(name: string): Promise<string> {
+  const configuredTarget = process.env.CARGO_TARGET_DIR?.trim();
+  const targetDir = configuredTarget
+    ? resolve(configuredTarget)
+    : resolve(dirname(fileURLToPath(import.meta.url)), '../..', 'target');
+  const extension = process.platform === 'win32' ? '.exe' : '';
+  const binary = resolve(targetDir, 'debug', 'examples', `${name}${extension}`);
+  if (!existsSync(binary)) {
+    throw new Error(
+      `Prebuilt publisher example "${name}" not found at "${binary}". Build examples first with: cargo build --locked -p runbook-publisher --examples`,
+    );
+  }
+  const { stdout } = await promisify(execFile)(binary, [], { timeout: 90000 });
+  return stdout;
+}
 
 type Page = import('@playwright/test').Page;
 
@@ -962,8 +979,7 @@ test('command and warning controls insert between content, edit, reorder, undo a
 });
 
 test('published command copies offline in Edge and falls back to literal selection', async ({ page, context }) => {
-  const { stdout } = await promisify(execFile)('cargo', ['run', '--locked',
-    '--example', 'publish_sample'], { timeout: 90000 });
+  const stdout = await runPublisherExample('publish_sample');
   const catalog = stdout.trim();
   const temporary = dirname(dirname(catalog));
   expect(basename(temporary)).toMatch(/^runbook-sample-/);
@@ -1011,8 +1027,8 @@ test('published command copies offline in Edge and falls back to literal selecti
 });
 
 test('author imported and trimmed publication plays actual local MP4 offline in Edge', async ({ page, context }) => {
-  const { stdout } = await promisify(execFile)('cargo', ['run', '--locked',
-    '--example', 'video_sample'], { timeout: 90000 });
+  test.slow();
+  const stdout = await runPublisherExample('video_sample');
   const { html, root } = JSON.parse(stdout);
   expect(basename(root)).toMatch(/^runbook-video-/);
   try {
@@ -1050,8 +1066,7 @@ test('author imported and trimmed publication plays actual local MP4 offline in 
 });
 
 test('published choices and distinct error paths are explicit offline reader links in Edge', async ({ page, context }) => {
-  const { stdout } = await promisify(execFile)('cargo', ['run', '--locked',
-    '--example', 'publish_sample'], { timeout: 90000 });
+  const stdout = await runPublisherExample('publish_sample');
   const catalog = stdout.trim();
   const temporary = dirname(dirname(catalog));
   expect(basename(temporary)).toMatch(/^runbook-sample-/);
