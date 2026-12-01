@@ -92,25 +92,56 @@ impl Default for PreviewMediaCache {
     }
 }
 
+const ARCHIVE_BUSY_ERROR: &str = "Operazione in corso: archivio temporaneamente in sola lettura";
 static ACTIVE: std::sync::Mutex<Option<HashSet<PathBuf>>> = std::sync::Mutex::new(None);
-struct ArchiveOperation(PathBuf);
-impl ArchiveOperation {
-    fn begin(root: &Path) -> Result<Self> {
-        let root = fs::canonicalize(checked_existing(root).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-        let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
-        if !active.get_or_insert_with(HashSet::new).insert(root.clone()) {
-            return Err("Operazione in corso: archivio temporaneamente in sola lettura".into());
-        }
-        Ok(Self(root))
-    }
-}
-impl Drop for ArchiveOperation {
+struct ActiveGuard(PathBuf);
+impl Drop for ActiveGuard {
     fn drop(&mut self) {
         if let Ok(mut active) = ACTIVE.lock() {
             if let Some(active) = active.as_mut() {
                 active.remove(&self.0);
             }
+        }
+    }
+}
+
+struct ArchiveOperation {
+    _file: fs::File,
+    _active: ActiveGuard,
+}
+impl ArchiveOperation {
+    fn begin(root: &Path) -> Result<Self> {
+        let root = fs::canonicalize(checked_existing(root).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let active = {
+            let mut active = ACTIVE.lock().map_err(|e| e.to_string())?;
+            if !active.get_or_insert_with(HashSet::new).insert(root.clone()) {
+                return Err(ARCHIVE_BUSY_ERROR.into());
+            }
+            ActiveGuard(root.clone())
+        };
+        let lock_path = local_state_path(&root, "lock").map_err(|e| e.to_string())?;
+        match fs::symlink_metadata(&lock_path) {
+            Ok(_) => {
+                checked_existing(&lock_path).map_err(|e| e.to_string())?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| e.to_string())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self {
+                _file: file,
+                _active: active,
+            }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(ARCHIVE_BUSY_ERROR.into()),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
         }
     }
 }

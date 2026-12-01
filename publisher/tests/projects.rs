@@ -1724,3 +1724,150 @@ fn publication_status_detects_live_metadata_and_snapshot_tampering() {
         .unwrap()
         .verified);
 }
+
+#[test]
+fn archive_lock_excludes_concurrent_local_processes_and_releases_on_exit() {
+    use std::io::{Read, Write};
+
+    #[cfg(windows)]
+    const STATE_VAR: &str = "LOCALAPPDATA";
+    #[cfg(not(windows))]
+    const STATE_VAR: &str = "XDG_STATE_HOME";
+
+    if let Ok(role) = std::env::var("RUNBOOK_ARCHIVE_LOCK_ROLE") {
+        let root = std::path::PathBuf::from(std::env::var_os("RUNBOOK_ARCHIVE_LOCK_ROOT").unwrap());
+        let project_id = std::env::var("RUNBOOK_ARCHIVE_LOCK_PROJECT").unwrap();
+        match role.as_str() {
+            "holder" | "verify_release" => {
+                let archive = Archive::open(&root).unwrap();
+                let mut opened = archive.open_project(&project_id).unwrap();
+                let mut edited = opened.project().clone();
+                edited.title = if role == "holder" {
+                    "Salvato dal processo holder".into()
+                } else {
+                    "Salvato dopo rilascio lock".into()
+                };
+                opened.save(edited).unwrap();
+            }
+            "contender" => {
+                for candidate in [root.clone(), root.join(".")] {
+                    let error = match Archive::open(&candidate) {
+                        Ok(_) => panic!("second local process must not open archive while locked"),
+                        Err(error) => error,
+                    };
+                    assert_eq!(
+                        error,
+                        "Operazione in corso: archivio temporaneamente in sola lettura"
+                    );
+                }
+            }
+            other => panic!("unexpected role: {other}"),
+        }
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let state_dir = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let opened = archive.create().unwrap();
+    let project_id = opened.project().id.clone();
+
+    let child = |role: &str| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "archive_lock_excludes_concurrent_local_processes_and_releases_on_exit",
+                "--nocapture",
+            ])
+            .env("RUNBOOK_ARCHIVE_LOCK_ROLE", role)
+            .env("RUNBOOK_ARCHIVE_LOCK_ROOT", root.path())
+            .env("RUNBOOK_ARCHIVE_LOCK_PROJECT", &project_id)
+            .env(STATE_VAR, state_dir.path());
+        command
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut holder = child("holder")
+        .env("RUNBOOK_SAVE_TEST_GATE", listener.local_addr().unwrap().to_string())
+        .spawn()
+        .unwrap();
+
+    let (mut gate, _) = listener.accept().unwrap();
+    let mut ready = [0; 5];
+    gate.read_exact(&mut ready).unwrap();
+
+    let lock_dir = state_dir.path().join("runbook-publisher");
+    let lock_files: Vec<String> = fs::read_dir(&lock_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".lock"))
+        .collect();
+    assert_eq!(lock_files.len(), 1, "expected a single OS state lock file");
+    let hash_part = lock_files[0].strip_suffix(".lock").unwrap();
+    assert_eq!(hash_part.len(), 16);
+    assert!(hash_part.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let mut stack = vec![root.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                assert_ne!(
+                    path.extension().and_then(|ext| ext.to_str()),
+                    Some("lock"),
+                    "no lock file may be created inside the archive directory: {}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    let contender = child("contender").output().unwrap();
+    let _ = gate.write_all(b"x");
+    let holder_status = holder.wait().unwrap();
+
+    assert!(
+        holder_status.success(),
+        "holder process failed with status {holder_status}"
+    );
+    assert!(
+        contender.status.success(),
+        "contender check failed: {} {}",
+        String::from_utf8_lossy(&contender.stdout),
+        String::from_utf8_lossy(&contender.stderr)
+    );
+
+    let after_release = child("verify_release").output().unwrap();
+    assert!(
+        after_release.status.success(),
+        "archive must be lockable again after holder exits: {} {}",
+        String::from_utf8_lossy(&after_release.stdout),
+        String::from_utf8_lossy(&after_release.stderr)
+    );
+
+    let kill_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut killed_holder = child("holder")
+        .env(
+            "RUNBOOK_SAVE_TEST_GATE",
+            kill_listener.local_addr().unwrap().to_string(),
+        )
+        .spawn()
+        .unwrap();
+
+    let (mut kill_gate, _) = kill_listener.accept().unwrap();
+    let mut kill_ready = [0; 5];
+    kill_gate.read_exact(&mut kill_ready).unwrap();
+    killed_holder.kill().unwrap();
+    let _ = killed_holder.wait().unwrap();
+
+    let after_kill = child("verify_release").output().unwrap();
+    assert!(
+        after_kill.status.success(),
+        "archive must be lockable again after holder is killed: {} {}",
+        String::from_utf8_lossy(&after_kill.stdout),
+        String::from_utf8_lossy(&after_kill.stderr)
+    );
+}

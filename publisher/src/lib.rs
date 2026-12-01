@@ -1043,9 +1043,9 @@ struct Operation {
     withdrawal: bool,
 }
 
-fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn local_state_path(target: &Path, extension: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in catalog.to_string_lossy().as_bytes() {
+    for byte in target.to_string_lossy().as_bytes() {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
     }
     #[cfg(windows)]
@@ -1057,7 +1057,11 @@ fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let dir = PathBuf::from(home).join("runbook-publisher");
     fs::create_dir_all(&dir)?;
     checked_existing(&dir)?;
-    Ok(dir.join(format!("{hash:016x}.json")))
+    Ok(dir.join(format!("{hash:016x}.{extension}")))
+}
+
+fn journal_path(catalog: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    local_state_path(catalog, "json")
 }
 
 pub fn recover_catalog(catalog: &Path) -> Result<(), String> {
