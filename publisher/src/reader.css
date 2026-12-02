@@ -14,6 +14,8 @@ body > h1, body > header > h1 { margin-top: 0; padding-right: 3.5rem; overflow-w
 :focus-visible { outline: 3px solid #a44b00; outline-offset: 3px; }
 figure { margin: 1rem 0; }
 figcaption { font-size: .95rem; }
+.preview-media-slot { min-height: 4rem; display: flex; align-items: center; justify-content: center; border: 1px dashed #889; background: #f5f7fa; color: #334; padding: 1rem; }
+.preview-media-error { border: 2px solid #900; background: #fff0f0; color: #600; padding: .75rem 1rem; }
 table { border-collapse: collapse; width: 100%; table-layout: fixed; }
 th, td { border: 1px solid #bbc; padding: .5rem; overflow-wrap: anywhere; text-align: left; }
 html[data-theme="dark"] { color-scheme: dark; background: #000; }
@@ -22,5 +24,7 @@ html[data-theme="dark"] a { color: #8cc8ff; }
 html[data-theme="dark"] section, html[data-theme="dark"] th, html[data-theme="dark"] td { border-color: #777; }
 html[data-theme="dark"] pre { background: #181818; }
 html[data-theme="dark"] .warning { border-color: #ffd166; background: #000; color: #fff; }
+html[data-theme="dark"] .preview-media-slot { border-color: #777; background: #181818; color: #ccc; }
+html[data-theme="dark"] .preview-media-error { border-color: #ff8a8a; background: #260000; color: #ffd4d4; }
 html[data-theme="dark"] button, html[data-theme="dark"] input { color: #fff; background: #000; border: 1px solid #fff; accent-color: #fff; }
 html[data-theme="dark"] :focus-visible { outline-color: #ffb36b; }

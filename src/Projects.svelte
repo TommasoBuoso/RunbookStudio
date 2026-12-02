@@ -2,7 +2,7 @@
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { Area } from './area-selection';
-  import type { ArchiveView, Project, ProjectSummary, Document, Block, PublicationStatus, Target, GuideOption } from './projects';
+  import type { ArchiveView, Project, ProjectSummary, Document, Block, ImageEdit, PublicationStatus, Target, GuideOption } from './projects';
   import RichText from './RichText.svelte';
   import type { EditorAction } from './editor-actions';
   import PathTarget from './PathTarget.svelte';
@@ -385,17 +385,47 @@
   let preview = $state('');
   let inlineImages = $state<Record<string, string>>({});
   const inlineImageRequests = new Map<string, Promise<void>>();
+  const previewBlobUrls = new Set<string>();
+  let previewLoadGeneration = 0;
+  let previewProjectSnapshot: Project | null = null;
+  let previewInitializedSession = -1;
+  let lightbox = $state<{ url: string; alt: string } | null>(null);
+  let lightboxDialog = $state<HTMLDialogElement>();
+  function bytesToPngBlobUrl(payload: ArrayBuffer | Uint8Array): string | null {
+    const bytes = payload instanceof Uint8Array ? payload : payload instanceof ArrayBuffer ? new Uint8Array(payload) : null;
+    if (!bytes || bytes.byteLength === 0) return null;
+    return URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
+  }
+  function closeLightbox() {
+    lightbox = null;
+    if (lightboxDialog?.open) lightboxDialog.close();
+  }
+  function openLightbox(url: string, alt: string) {
+    lightbox = { url, alt };
+    queueMicrotask(() => {
+      if (lightboxDialog && !lightboxDialog.open) lightboxDialog.showModal();
+    });
+  }
+  function revokePreviewBlobUrls() {
+    for (const url of previewBlobUrls) URL.revokeObjectURL(url);
+    previewBlobUrls.clear();
+    closeLightbox();
+  }
   function inlineImageKey(projectId: string, block: Extract<Block, { type: 'image' | 'editedimage' }>) {
     return JSON.stringify([projectId, block.path, block.type === 'editedimage' ? block.edit : null]);
   }
   function clearInlineImages() {
+    for (const url of Object.values(inlineImages)) URL.revokeObjectURL(url);
     inlineImages = {};
     inlineImageRequests.clear();
   }
   function invalidateInlineImage(path: string) {
-    inlineImages = Object.fromEntries(
-      Object.entries(inlineImages).filter(([key]) => JSON.parse(key)[1] !== path),
-    );
+    const next: Record<string, string> = {};
+    for (const [key, url] of Object.entries(inlineImages)) {
+      if (JSON.parse(key)[1] === path) URL.revokeObjectURL(url);
+      else next[key] = url;
+    }
+    inlineImages = next;
     for (const key of [...inlineImageRequests.keys()]) {
       if (JSON.parse(key)[1] === path) inlineImageRequests.delete(key);
     }
@@ -404,7 +434,13 @@
     projectSession++;
     publicationReady = false;
     clearInlineImages();
+    previewLoadGeneration++;
+    revokePreviewBlobUrls();
   }
+  $effect(() => () => {
+    clearInlineImages();
+    revokePreviewBlobUrls();
+  });
   $effect(() => {
     const currentProject = project;
     const currentStep = step;
@@ -416,10 +452,16 @@
       const key = inlineImageKey(projectId, block);
       if (inlineImages[key] || inlineImageRequests.has(key)) continue;
       const edit = block.type === 'editedimage' ? $state.snapshot(block.edit) : null;
-      const request = invoke<string>('project_preview_image', { projectId, path: block.path, edit })
-        .then(source => {
-          if (session === projectSession && inlineImageRequests.get(key) === request && project?.id === projectId && source.startsWith('data:image/png;base64,')) {
-            inlineImages = { ...inlineImages, [key]: source };
+      const request = invoke<ArrayBuffer>('project_preview_image', { projectId, path: block.path, edit })
+        .then(payload => {
+          const url = bytesToPngBlobUrl(payload);
+          if (!url) return;
+          if (session === projectSession && inlineImageRequests.get(key) === request && project?.id === projectId) {
+            const previous = inlineImages[key];
+            if (previous) URL.revokeObjectURL(previous);
+            inlineImages = { ...inlineImages, [key]: url };
+          } else {
+            URL.revokeObjectURL(url);
           }
         })
         .catch(() => {})
@@ -639,9 +681,77 @@
     return rect.height > 0;
   }
 
+  async function loadPreviewImage(
+    figure: HTMLElement,
+    projectId: string,
+    path: string,
+    edit: ImageEdit | null,
+    alt: string,
+    generation: number,
+  ) {
+    try {
+      const payload = await invoke<ArrayBuffer>('project_preview_image', { projectId, path, edit });
+      const url = bytesToPngBlobUrl(payload);
+      if (!url) throw new Error('Immagine PNG non valida');
+      if (generation !== previewLoadGeneration || !figure.isConnected) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      previewBlobUrls.add(url);
+      const doc = figure.ownerDocument;
+      const link = doc.createElement('a');
+      link.href = url;
+      const img = doc.createElement('img');
+      img.src = url;
+      img.alt = alt;
+      link.append(img);
+      const slot = figure.querySelector('.preview-media-slot');
+      if (slot) slot.replaceWith(link);
+      else figure.prepend(link);
+      figure.dataset.mediaState = 'loaded';
+    } catch (cause) {
+      if (generation !== previewLoadGeneration || !figure.isConnected) return;
+      const doc = figure.ownerDocument;
+      const alert = doc.createElement('div');
+      alert.className = 'preview-media-error';
+      alert.setAttribute('role', 'alert');
+      alert.textContent = `Immagine non disponibile: ${String(cause)}`;
+      const slot = figure.querySelector('.preview-media-slot');
+      if (slot) slot.replaceWith(alert);
+      else figure.prepend(alert);
+      figure.dataset.mediaState = 'error';
+    }
+  }
+
+  function hydratePreviewImages(doc: globalThis.Document, generation: number) {
+    const snapshot = previewProjectSnapshot;
+    if (!snapshot) return;
+    doc.addEventListener('click', event => {
+      const target = event.target as HTMLElement | null;
+      const link = target?.closest?.('figure[data-preview-media="image"] a[href^="blob:"]') as HTMLAnchorElement | null;
+      if (!link) return;
+      event.preventDefault();
+      const img = link.querySelector('img');
+      openLightbox(link.href, img?.alt ?? '');
+    });
+    const figures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="image"]');
+    for (const figure of figures) {
+      const stepIndex = Number(figure.dataset.stepIndex);
+      const blockIndex = Number(figure.dataset.blockIndex);
+      const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
+      if (!block || (block.type !== 'image' && block.type !== 'editedimage')) continue;
+      const edit = block.type === 'editedimage' ? block.edit : null;
+      void loadPreviewImage(figure, snapshot.id, block.path, edit, block.alt, generation);
+    }
+  }
+
   function onPreviewLoad() {
+    const generation = ++previewLoadGeneration;
+    revokePreviewBlobUrls();
     applyPreviewTheme();
+    const doc = frame?.contentDocument;
     const win = frame?.contentWindow;
+    if (doc) hydratePreviewImages(doc, generation);
     if (!win) return;
     if (selected && scrolledPreviewStep !== selected) {
       if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
@@ -663,6 +773,7 @@
         try {
           const html = await invoke<string>('preview_project', { project: value });
           if (sequence === previewSequence) {
+            previewProjectSnapshot = value;
             if (preview !== html) {
               if (scrolledPreviewStep === selected && frame?.contentWindow) {
                 savedPreviewScroll = frame.contentWindow.scrollY;
@@ -671,7 +782,7 @@
             }
             previewError = '';
           }
-        } catch (cause) { if (sequence === previewSequence) { preview = ''; previewError = String(cause); } }
+        } catch (cause) { if (sequence === previewSequence) { preview = ''; previewProjectSnapshot = null; previewError = String(cause); } }
       }
     } finally { previewRunning = false; }
   }
@@ -690,6 +801,10 @@
       scrolledPreviewStep = '';
       savedPreviewScroll = 0;
       preview = '';
+      previewProjectSnapshot = null;
+      previewInitializedSession = -1;
+      previewLoadGeneration++;
+      revokePreviewBlobUrls();
       return;
     }
     const id = project.id;
@@ -698,6 +813,7 @@
     const authors = $state.snapshot(project.authors);
     const maintainer = project.maintainer;
     const steps = $state.snapshot(project.steps);
+    const session = untrack(() => projectSession);
     const value: Project = untrack(() => ({
       ...$state.snapshot(project!),
       id,
@@ -709,6 +825,12 @@
     }));
     const sequence = ++previewSequence;
     pendingPreview = undefined;
+    if (previewInitializedSession !== session) {
+      previewInitializedSession = session;
+      pendingPreview = { value, sequence };
+      void runPreview();
+      return () => { ++previewSequence; };
+    }
     const refresh = setTimeout(() => {
       pendingPreview = { value, sequence };
       void runPreview();
@@ -1263,6 +1385,15 @@
   </fieldset>
   {#if captureRunning}<p role="status">Cattura in corso… Esc annulla la selezione area.</p>{/if}
 </dialog>
+<dialog class="preview-lightbox" aria-label="Immagine ingrandita" bind:this={lightboxDialog} onclose={() => { lightbox = null; }}>
+  {#if lightbox}
+    <div class="preview-lightbox-header">
+      <span>{lightbox.alt || 'Immagine ingrandita'}</span>
+      <button type="button" onclick={closeLightbox}>Chiudi</button>
+    </div>
+    <img src={lightbox.url} alt={lightbox.alt} />
+  {/if}
+</dialog>
 <input type="file" accept="video/mp4,.mp4" hidden bind:this={videoInput} onchange={event => { void importVideo(event.currentTarget.files?.[0], videoTarget); videoTarget = null; }} />
 <input type="file" accept="image/png,.png" hidden bind:this={imageInput} onchange={event => { void importImage(event.currentTarget.files?.[0], imageTarget); imageTarget = null; }} />
 
@@ -1271,6 +1402,9 @@
   .verification-status { min-height: 1.5rem; margin: .25rem 0; }
   .verification-status p { margin: 0; line-height: 1.5rem; }
   .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
+  .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: 1rem; background: var(--surface); color: var(--text); }
+  .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
+  .preview-lightbox img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; }
   .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
   .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
   .panels { display: grid; overflow-x: auto; }

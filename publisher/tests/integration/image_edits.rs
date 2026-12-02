@@ -73,8 +73,12 @@ fn unbound_legacy_annotation_cache_requires_explicit_reapply_without_overwriting
     fs::write(&source, serde_json::to_vec(&legacy).unwrap()).unwrap();
     opened = archive.open_project(&opened.project().id).unwrap();
     let before = fs::read(&source).unwrap();
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &opened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    assert!(opened.preview(opened.project()).is_ok());
     assert!(opened
-        .preview(opened.project())
+        .preview_image(block_path, Some(block_edit))
         .unwrap_err()
         .contains("Riapplicare"));
     assert!(opened
@@ -90,11 +94,12 @@ fn unbound_legacy_annotation_cache_requires_explicit_reapply_without_overwriting
     opened
         .save(serde_json::from_value(reapplied).unwrap())
         .unwrap();
-    assert!(archive
-        .open_project(&opened.project().id)
-        .unwrap()
-        .preview(opened.project())
-        .is_ok());
+    let reopened = archive.open_project(&opened.project().id).unwrap();
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &reopened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    assert!(reopened.preview(reopened.project()).is_ok());
+    assert!(reopened.preview_image(block_path, Some(block_edit)).is_ok());
 }
 
 #[test]
@@ -139,9 +144,13 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
     ] {
         let mut stale = valid.clone();
         *stale.pointer_mut(pointer).unwrap() = value;
-        let candidate = serde_json::from_value(stale.clone()).unwrap();
+        let candidate: runbook_publisher::Project = serde_json::from_value(stale.clone()).unwrap();
+        let Block::Editedimage { path: block_path, edit: block_edit, .. } = &candidate.steps[0].blocks[0] else {
+            panic!("missing edited image");
+        };
+        assert!(opened.preview(&candidate).is_ok());
         assert!(opened
-            .preview(&candidate)
+            .preview_image(block_path, Some(block_edit))
             .unwrap_err()
             .contains("Riapplicare"));
         assert!(opened.save(candidate).unwrap_err().contains("Riapplicare"));
@@ -174,17 +183,11 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         .unwrap();
     opened = archive.open_project(&opened.project().id).unwrap();
     let preview = opened.preview(opened.project()).unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(
-            preview
-                .split("src=\"data:image/png;base64,")
-                .nth(1)
-                .unwrap()
-                .split('"')
-                .next()
-                .unwrap(),
-        )
-        .unwrap();
+    assert!(!preview.contains("data:image/png"));
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &opened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    let bytes = opened.preview_image(block_path, Some(block_edit)).unwrap();
     assert_eq!(decoded(&bytes).3, [0, 0, 255, 224, 32, 32]);
     assert!(
         opened
@@ -206,18 +209,12 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         .unwrap();
     opened = archive.open_project(&opened.project().id).unwrap();
     let preview = opened.preview(opened.project()).unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(
-            preview
-                .split("src=\"data:image/png;base64,")
-                .nth(1)
-                .unwrap()
-                .split('"')
-                .next()
-                .unwrap(),
-        )
-        .unwrap();
-    assert_eq!(decoded(&bytes).3, [0, 0, 255, 0, 0, 255]);
+    assert!(!preview.contains("data:image/png"));
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &opened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    let bytes = opened.preview_image(block_path, Some(block_edit)).unwrap();
+    assert_eq!(decoded(&bytes).3, [0, 0, 255, 255, 0, 0, 255, 255]);
     assert!(
         opened
             .confirm_and_publish("collega", "2026-06-01", true)
@@ -229,7 +226,7 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
         .join("versions/r4-v2/risorse/immagine-0-0.png");
-    assert_eq!(fs::read(cleared).unwrap(), bytes);
+    assert_eq!(decoded(&fs::read(cleared).unwrap()).3, [0, 0, 255, 0, 0, 255]);
 }
 
 #[test]
@@ -339,8 +336,14 @@ fn hostile_objects_and_layers_cannot_enter_preview_or_publication() {
         } else {
             *p.pointer_mut(pointer).unwrap() = value;
         }
-        if let Ok(p) = serde_json::from_value(p) {
-            assert!(opened.preview(&p).is_err(), "accepted {pointer}");
+        if let Ok(p) = serde_json::from_value::<runbook_publisher::Project>(p) {
+            let Block::Editedimage { path: block_path, edit: block_edit, .. } = &p.steps[0].blocks[0] else {
+                panic!("missing edited image");
+            };
+            assert!(
+                opened.preview(&p).is_err() || opened.preview_image(block_path, Some(block_edit)).is_err(),
+                "accepted {pointer}"
+            );
         }
     }
     let source = root.path().join("progetti").join(&opened.project().id);
@@ -365,7 +368,11 @@ fn hostile_objects_and_layers_cannot_enter_preview_or_publication() {
         late_animation,
     ] {
         fs::write(source.join(&layer), bad).unwrap();
-        assert!(opened.preview(opened.project()).is_err());
+        let Block::Editedimage { path: block_path, edit: block_edit, .. } = &opened.project().steps[0].blocks[0] else {
+            panic!("missing edited image");
+        };
+        assert!(opened.preview(opened.project()).is_ok());
+        assert!(opened.preview_image(block_path, Some(block_edit)).is_err());
         assert!(!opened.readiness("collega", "2026-06-01").is_empty());
         assert!(opened
             .confirm_and_publish("collega", "2026-06-01", true)
@@ -388,7 +395,10 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
     opened.save(serde_json::from_value(p).unwrap()).unwrap();
     let source = root.path().join("progetti").join(&opened.project().id);
     let annotation = fs::read(source.join(&layer)).unwrap();
-    let expected_preview = opened.preview(opened.project()).unwrap();
+    let Block::Editedimage { edit: original_edit, .. } = &opened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    let expected_preview = opened.preview_image(&path, Some(original_edit)).unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     fs::write(&catalog, b"blocked destination").unwrap();
     let failed = opened
@@ -450,7 +460,7 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
         fs::read(source.join(edit.layer.as_ref().unwrap())).unwrap(),
         annotation
     );
-    assert_eq!(opened.preview(opened.project()).unwrap(), expected_preview);
+    assert_eq!(opened.preview_image(restored, Some(edit)).unwrap(), expected_preview);
     assert_eq!(
         fs::read(published.join("risorse/immagine-0-0.png")).unwrap(),
         before
@@ -522,16 +532,11 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
         p["steps"]
     );
     let preview = opened.preview(opened.project()).unwrap();
-    let data = preview
-        .split("src=\"data:image/png;base64,")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap();
-    let composed = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .unwrap();
+    assert!(!preview.contains("data:image/png"));
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &opened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    let composed = opened.preview_image(block_path, Some(block_edit)).unwrap();
     assert_eq!(
         decoded(&composed),
         (

@@ -75,7 +75,7 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
 }
 
 struct PreviewMediaCache {
-    images: BoundedCache<ImageCacheKey, String>,
+    images: BoundedCache<ImageCacheKey, Vec<u8>>,
     videos: BoundedCache<VideoCacheKey, String>,
     #[cfg(test)]
     stats: PreviewCacheStats,
@@ -628,8 +628,7 @@ impl OpenProject {
             .unwrap_or_default()
     }
 
-    pub fn preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<String> {
-        use base64::Engine;
+    pub fn preview_image(&self, path: &str, edit: Option<&ImageEdit>) -> Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         if !valid_asset(path, ".png") {
             return Err("Percorso immagine non sicuro".into());
@@ -667,20 +666,21 @@ impl OpenProject {
                 return Ok(cached);
             }
         }
-        let bytes = images::compose(&original, edit, layer.as_deref())?;
-        let data = format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        );
+        let bytes = if edit.is_some_and(ImageEdit::has_modifications) {
+            images::compose(&original, edit, layer.as_deref())?
+        } else {
+            images::validate_png_structure(&original)?;
+            original
+        };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
             #[cfg(test)]
             {
                 cache.stats.image_misses += 1;
             }
-            cache.images.insert(key, data.clone());
+            cache.images.insert(key, bytes.clone());
         }
-        Ok(data)
+        Ok(bytes)
     }
 
     fn cached_preview_video(&self, block: &Block) -> Result<String> {
@@ -757,24 +757,14 @@ impl OpenProject {
     pub fn preview(&self, project: &Project) -> Result<String> {
         if project.id != self.project.id { return Err("Progetto anteprima diverso da quello aperto".into()); }
         let mut html = render_preview(project)?;
-        html = html.replace("default-src 'none'; style-src", "default-src 'none'; img-src data:; media-src data:; style-src");
-        for (s, step) in project.steps.iter().enumerate() {
-            for (b, block) in step.blocks.iter().enumerate() {
+        html = html.replace("default-src 'none'; style-src", "default-src 'none'; img-src blob:; media-src data:; style-src");
+        for step in &project.steps {
+            for block in &step.blocks {
                 if let Block::Video { path, .. } | Block::Editedvideo { path, .. } = block {
                     #[cfg(debug_assertions)]
                     test_gate("RUNBOOK_PREVIEW_TEST_GATE")?;
                     let data = self.cached_preview_video(block)?;
                     html = html.replace(&format!("src=\"{path}\""), &format!("src=\"{data}\""));
-                }
-                if let Block::Image { path, .. } | Block::Editedimage { path, .. } = block {
-                    let edit = match block {
-                        Block::Editedimage { edit, .. } => Some(edit),
-                        _ => None,
-                    };
-                    let data = self.preview_image(path, edit)?;
-                    let output = images::output_name(s, b);
-                    html = html.replace(&format!("src=\"{output}\""), &format!("src=\"{data}\""));
-                    html = html.replace(&format!("href=\"{output}\""), &format!("href=\"{data}\""));
                 }
             }
         }
@@ -1546,7 +1536,8 @@ mod tests {
         opened.save(project).unwrap();
         let opened = archive.open_project(&opened.project().id).unwrap();
 
-        let inline_uri = opened.preview_image(&path, None).unwrap();
+        let inline_bytes = opened.preview_image(&path, None).unwrap();
+        assert_eq!(inline_bytes, original_pixels);
         assert_eq!(
             opened.preview_cache_stats(),
             PreviewCacheStats {
@@ -1558,14 +1549,13 @@ mod tests {
         );
 
         let html = opened.preview(opened.project()).unwrap();
-        assert!(html.contains(&inline_uri));
-        assert_eq!(opened.preview_cache_stats().image_hits, 1);
+        assert!(!html.contains("data:image/png"));
+        assert!(html.contains("data-preview-media=\"image\""));
+        assert_eq!(opened.preview_cache_stats().image_hits, 0);
         assert_eq!(opened.preview_cache_stats().image_misses, 1);
 
-        let mut text_edited = opened.project().clone();
-        text_edited.title = "Titolo modificato".into();
-        opened.preview(&text_edited).unwrap();
-        assert_eq!(opened.preview_cache_stats().image_hits, 2);
+        assert_eq!(opened.preview_image(&path, None).unwrap(), inline_bytes);
+        assert_eq!(opened.preview_cache_stats().image_hits, 1);
         assert_eq!(opened.preview_cache_stats().image_misses, 1);
 
         let source_file = root
@@ -1573,9 +1563,10 @@ mod tests {
             .join("progetti")
             .join(&opened.project().id)
             .join(&path);
-        fs::write(&source_file, png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255])).unwrap();
-        opened.preview(opened.project()).unwrap();
-        assert_eq!(opened.preview_cache_stats().image_hits, 2);
+        let updated_pixels = png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]);
+        fs::write(&source_file, &updated_pixels).unwrap();
+        assert_eq!(opened.preview_image(&path, None).unwrap(), updated_pixels);
+        assert_eq!(opened.preview_cache_stats().image_hits, 1);
         assert_eq!(opened.preview_cache_stats().image_misses, 2);
 
         let masked_edit = ImageEdit {
@@ -1593,7 +1584,7 @@ mod tests {
         opened.preview_image(&path, Some(&masked_edit)).unwrap();
         assert_eq!(opened.preview_cache_stats().image_misses, 3);
         opened.preview_image(&path, Some(&masked_edit)).unwrap();
-        assert_eq!(opened.preview_cache_stats().image_hits, 3);
+        assert_eq!(opened.preview_cache_stats().image_hits, 2);
 
         let reopened = archive.open_project(&opened.project().id).unwrap();
         assert_eq!(reopened.preview_cache_stats(), PreviewCacheStats::default());

@@ -370,7 +370,18 @@ fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_ve
     let content = |html: &str| {
         html[html.find("<nav ").unwrap()..html.find("</main>").unwrap() + 7].to_owned()
     };
-    assert_eq!(content(&preview), content(&published));
+    let preview_content = content(&preview);
+    let published_content = content(&published);
+    assert!(preview_content.contains("data-preview-media=\"image\""));
+    assert!(!preview_content.contains("data:image/png"));
+    assert!(published_content.contains("src=\"risorse/immagine-0-1.png\""));
+    assert_eq!(
+        preview_content.replace(
+            "<figure data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"1\" data-media-path=\"risorse/schermata.png\" data-media-alt=\"Riquadro blu di esempio: cartella disponibile offline\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+            "<figure><a href=\"risorse/immagine-0-1.png\"><img src=\"risorse/immagine-0-1.png\" alt=\"Riquadro blu di esempio: cartella disponibile offline\"></a><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+        ),
+        published_content
+    );
     let before = tree(&publication);
     let previous_steps = opened.project().steps.clone();
     let mut edited = opened.project().clone();

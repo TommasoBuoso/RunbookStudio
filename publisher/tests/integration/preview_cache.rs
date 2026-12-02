@@ -1,4 +1,3 @@
-use base64::Engine;
 use runbook_publisher::{Archive, Block, ImageRect};
 use std::fs;
 
@@ -23,21 +22,12 @@ fn decoded(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, pixels)
 }
 
+#[cfg(windows)]
 fn extract_data_uri(html: &str, prefix: &str) -> String {
     let start = html.find(prefix).expect("missing data URI in preview HTML");
     let rest = &html[start..];
     let end = rest.find('"').expect("unterminated data URI attribute");
     rest[..end].to_string()
-}
-
-fn decode_png_uri(uri: &str) -> (u32, u32, Vec<u8>) {
-    let b64 = uri
-        .strip_prefix("data:image/png;base64,")
-        .expect("expected PNG data URI");
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .unwrap();
-    decoded(&bytes)
 }
 
 #[test]
@@ -81,14 +71,13 @@ fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
     opened.save(project).unwrap();
     let opened = archive.open_project(&opened.project().id).unwrap();
 
-    let inline_uri = opened.preview_image(&path, Some(&edit)).unwrap();
-    assert_eq!(decode_png_uri(&inline_uri).2, [0, 255, 0, 0, 0, 255]);
+    let inline_bytes: Vec<u8> = opened.preview_image(&path, Some(&edit)).unwrap();
+    assert_eq!(decoded(&inline_bytes).2, [0, 255, 0, 0, 0, 255]);
 
     let html_first = opened.preview(opened.project()).unwrap();
-    assert_eq!(
-        extract_data_uri(&html_first, "data:image/png;base64,"),
-        inline_uri
-    );
+    assert!(!html_first.contains("data:image/png"));
+    assert!(html_first.contains("img-src blob:"));
+    assert!(html_first.contains("data-preview-media=\"image\""));
 
     let mut text_edited = opened.project().clone();
     text_edited.title = "Seconda versione testuale".into();
@@ -96,16 +85,81 @@ fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
     let html_second = opened.preview(&text_edited).unwrap();
     assert!(html_second.contains("Seconda versione testuale"));
     assert!(html_second.contains("Titolo aggiornato"));
-    assert_eq!(
-        extract_data_uri(&html_second, "data:image/png;base64,"),
-        inline_uri
-    );
+    assert!(!html_second.contains("data:image/png"));
 
     let reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(
         reopened.preview_image(&path, Some(&edit)).unwrap(),
-        inline_uri
+        inline_bytes
     );
+}
+
+#[test]
+fn unmodified_image_preview_uses_fast_png_passthrough_while_publication_reencodes_clean_rgb() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut opened = archive.create().unwrap();
+
+    let mut rgba_png = png(2, 1, &[255, 0, 0, 128, 0, 0, 255, 255]);
+    rgba_png.extend_from_slice(b"ORIGINAL_TRAILING_BYTES");
+    let path = opened.import_image(&rgba_png).unwrap();
+
+    let mut project = opened.project().clone();
+    project.title = "Pass-through PNG".into();
+    project.authors = vec!["autore".into()];
+    project.maintainer = "autore".into();
+    project.steps[0].title = "Passaggio".into();
+    project.steps[0].expected = "Visibile".into();
+    project.steps[0].blocks = vec![Block::Image {
+        path: path.clone(),
+        alt: "Originale RGBA".into(),
+    }];
+    opened.save(project).unwrap();
+    let mut opened = archive.open_project(&opened.project().id).unwrap();
+
+    let preview_bytes = opened.preview_image(&path, None).unwrap();
+    assert_eq!(preview_bytes, rgba_png);
+
+    let status = opened
+        .confirm_and_publish("collega", "2026-06-01", true)
+        .unwrap();
+    assert!(status.published, "{:?}", status.error);
+    let published_png = fs::read(
+        root.path()
+            .join("pubblicato/catalogo/guides")
+            .join(&opened.project().id)
+            .join("versions/r2-v1/risorse/immagine-0-0.png"),
+    )
+    .unwrap();
+    assert_ne!(published_png, rgba_png);
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&published_png))
+        .read_info()
+        .unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+
+    let source_file = root
+        .path()
+        .join("progetti")
+        .join(&opened.project().id)
+        .join(&path);
+    let mut corrupt_idat = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    let idat = corrupt_idat.windows(4).position(|w| w == b"IDAT").unwrap();
+    corrupt_idat[idat + 4] ^= 0xFF;
+    fs::write(&source_file, &corrupt_idat).unwrap();
+
+    assert_eq!(opened.preview_image(&path, None).unwrap(), corrupt_idat);
+    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
+    assert!(opened
+        .confirm_and_publish("collega", "2026-06-01", true)
+        .is_err());
+
+    fs::write(&source_file, b"not a png").unwrap();
+    assert!(opened.preview(opened.project()).is_ok());
+    assert!(opened.preview_image(&path, None).is_err());
+
+    fs::remove_file(&source_file).unwrap();
+    assert!(opened.preview(opened.project()).is_ok());
+    assert!(opened.preview_image(&path, None).is_err());
 }
 
 #[test]
@@ -125,9 +179,8 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
     opened.save(project).unwrap();
     let opened = archive.open_project(&opened.project().id).unwrap();
 
-    let first_html = opened.preview(opened.project()).unwrap();
-    let first_uri = extract_data_uri(&first_html, "data:image/png;base64,");
-    assert_eq!(decode_png_uri(&first_uri).2, [255, 0, 0, 0, 0, 255]);
+    let first_bytes = opened.preview_image(&path, None).unwrap();
+    assert_eq!(first_bytes, original_pixels);
 
     let source_file = root
         .path()
@@ -137,10 +190,9 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
     let updated_pixels = png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]);
     fs::write(&source_file, &updated_pixels).unwrap();
 
-    let second_html = opened.preview(opened.project()).unwrap();
-    let second_uri = extract_data_uri(&second_html, "data:image/png;base64,");
-    assert_ne!(second_uri, first_uri);
-    assert_eq!(decode_png_uri(&second_uri).2, [10, 20, 30, 40, 50, 60]);
+    let second_bytes = opened.preview_image(&path, None).unwrap();
+    assert_ne!(second_bytes, first_bytes);
+    assert_eq!(second_bytes, updated_pixels);
 
     let masked_edit = runbook_publisher::ImageEdit {
         version: 1,
@@ -154,8 +206,8 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
             height: 1,
         }],
     };
-    let masked_uri = opened.preview_image(&path, Some(&masked_edit)).unwrap();
-    assert_eq!(decode_png_uri(&masked_uri).2, [0, 0, 0, 40, 50, 60]);
+    let masked_bytes = opened.preview_image(&path, Some(&masked_edit)).unwrap();
+    assert_eq!(decoded(&masked_bytes).2, [0, 0, 0, 40, 50, 60]);
 
     let mut edited_project = opened.project().clone();
     edited_project.steps[0].blocks[1] = Block::Editedimage {
@@ -164,10 +216,8 @@ fn modifying_source_image_or_annotations_invalidates_cache_immediately() {
         edit: masked_edit,
     };
     let third_html = opened.preview(&edited_project).unwrap();
-    assert_eq!(
-        extract_data_uri(&third_html, "data:image/png;base64,"),
-        masked_uri
-    );
+    assert!(!third_html.contains("data:image/png"));
+    assert!(third_html.contains("data-preview-media=\"image\""));
 }
 
 #[cfg(windows)]

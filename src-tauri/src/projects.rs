@@ -677,9 +677,9 @@ pub async fn project_preview_image(
     project_id: String,
     path: String,
     edit: Option<runbook_publisher::ImageEdit>,
-) -> Result<String, String> {
+) -> Result<tauri::ipc::Response, String> {
     controller(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Projects>();
         let opened = {
             let session = state.0.lock().map_err(|e| e.to_string())?;
@@ -692,7 +692,8 @@ pub async fn project_preview_image(
         opened.preview_image(&path, edit.as_ref())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
