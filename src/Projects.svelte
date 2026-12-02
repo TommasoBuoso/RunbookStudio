@@ -386,6 +386,10 @@
   let inlineImages = $state<Record<string, string>>({});
   const inlineImageRequests = new Map<string, Promise<void>>();
   const previewBlobUrls = new Set<string>();
+  const previewFigureBlobUrls = new Map<HTMLElement, string>();
+  let previewMediaObserver: IntersectionObserver | null = null;
+  let previewRequestedFigures = new WeakSet<HTMLElement>();
+  let previewFigureKeys = new WeakMap<HTMLElement, string>();
   let previewLoadGeneration = 0;
   let previewProjectSnapshot: Project | null = null;
   let previewInitializedSession = -1;
@@ -406,9 +410,36 @@
       if (lightboxDialog && !lightboxDialog.open) lightboxDialog.showModal();
     });
   }
+  function disconnectPreviewMediaObserver() {
+    previewMediaObserver?.disconnect();
+    previewMediaObserver = null;
+  }
+  function previewMediaKey(projectId: string, block: Block): string | null {
+    if (block.type === 'image') return JSON.stringify([projectId, 'image', block.path, null]);
+    if (block.type === 'editedimage') return JSON.stringify([projectId, 'image', block.path, block.edit]);
+    if (block.type === 'video') return JSON.stringify([projectId, 'video', block.path, null]);
+    if (block.type === 'editedvideo') {
+      return JSON.stringify([projectId, 'video', block.path, block.original, block.start_ms, block.end_ms, block.binding ?? null]);
+    }
+    return null;
+  }
+  function revokePreviewFigureBlobUrl(figure: HTMLElement) {
+    const previous = previewFigureBlobUrls.get(figure);
+    if (!previous) return;
+    previewFigureBlobUrls.delete(figure);
+    previewBlobUrls.delete(previous);
+    URL.revokeObjectURL(previous);
+    if (lightbox?.url === previous) closeLightbox();
+  }
+  function setPreviewFigureBlobUrl(figure: HTMLElement, url: string) {
+    revokePreviewFigureBlobUrl(figure);
+    previewBlobUrls.add(url);
+    previewFigureBlobUrls.set(figure, url);
+  }
   function revokePreviewBlobUrls() {
     for (const url of previewBlobUrls) URL.revokeObjectURL(url);
     previewBlobUrls.clear();
+    previewFigureBlobUrls.clear();
     closeLightbox();
   }
   function inlineImageKey(projectId: string, block: Extract<Block, { type: 'image' | 'editedimage' }>) {
@@ -418,6 +449,26 @@
     for (const url of Object.values(inlineImages)) URL.revokeObjectURL(url);
     inlineImages = {};
     inlineImageRequests.clear();
+  }
+  function resetPreviewFigure(figure: HTMLElement, label: string) {
+    revokePreviewFigureBlobUrl(figure);
+    previewRequestedFigures.delete(figure);
+    previewFigureKeys.delete(figure);
+    const doc = figure.ownerDocument;
+    const slot = doc.createElement('div');
+    slot.className = 'preview-media-slot';
+    slot.setAttribute('role', 'status');
+    slot.textContent = label;
+    const current = figure.querySelector('a, video, .preview-media-error, .preview-media-slot');
+    if (current) current.replaceWith(slot);
+    else figure.prepend(slot);
+    figure.dataset.mediaState = 'loading';
+    if (previewMediaObserver) {
+      previewMediaObserver.unobserve(figure);
+      previewMediaObserver.observe(figure);
+    } else {
+      requestPreviewFigure(figure, previewLoadGeneration);
+    }
   }
   function invalidateInlineImage(path: string) {
     const next: Record<string, string> = {};
@@ -429,16 +480,26 @@
     for (const key of [...inlineImageRequests.keys()]) {
       if (JSON.parse(key)[1] === path) inlineImageRequests.delete(key);
     }
+    const doc = frame?.contentDocument;
+    if (!doc) return;
+    for (const figure of doc.querySelectorAll<HTMLElement>('figure[data-preview-media="image"]')) {
+      if (figure.dataset.mediaPath === path && previewFigureKeys.has(figure)) {
+        resetPreviewFigure(figure, 'Caricamento immagine…');
+      }
+    }
   }
   function resetProjectSession() {
     projectSession++;
     publicationReady = false;
     clearInlineImages();
+    disconnectPreviewMediaObserver();
     previewLoadGeneration++;
     revokePreviewBlobUrls();
   }
   $effect(() => () => {
     clearInlineImages();
+    disconnectPreviewMediaObserver();
+    previewLoadGeneration++;
     revokePreviewBlobUrls();
   });
   $effect(() => {
@@ -687,17 +748,18 @@
     path: string,
     edit: ImageEdit | null,
     alt: string,
+    expectedKey: string,
     generation: number,
   ) {
     try {
       const payload = await invoke<ArrayBuffer>('project_preview_image', { projectId, path, edit });
       const url = bytesToBlobUrl(payload, 'image/png');
       if (!url) throw new Error('Immagine PNG non valida');
-      if (generation !== previewLoadGeneration || !figure.isConnected) {
+      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) {
         URL.revokeObjectURL(url);
         return;
       }
-      previewBlobUrls.add(url);
+      setPreviewFigureBlobUrl(figure, url);
       const doc = figure.ownerDocument;
       const link = doc.createElement('a');
       link.href = url;
@@ -705,19 +767,20 @@
       img.src = url;
       img.alt = alt;
       link.append(img);
-      const slot = figure.querySelector('.preview-media-slot');
-      if (slot) slot.replaceWith(link);
+      const current = figure.querySelector('.preview-media-slot, a, .preview-media-error');
+      if (current) current.replaceWith(link);
       else figure.prepend(link);
       figure.dataset.mediaState = 'loaded';
     } catch (cause) {
-      if (generation !== previewLoadGeneration || !figure.isConnected) return;
+      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) return;
+      revokePreviewFigureBlobUrl(figure);
       const doc = figure.ownerDocument;
       const alert = doc.createElement('div');
       alert.className = 'preview-media-error';
       alert.setAttribute('role', 'alert');
       alert.textContent = `Immagine non disponibile: ${String(cause)}`;
-      const slot = figure.querySelector('.preview-media-slot');
-      if (slot) slot.replaceWith(alert);
+      const current = figure.querySelector('.preview-media-slot, a, .preview-media-error');
+      if (current) current.replaceWith(alert);
       else figure.prepend(alert);
       figure.dataset.mediaState = 'error';
     }
@@ -727,17 +790,18 @@
     figure: HTMLElement,
     projectId: string,
     block: Extract<Block, { type: 'video' | 'editedvideo' }>,
+    expectedKey: string,
     generation: number,
   ) {
     try {
       const payload = await invoke<ArrayBuffer>('project_preview_video', { projectId, block });
       const url = bytesToBlobUrl(payload, 'video/mp4');
       if (!url) throw new Error('Video MP4 non valido');
-      if (generation !== previewLoadGeneration || !figure.isConnected) {
+      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) {
         URL.revokeObjectURL(url);
         return;
       }
-      previewBlobUrls.add(url);
+      setPreviewFigureBlobUrl(figure, url);
       const doc = figure.ownerDocument;
       const video = doc.createElement('video');
       video.controls = true;
@@ -745,27 +809,65 @@
       video.src = url;
       video.setAttribute('aria-label', block.alt);
       video.textContent = block.alt;
-      const slot = figure.querySelector('.preview-media-slot');
-      if (slot) slot.replaceWith(video);
+      const current = figure.querySelector('.preview-media-slot, video, .preview-media-error');
+      if (current) current.replaceWith(video);
       else figure.prepend(video);
       figure.dataset.mediaState = 'loaded';
     } catch (cause) {
-      if (generation !== previewLoadGeneration || !figure.isConnected) return;
+      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) return;
+      revokePreviewFigureBlobUrl(figure);
       const doc = figure.ownerDocument;
       const alert = doc.createElement('div');
       alert.className = 'preview-media-error';
       alert.setAttribute('role', 'alert');
       alert.textContent = `Video non disponibile: ${String(cause)}`;
-      const slot = figure.querySelector('.preview-media-slot');
-      if (slot) slot.replaceWith(alert);
+      const current = figure.querySelector('.preview-media-slot, video, .preview-media-error');
+      if (current) current.replaceWith(alert);
       else figure.prepend(alert);
       figure.dataset.mediaState = 'error';
     }
   }
 
-  function hydratePreviewMedia(doc: globalThis.Document, generation: number) {
+  function requestPreviewFigure(figure: HTMLElement, generation: number) {
+    if (previewRequestedFigures.has(figure) || !figure.isConnected) return;
     const snapshot = previewProjectSnapshot;
     if (!snapshot) return;
+    const stepIndex = Number(figure.dataset.stepIndex);
+    const blockIndex = Number(figure.dataset.blockIndex);
+    const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
+    if (!block) return;
+    const key = previewMediaKey(snapshot.id, block);
+    if (!key) return;
+    if (figure.dataset.previewMedia === 'image' && (block.type === 'image' || block.type === 'editedimage')) {
+      previewRequestedFigures.add(figure);
+      previewFigureKeys.set(figure, key);
+      const edit = block.type === 'editedimage' ? block.edit : null;
+      void loadPreviewImage(figure, snapshot.id, block.path, edit, block.alt, key, generation);
+      return;
+    }
+    if (figure.dataset.previewMedia === 'video' && (block.type === 'video' || block.type === 'editedvideo')) {
+      previewRequestedFigures.add(figure);
+      previewFigureKeys.set(figure, key);
+      void loadPreviewVideo(figure, snapshot.id, block, key, generation);
+    }
+  }
+
+  function syncPreviewMediaInPlace(doc: globalThis.Document, snapshot: Project) {
+    for (const figure of doc.querySelectorAll<HTMLElement>('figure[data-preview-media]')) {
+      if (!previewFigureKeys.has(figure)) continue;
+      const stepIndex = Number(figure.dataset.stepIndex);
+      const blockIndex = Number(figure.dataset.blockIndex);
+      const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
+      const nextKey = block ? previewMediaKey(snapshot.id, block) : null;
+      if (nextKey && previewFigureKeys.get(figure) !== nextKey) {
+        const label = figure.dataset.previewMedia === 'video' ? 'Caricamento video…' : 'Caricamento immagine…';
+        resetPreviewFigure(figure, label);
+      }
+    }
+  }
+
+  function hydratePreviewMedia(doc: globalThis.Document, win: Window, generation: number) {
+    if (!previewProjectSnapshot) return;
     doc.addEventListener('click', event => {
       const target = event.target as HTMLElement | null;
       const link = target?.closest?.('figure[data-preview-media="image"] a[href^="blob:"]') as HTMLAnchorElement | null;
@@ -774,38 +876,46 @@
       const img = link.querySelector('img');
       openLightbox(link.href, img?.alt ?? '');
     });
-    const imageFigures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="image"]');
-    for (const figure of imageFigures) {
-      const stepIndex = Number(figure.dataset.stepIndex);
-      const blockIndex = Number(figure.dataset.blockIndex);
-      const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
-      if (!block || (block.type !== 'image' && block.type !== 'editedimage')) continue;
-      const edit = block.type === 'editedimage' ? block.edit : null;
-      void loadPreviewImage(figure, snapshot.id, block.path, edit, block.alt, generation);
+    const figures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media]');
+    if (!figures.length) return;
+    const Observer = (win as Window & typeof globalThis).IntersectionObserver;
+    if (Observer) {
+      const observer = new Observer(entries => {
+        if (generation !== previewLoadGeneration) {
+          observer.disconnect();
+          return;
+        }
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const figure = entry.target as HTMLElement;
+          observer.unobserve(figure);
+          requestPreviewFigure(figure, generation);
+        }
+      }, { root: doc, rootMargin: '200px 0px' });
+      previewMediaObserver = observer;
+      for (const figure of figures) observer.observe(figure);
+      return;
     }
-    const videoFigures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="video"]');
-    for (const figure of videoFigures) {
-      const stepIndex = Number(figure.dataset.stepIndex);
-      const blockIndex = Number(figure.dataset.blockIndex);
-      const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
-      if (!block || (block.type !== 'video' && block.type !== 'editedvideo')) continue;
-      void loadPreviewVideo(figure, snapshot.id, block, generation);
-    }
+    for (const figure of figures) requestPreviewFigure(figure, generation);
   }
 
   function onPreviewLoad() {
     const generation = ++previewLoadGeneration;
+    disconnectPreviewMediaObserver();
     revokePreviewBlobUrls();
+    previewRequestedFigures = new WeakSet();
+    previewFigureKeys = new WeakMap();
     applyPreviewTheme();
     const doc = frame?.contentDocument;
     const win = frame?.contentWindow;
-    if (doc) hydratePreviewMedia(doc, generation);
-    if (!win) return;
-    if (selected && scrolledPreviewStep !== selected) {
-      if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
-    } else {
-      win.scrollTo(win.scrollX, savedPreviewScroll);
+    if (win) {
+      if (selected && scrolledPreviewStep !== selected) {
+        if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
+      } else {
+        win.scrollTo(win.scrollX, savedPreviewScroll);
+      }
     }
+    if (doc && win) hydratePreviewMedia(doc, win, generation);
   }
 
   let previewSequence = 0;
@@ -827,6 +937,8 @@
                 savedPreviewScroll = frame.contentWindow.scrollY;
               }
               preview = html;
+            } else if (frame?.contentDocument) {
+              syncPreviewMediaInPlace(frame.contentDocument, value);
             }
             previewError = '';
           }
@@ -835,6 +947,13 @@
     } finally { previewRunning = false; }
   }
   $effect(() => { theme; frame; applyPreviewTheme(); });
+  $effect(() => {
+    if (!showPreview) {
+      disconnectPreviewMediaObserver();
+      previewLoadGeneration++;
+      revokePreviewBlobUrls();
+    }
+  });
   $effect(() => {
     const stepId = selected;
     if (!frame || !stepId) return;
@@ -851,6 +970,7 @@
       preview = '';
       previewProjectSnapshot = null;
       previewInitializedSession = -1;
+      disconnectPreviewMediaObserver();
       previewLoadGeneration++;
       revokePreviewBlobUrls();
       return;
