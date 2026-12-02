@@ -31,6 +31,10 @@ Prova indipendente della guida da parte di un collega, registrata con verificato
 **Bozza**:
 Versione di lavoro non ancora verificata, anche quando deriva dalla modifica di una guida già verificata.
 
+**Anteprima**:
+Resa locale della bozza corrente consultabile durante la modifica; non sostituisce la verifica né garantisce la validità finale della pubblicazione.
+_Avoid_: Guida pubblicata, verifica
+
 **Versione verificata**:
 Versione della guida che ha superato la verifica indipendente.
 
