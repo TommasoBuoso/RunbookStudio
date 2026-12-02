@@ -70,6 +70,12 @@ impl ImageEdit {
             && objects_safe(&self.objects, 16384, 16384)
             && self.rects().all(|r| r.fits(16384, 16384))
     }
+    pub(super) fn has_modifications(&self) -> bool {
+        !self.objects.is_empty()
+            || self.layer.is_some()
+            || self.crop.is_some()
+            || !self.masks.is_empty()
+    }
     fn rects(&self) -> impl Iterator<Item = ImageRect> + '_ {
         self.objects
             .iter()
@@ -129,12 +135,14 @@ pub(super) fn annotation_layer(bytes: &[u8], objects: &[ImageObject]) -> Result<
     Ok(result)
 }
 
-fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<png::text_metadata::ITXtChunk>), String> {
+pub(super) fn validate_png_structure(bytes: &[u8]) -> Result<(u32, u32), String> {
     if bytes.len() > MAX || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err("Formato immagine non supportato: usare PNG statico (massimo 64 MiB)".into());
     }
-    let read = || -> Result<_, Box<dyn std::error::Error>> {
+    let read = || -> Result<(u32, u32), Box<dyn std::error::Error>> {
         let mut offset = 8usize;
+        let mut dimensions = None;
+        let mut has_idat = false;
         loop {
             let header = bytes.get(offset..offset + 8).ok_or("PNG troncato")?;
             let length = u32::from_be_bytes(header[..4].try_into()?) as usize;
@@ -142,15 +150,50 @@ fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<png::text_metadata::IT
             if matches!(kind, b"acTL" | b"fcTL" | b"fdAT") {
                 return Err("PNG animato non supportato".into());
             }
-            offset = offset
+            let data_start = offset + 8;
+            let data_end = data_start
                 .checked_add(length)
-                .and_then(|end| end.checked_add(12))
+                .ok_or("Chunk PNG troncato")?;
+            let next_offset = data_end
+                .checked_add(4)
                 .filter(|end| *end <= bytes.len())
                 .ok_or("Chunk PNG troncato")?;
+            if dimensions.is_none() {
+                if kind != b"IHDR" || length != 13 {
+                    return Err("Intestazione IHDR mancante o non valida".into());
+                }
+                let ihdr = &bytes[data_start..data_end];
+                let width = u32::from_be_bytes(ihdr[0..4].try_into()?);
+                let height = u32::from_be_bytes(ihdr[4..8].try_into()?);
+                if width == 0 || height == 0 || width > 16384 || height > 16384 {
+                    return Err("Dimensioni PNG non valide o oltre 16384 pixel".into());
+                }
+                (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|s| s.checked_mul(4))
+                    .filter(|s| *s <= MAX)
+                    .ok_or("PNG decodificato oltre 64 MiB")?;
+                dimensions = Some((width, height));
+            } else if kind == b"IDAT" {
+                has_idat = true;
+            }
+            offset = next_offset;
             if kind == b"IEND" {
                 break;
             }
         }
+        let dims = dimensions.ok_or("Intestazione IHDR mancante")?;
+        if !has_idat {
+            return Err("Dati immagine IDAT mancanti".into());
+        }
+        Ok(dims)
+    };
+    read().map_err(|e| format!("PNG non valido o non supportato: {e}"))
+}
+
+fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>, Vec<png::text_metadata::ITXtChunk>), String> {
+    validate_png_structure(bytes)?;
+    let read = || -> Result<_, Box<dyn std::error::Error>> {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         decoder.set_limits(png::Limits { bytes: MAX });
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

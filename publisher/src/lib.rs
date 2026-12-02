@@ -582,7 +582,7 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
     }
     let verification = p.verification.as_ref().ok_or("Verifica mancante")?;
     let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Verifica: {} ({})</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&verification.verifier), escape(&verification.date), escape(&p.tags.join(", ")));
-    html.push_str(&content_html(&p));
+    html.push_str(&content_html(&p, false));
     html.push_str("<script src=\"reader.js\" defer></script></body></html>");
     artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());
     artifacts.insert("reader.css".into(), include_bytes!("reader.css").to_vec());
@@ -599,7 +599,7 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
 
 pub fn render_preview(project: &Project) -> Result<String, String> {
     projects::validate_draft(project)?;
-    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), escape(&project.title), content_html(project)))
+    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), escape(&project.title), content_html(project, true)))
 }
 
 fn target_html(target: Option<&Target>, label: &str, p: &Project) -> String {
@@ -611,7 +611,7 @@ fn target_html(target: Option<&Target>, label: &str, p: &Project) -> String {
     }
 }
 
-fn content_html(p: &Project) -> String {
+fn content_html(p: &Project, preview_placeholders: bool) -> String {
     let mut html = String::from("<nav aria-label=\"Indice\"><ul>");
     for step in &p.steps {
         html.push_str(&format!(
@@ -629,9 +629,18 @@ fn content_html(p: &Project) -> String {
                 Block::Errorpath {} => html.push_str(&error_path_html(step, p)),
                 Block::Warning { text } => html.push_str(&format!("<aside class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
                 Block::Command { text, label } => html.push_str(&format!("<div><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
-                Block::Image { alt, .. } | Block::Editedimage { alt, .. } => {
-                    let path = images::output_name(step_index, index);
-                    html.push_str(&format!("<figure><a href=\"{path}\"><img src=\"{path}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
+                Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => {
+                    if preview_placeholders {
+                        html.push_str(&format!(
+                            "<figure data-preview-media=\"image\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>{} — apri per ingrandire</figcaption></figure>",
+                            escape(path),
+                            escape(alt),
+                            escape(alt)
+                        ));
+                    } else {
+                        let output = images::output_name(step_index, index);
+                        html.push_str(&format!("<figure><a href=\"{output}\"><img src=\"{output}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
+                    }
                 }
                 Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt))),
                 Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p)),

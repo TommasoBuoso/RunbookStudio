@@ -158,8 +158,28 @@ test.beforeEach(async ({ page }) => {
     };
     let imageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
     const editedImageSource = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const dataUriToBuffer = (uri: string) => {
+      const b64 = uri.slice(uri.indexOf(',') + 1);
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes.buffer;
+    };
     let holdPreview = false;
     let releasePreview: (() => void) | undefined;
+    let holdPreviewImage = false;
+    let releasePreviewImageWaiters: (() => void)[] = [];
+    const previewImageErrors = new Map<string, string>();
+    let previewImageCalls: { path: string; edit: any }[] = [];
+    let openTimerElapsed = false;
+    let openTimer: ReturnType<typeof setTimeout> | undefined;
+    let previewFiredBeforeDebounce: boolean | null = null;
+    const armOpenDebounceCheck = () => {
+      clearTimeout(openTimer);
+      openTimerElapsed = false;
+      previewFiredBeforeDebounce = null;
+      openTimer = setTimeout(() => { openTimerElapsed = true; }, 40);
+    };
     let pauseImageImport = false;
     let failImageImport = false;
     let releaseImageImport: (() => void) | undefined;
@@ -263,9 +283,14 @@ test.beforeEach(async ({ page }) => {
           projects.set(opened, structuredClone(project));
           recovery = null;
           persist();
+          armOpenDebounceCheck();
           return project;
         }
-        if (command === 'open_project') { opened = args.id; return structuredClone(projects.get(opened)); }
+        if (command === 'open_project') {
+          opened = args.id;
+          armOpenDebounceCheck();
+          return structuredClone(projects.get(opened));
+        }
         if (command === 'project_video_source') {
           if (failVideoSource) throw new Error('Riapplicare il taglio video');
           return sessionStorage.getItem('mock-video-source');
@@ -297,10 +322,29 @@ test.beforeEach(async ({ page }) => {
         if (command === 'project_image_source') return imageSource;
         if (command === 'project_preview_image') {
           if (args.projectId !== opened) throw new Error('Progetto immagine non più aperto');
-          return args.edit ? editedImageSource : imageSource;
+          previewImageCalls.push({ path: args.path, edit: args.edit ?? null });
+          if (holdPreviewImage) await new Promise<void>(resolve => releasePreviewImageWaiters.push(resolve));
+          const forcedError = previewImageErrors.get(args.path);
+          if (forcedError) throw new Error(forcedError);
+          return dataUriToBuffer(args.edit ? editedImageSource : imageSource);
         }
         if (command === 'test_hold_preview') { holdPreview = args.hold; return; }
         if (command === 'test_release_preview') { holdPreview = false; releasePreview?.(); releasePreview = undefined; return; }
+        if (command === 'test_hold_preview_image') { holdPreviewImage = args.hold; return; }
+        if (command === 'test_release_preview_image') {
+          holdPreviewImage = false;
+          const waiters = releasePreviewImageWaiters;
+          releasePreviewImageWaiters = [];
+          for (const resolve of waiters) resolve();
+          return;
+        }
+        if (command === 'test_preview_image_error') {
+          if (args.error) previewImageErrors.set(args.path, args.error);
+          else previewImageErrors.delete(args.path);
+          return;
+        }
+        if (command === 'test_preview_image_calls') return structuredClone(previewImageCalls);
+        if (command === 'test_preview_fired_before_debounce') return previewFiredBeforeDebounce;
         if (command === 'test_image_source') { imageSource = args.source; return; }
         if (command === 'test_image_layer') return imageLayer;
         if (command === 'test_image_objects') return imageObjects;
@@ -336,10 +380,13 @@ test.beforeEach(async ({ page }) => {
         }
         if (command === 'preview_project') {
           previewCalls++;
+          if (previewFiredBeforeDebounce === null) {
+            previewFiredBeforeDebounce = !openTimerElapsed;
+          }
           if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
-          return `<html><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" alt="${escape(b.alt)}">` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
+          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
         if (command === 'test_pause_background') {
@@ -2631,7 +2678,7 @@ test('inline images of the active step load independently of full guide preview 
   const inlineImage = page.locator('.writing-surface img.inline-image');
   await expect(inlineImage).toBeVisible();
   const initialSrc = await inlineImage.getAttribute('src');
-  expect(initialSrc).toMatch(/^data:image\/png;base64,/);
+  expect(initialSrc).toMatch(/^blob:/);
 
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await blockAction(page, 'Modifica immagine 1');
@@ -2682,8 +2729,9 @@ test('reopening local version during pending background guides re-fetches guides
 
   await page.getByRole('button', { name: 'Riapri versione locale', exact: true }).click();
   await expect(page.getByLabel('Titolo passaggio', { exact: true })).toBeEnabled();
-  await expect(inlineImage).toHaveAttribute('src', updatedPng);
-  expect(updatedPng).not.toBe(initialSrc);
+  await expect(inlineImage).not.toHaveAttribute('src', initialSrc!);
+  const refreshedSrc = await inlineImage.getAttribute('src');
+  expect(refreshedSrc).toMatch(/^blob:/);
 
   await errorPath(page, 'guide');
   const destination = page.getByLabel('Percorso di errore — destinazione', { exact: true });
@@ -2695,7 +2743,8 @@ test('reopening local version during pending background guides re-fetches guides
   await blockAction(page, 'Cattura per immagine 2');
   await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
-  await expect(inlineImage).toHaveAttribute('src', thirdPng);
+  await expect(inlineImage).not.toHaveAttribute('src', refreshedSrc!);
+  expect(await inlineImage.getAttribute('src')).toMatch(/^blob:/);
 });
 
 test('live preview updates preserve main window and same-step preview scroll, and step selection scrolls only inside preview', async ({ page }) => {
@@ -2822,4 +2871,89 @@ test('keyboard navigation reaches media block controls without noninteractive ar
 
   await page.getByLabel('Titolo passaggio', { exact: true }).focus();
   await expect(page.getByLabel('Descrizione video 4', { exact: true })).not.toBeVisible();
+});
+
+test('preview opens immediately without initial debounce, loads images progressively via binary blob URLs, and supports lightbox zoom', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_fired_before_debounce')))
+    .toBe(true);
+
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida progressiva');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio iniziale');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo subito visibile');
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'schermata.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Schermata principale');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview_image', { hold: true }));
+  await page.getByRole('button', { name: 'Guida progressiva', exact: true }).click();
+
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_fired_before_debounce')))
+    .toBe(true);
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByRole('heading', { name: 'Guida progressiva', exact: true })).toBeVisible();
+  await expect(preview.getByText('Testo subito visibile', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Caricamento immagine…', { exact: true })).toBeVisible();
+  expect(await iframe.getAttribute('srcdoc')).not.toContain('data:image/png');
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview_image'));
+
+  const previewImg = preview.getByRole('img', { name: 'Schermata principale', exact: true });
+  await expect(previewImg).toBeVisible();
+  const blobSrc = await previewImg.getAttribute('src');
+  expect(blobSrc).toMatch(/^blob:/);
+  await expect.poll(() => previewImg.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+
+  await preview.locator('figure[data-preview-media="image"] a').click();
+  const lightbox = page.getByRole('dialog', { name: 'Immagine ingrandita', exact: true });
+  await expect(lightbox).toBeVisible();
+  await expect(lightbox.getByRole('img', { name: 'Schermata principale', exact: true })).toHaveAttribute('src', blobSrc!);
+  await lightbox.getByRole('button', { name: 'Chiudi', exact: true }).click();
+  await expect(lightbox).not.toBeVisible();
+});
+
+test('preview isolates a broken image error to its single block while keeping the rest of the guide readable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo leggibile della guida');
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'prima.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Immagine valida');
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_error', {
+    path: 'risorse/importata-2.png',
+    error: 'Riapplicare gli oggetti immagine: livello annotazioni obsoleto',
+  }));
+  await insert(page, 'image', 1, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'seconda.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 3')).fill('Immagine corrotta');
+
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByText('Testo leggibile della guida', { exact: true })).toBeVisible();
+  await expect(preview.getByRole('img', { name: 'Immagine valida', exact: true })).toBeVisible();
+  const brokenFigure = preview.locator('figure[data-media-path="risorse/importata-2.png"]');
+  await expect(brokenFigure.getByRole('alert')).toContainText('Riapplicare gli oggetti immagine');
+  await expect(page.locator('aside[aria-label="Anteprima"] > p[role="alert"]')).toHaveCount(0);
 });

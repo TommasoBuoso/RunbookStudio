@@ -20,7 +20,10 @@ fn author_captures_at_an_insertion_point_and_reopens_the_owned_image() {
     assert_eq!(reopened.project().steps[0].blocks.len(), 2);
     let Block::Image { path, .. } = &reopened.project().steps[0].blocks[1] else { panic!("missing capture") };
     assert_eq!(fs::read(root.path().join("progetti").join(&reopened.project().id).join(path)).unwrap(), image());
-    assert!(reopened.preview(reopened.project()).unwrap().contains("data:image/png;base64,"));
+    let html = reopened.preview(reopened.project()).unwrap();
+    assert!(!html.contains("data:image/png"));
+    assert!(html.contains("data-preview-media=\"image\""));
+    assert_eq!(reopened.preview_image(path, None).unwrap(), image());
 }
 
 #[test]
@@ -187,7 +190,7 @@ fn image_import_and_publication_refuse_junctions() {
     assert!(opened
         .confirm_and_publish("collega", "2026-06-01", true)
         .is_err());
-    assert!(opened.preview(opened.project()).is_err());
+    assert!(opened.preview_image("risorse/external.png", None).is_err());
     assert!(!opened.readiness("collega", "2026-06-01").is_empty());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     assert_eq!(
@@ -229,10 +232,10 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     }
     opened.save(p).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
-    assert!(reopened
-        .preview(reopened.project())
-        .unwrap()
-        .contains("data:image/png;base64,"));
+    let html = reopened.preview(reopened.project()).unwrap();
+    assert!(!html.contains("data:image/png"));
+    assert!(html.contains("data-preview-media=\"image\""));
+    assert_eq!(reopened.preview_image(&path, None).unwrap(), image());
     let status = reopened
         .confirm_and_publish("collega", "2026-06-01", true)
         .unwrap();
@@ -290,18 +293,21 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     let mut undo = reopened.project().clone();
     undo.steps = restored.steps;
     reopened.save(undo).unwrap();
-    assert!(reopened
-        .preview(reopened.project())
-        .unwrap()
-        .contains("data:image/png;base64,"));
+    let html = reopened.preview(reopened.project()).unwrap();
+    assert!(!html.contains("data:image/png"));
+    assert!(html.contains("data-preview-media=\"image\""));
+    assert_eq!(reopened.preview_image(&path, None).unwrap(), image());
     assert_eq!(fs::read(publication.join("risorse/immagine-0-0.png")).unwrap(), published_bytes);
     reopened.preserve_local(reopened.project().clone()).unwrap();
     let source = root.path().join("progetti").join(&opened.project().id);
     fs::remove_file(source.join(&path)).unwrap();
     reopened.resolve_recovery(true).unwrap();
     let reopened = archive.open_project(&opened.project().id).unwrap();
-    assert!(reopened
-        .preview(reopened.project())
-        .unwrap()
-        .contains("data:image/png;base64,"));
+    let Block::Image { path: recovered_path, .. } = &reopened.project().steps[0].blocks[0] else {
+        panic!("missing recovered image");
+    };
+    let html = reopened.preview(reopened.project()).unwrap();
+    assert!(!html.contains("data:image/png"));
+    assert!(html.contains("data-preview-media=\"image\""));
+    assert_eq!(reopened.preview_image(recovered_path, None).unwrap(), image());
 }
