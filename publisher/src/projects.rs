@@ -21,6 +21,7 @@ struct PreviewCacheStats {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ImageCacheKey {
+    project_id: String,
     path: String,
     original_hash: [u8; 32],
     edit_json: String,
@@ -29,6 +30,7 @@ struct ImageCacheKey {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct VideoCacheKey {
+    project_id: String,
     path: String,
     selected_hash: [u8; 32],
     original_hash: Option<[u8; 32]>,
@@ -148,6 +150,7 @@ impl ArchiveOperation {
 
 pub struct Archive {
     root: PathBuf,
+    preview_cache: Arc<Mutex<PreviewMediaCache>>,
 }
 
 #[derive(Serialize)]
@@ -238,7 +241,10 @@ impl Archive {
             }
         }
         recover_inner(&root.join("pubblicato/catalogo")).map_err(|e| e.to_string())?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            preview_cache: Arc::new(Mutex::new(PreviewMediaCache::default())),
+        })
     }
 
     pub fn cleanup_previous(&self, guide_id: &str, confirmed: bool) -> Result<()> {
@@ -319,7 +325,7 @@ impl Archive {
             project,
             original: bytes,
             recovery_only: false,
-            preview_cache: Arc::new(Mutex::new(PreviewMediaCache::default())),
+            preview_cache: Arc::clone(&self.preview_cache),
         })
     }
 
@@ -349,7 +355,7 @@ impl Archive {
             project,
             original: vec![],
             recovery_only: true,
-            preview_cache: Arc::new(Mutex::new(PreviewMediaCache::default())),
+            preview_cache: Arc::clone(&self.preview_cache),
         })
     }
 
@@ -376,7 +382,7 @@ impl Archive {
             project,
             original,
             recovery_only: false,
-            preview_cache: Arc::new(Mutex::new(PreviewMediaCache::default())),
+            preview_cache: Arc::clone(&self.preview_cache),
         })
     }
 }
@@ -648,16 +654,20 @@ impl OpenProject {
         let layer_hash = layer.as_deref().map(|bytes| Sha256::digest(bytes).into());
         let edit_json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
         let key = ImageCacheKey {
+            project_id: self.project.id.clone(),
             path: path.to_owned(),
             original_hash,
-            edit_json,
+            edit_json: edit_json.clone(),
             layer_hash,
         };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache
-                .images
-                .retain(|k| k.path != path || k.original_hash == original_hash);
+            cache.images.retain(|k| {
+                k.project_id != self.project.id
+                    || k.path != path
+                    || (k.original_hash == original_hash
+                        && (k.edit_json != edit_json || k.layer_hash == layer_hash))
+            });
             if let Some(cached) = cache.images.get(&key) {
                 #[cfg(test)]
                 {
@@ -722,6 +732,7 @@ impl OpenProject {
             .map(|(_, s, e, b)| (s, e, b.map(str::to_owned)))
             .unwrap_or((0, 0, None));
         let key = VideoCacheKey {
+            project_id: self.project.id.clone(),
             path: path.clone(),
             selected_hash,
             original_hash,
@@ -731,9 +742,11 @@ impl OpenProject {
         };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache
-                .videos
-                .retain(|k| k.path != *path || k.selected_hash == selected_hash);
+            cache.videos.retain(|k| {
+                k.project_id != self.project.id
+                    || k.path != *path
+                    || (k.selected_hash == selected_hash && k.original_hash == original_hash)
+            });
             if let Some(cached) = cache.videos.get(&key) {
                 #[cfg(test)]
                 {
@@ -1514,26 +1527,29 @@ mod tests {
     }
 
     #[test]
-    fn preview_cache_tracks_image_hits_misses_invalidation_and_session_reset() {
+    fn preview_cache_shares_images_across_project_reopens_and_switches_within_archive() {
         let root = tempfile::tempdir().unwrap();
         let archive = Archive::open(root.path()).unwrap();
-        let mut opened = archive.create().unwrap();
+        let mut opened_a = archive.create().unwrap();
 
         let original_pixels = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
-        let path = opened.import_image(&original_pixels).unwrap();
+        let shared_path = "risorse/immagine-condivisa.png".to_string();
+        let dir_a = root.path().join("progetti").join(&opened_a.project().id);
+        fs::create_dir_all(dir_a.join("risorse")).unwrap();
+        fs::write(dir_a.join(&shared_path), &original_pixels).unwrap();
 
-        let mut project = opened.project().clone();
-        project.steps[0].blocks.push(Block::Image {
-            path: path.clone(),
-            alt: "Originale".into(),
+        let mut project_a = opened_a.project().clone();
+        project_a.steps[0].blocks.push(Block::Image {
+            path: shared_path.clone(),
+            alt: "Originale A".into(),
         });
-        opened.save(project).unwrap();
-        let opened = archive.open_project(&opened.project().id).unwrap();
+        opened_a.save(project_a).unwrap();
+        let opened_a = archive.open_project(&opened_a.project().id).unwrap();
 
-        let inline_bytes = opened.preview_image(&path, None).unwrap();
+        let inline_bytes = opened_a.preview_image(&shared_path, None).unwrap();
         assert_eq!(inline_bytes, original_pixels);
         assert_eq!(
-            opened.preview_cache_stats(),
+            opened_a.preview_cache_stats(),
             PreviewCacheStats {
                 image_hits: 0,
                 image_misses: 1,
@@ -1542,26 +1558,22 @@ mod tests {
             }
         );
 
-        let html = opened.preview(opened.project()).unwrap();
+        let html = opened_a.preview(opened_a.project()).unwrap();
         assert!(!html.contains("data:image/png"));
         assert!(html.contains("data-preview-media=\"image\""));
-        assert_eq!(opened.preview_cache_stats().image_hits, 0);
-        assert_eq!(opened.preview_cache_stats().image_misses, 1);
+        assert_eq!(opened_a.preview_cache_stats().image_hits, 0);
+        assert_eq!(opened_a.preview_cache_stats().image_misses, 1);
 
-        assert_eq!(opened.preview_image(&path, None).unwrap(), inline_bytes);
-        assert_eq!(opened.preview_cache_stats().image_hits, 1);
-        assert_eq!(opened.preview_cache_stats().image_misses, 1);
+        assert_eq!(opened_a.preview_image(&shared_path, None).unwrap(), inline_bytes);
+        assert_eq!(opened_a.preview_cache_stats().image_hits, 1);
+        assert_eq!(opened_a.preview_cache_stats().image_misses, 1);
 
-        let source_file = root
-            .path()
-            .join("progetti")
-            .join(&opened.project().id)
-            .join(&path);
+        let source_file_a = dir_a.join(&shared_path);
         let updated_pixels = png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]);
-        fs::write(&source_file, &updated_pixels).unwrap();
-        assert_eq!(opened.preview_image(&path, None).unwrap(), updated_pixels);
-        assert_eq!(opened.preview_cache_stats().image_hits, 1);
-        assert_eq!(opened.preview_cache_stats().image_misses, 2);
+        fs::write(&source_file_a, &updated_pixels).unwrap();
+        assert_eq!(opened_a.preview_image(&shared_path, None).unwrap(), updated_pixels);
+        assert_eq!(opened_a.preview_cache_stats().image_hits, 1);
+        assert_eq!(opened_a.preview_cache_stats().image_misses, 2);
 
         let masked_edit = ImageEdit {
             version: 1,
@@ -1575,15 +1587,128 @@ mod tests {
                 height: 1,
             }],
         };
-        opened.preview_image(&path, Some(&masked_edit)).unwrap();
-        assert_eq!(opened.preview_cache_stats().image_misses, 3);
-        opened.preview_image(&path, Some(&masked_edit)).unwrap();
-        assert_eq!(opened.preview_cache_stats().image_hits, 2);
+        let masked_bytes = opened_a.preview_image(&shared_path, Some(&masked_edit)).unwrap();
+        assert_eq!(opened_a.preview_cache_stats().image_misses, 3);
+        assert_eq!(
+            opened_a.preview_image(&shared_path, Some(&masked_edit)).unwrap(),
+            masked_bytes
+        );
+        assert_eq!(opened_a.preview_cache_stats().image_hits, 2);
 
-        let reopened = archive.open_project(&opened.project().id).unwrap();
-        assert_eq!(reopened.preview_cache_stats(), PreviewCacheStats::default());
-        reopened.preview_image(&path, None).unwrap();
-        assert_eq!(reopened.preview_cache_stats().image_misses, 1);
+        let mut opened_b = archive.create().unwrap();
+        let pixels_b = png(2, 1, &[0, 255, 0, 255, 255, 255, 0, 255]);
+        let dir_b = root.path().join("progetti").join(&opened_b.project().id);
+        fs::create_dir_all(dir_b.join("risorse")).unwrap();
+        fs::write(dir_b.join(&shared_path), &pixels_b).unwrap();
+        let mut project_b = opened_b.project().clone();
+        project_b.steps[0].blocks.push(Block::Image {
+            path: shared_path.clone(),
+            alt: "Originale B".into(),
+        });
+        opened_b.save(project_b).unwrap();
+        let opened_b = archive.open_project(&opened_b.project().id).unwrap();
+
+        assert_eq!(opened_b.preview_image(&shared_path, None).unwrap(), pixels_b);
+        assert_eq!(opened_b.preview_cache_stats().image_misses, 4);
+        assert_eq!(opened_b.preview_cache_stats().image_hits, 2);
+
+        let reopened_a = archive.open_project(&opened_a.project().id).unwrap();
+        assert_eq!(
+            reopened_a.preview_image(&shared_path, None).unwrap(),
+            updated_pixels
+        );
+        assert_eq!(
+            reopened_a.preview_image(&shared_path, Some(&masked_edit)).unwrap(),
+            masked_bytes
+        );
+        assert_eq!(reopened_a.preview_cache_stats().image_misses, 4);
+        assert_eq!(reopened_a.preview_cache_stats().image_hits, 4);
+
+        let reopened_b = archive.open_project(&opened_b.project().id).unwrap();
+        assert_eq!(reopened_b.preview_image(&shared_path, None).unwrap(), pixels_b);
+        assert_eq!(reopened_b.preview_cache_stats().image_misses, 4);
+        assert_eq!(reopened_b.preview_cache_stats().image_hits, 5);
+
+        let fresh_archive = Archive::open(root.path()).unwrap();
+        let fresh_a = fresh_archive.open_project(&opened_a.project().id).unwrap();
+        assert_eq!(fresh_a.preview_cache_stats(), PreviewCacheStats::default());
+        assert_eq!(
+            fresh_a.preview_image(&shared_path, None).unwrap(),
+            updated_pixels
+        );
+        assert_eq!(fresh_a.preview_cache_stats().image_misses, 1);
+        assert_eq!(fresh_a.preview_cache_stats().image_hits, 0);
+    }
+
+    fn minimal_mp4(brand: &[u8; 4]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&16u32.to_be_bytes());
+        bytes.extend_from_slice(b"ftyp");
+        bytes.extend_from_slice(brand);
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&8u32.to_be_bytes());
+        bytes.extend_from_slice(b"moov");
+        bytes.extend_from_slice(&8u32.to_be_bytes());
+        bytes.extend_from_slice(b"mdat");
+        bytes
+    }
+
+    #[test]
+    fn preview_cache_shares_videos_across_project_reopens_and_switches_within_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = Archive::open(root.path()).unwrap();
+        let shared_path = "risorse/video-condiviso.mp4".to_string();
+
+        let opened_a = archive.create().unwrap();
+        let dir_a = root.path().join("progetti").join(&opened_a.project().id);
+        fs::create_dir_all(dir_a.join("risorse")).unwrap();
+        let video_a = minimal_mp4(b"isom");
+        fs::write(dir_a.join(&shared_path), &video_a).unwrap();
+        let block_a = Block::Video {
+            path: shared_path.clone(),
+            alt: "Video A".into(),
+        };
+
+        let opened_b = archive.create().unwrap();
+        let dir_b = root.path().join("progetti").join(&opened_b.project().id);
+        fs::create_dir_all(dir_b.join("risorse")).unwrap();
+        let video_b = minimal_mp4(b"mp42");
+        fs::write(dir_b.join(&shared_path), &video_b).unwrap();
+        let block_b = Block::Video {
+            path: shared_path.clone(),
+            alt: "Video B".into(),
+        };
+
+        assert_eq!(opened_a.preview_video(&block_a).unwrap(), video_a);
+        assert_eq!(opened_a.preview_cache_stats().video_misses, 1);
+        assert_eq!(opened_a.preview_cache_stats().video_hits, 0);
+
+        assert_eq!(opened_b.preview_video(&block_b).unwrap(), video_b);
+        assert_eq!(opened_b.preview_cache_stats().video_misses, 2);
+        assert_eq!(opened_b.preview_cache_stats().video_hits, 0);
+
+        let reopened_a = archive.open_project(&opened_a.project().id).unwrap();
+        assert_eq!(reopened_a.preview_video(&block_a).unwrap(), video_a);
+        assert_eq!(reopened_a.preview_cache_stats().video_misses, 2);
+        assert_eq!(reopened_a.preview_cache_stats().video_hits, 1);
+
+        let reopened_b = archive.open_project(&opened_b.project().id).unwrap();
+        assert_eq!(reopened_b.preview_video(&block_b).unwrap(), video_b);
+        assert_eq!(reopened_b.preview_cache_stats().video_misses, 2);
+        assert_eq!(reopened_b.preview_cache_stats().video_hits, 2);
+
+        let updated_a = minimal_mp4(b"iso2");
+        fs::write(dir_a.join(&shared_path), &updated_a).unwrap();
+        assert_eq!(reopened_a.preview_video(&block_a).unwrap(), updated_a);
+        assert_eq!(reopened_a.preview_cache_stats().video_misses, 3);
+        assert_eq!(reopened_a.preview_cache_stats().video_hits, 2);
+
+        let fresh_archive = Archive::open(root.path()).unwrap();
+        let fresh_a = fresh_archive.open_project(&opened_a.project().id).unwrap();
+        assert_eq!(fresh_a.preview_cache_stats(), PreviewCacheStats::default());
+        assert_eq!(fresh_a.preview_video(&block_a).unwrap(), updated_a);
+        assert_eq!(fresh_a.preview_cache_stats().video_misses, 1);
+        assert_eq!(fresh_a.preview_cache_stats().video_hits, 0);
     }
 
     #[cfg(windows)]
