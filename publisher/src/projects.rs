@@ -76,7 +76,7 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
 
 struct PreviewMediaCache {
     images: BoundedCache<ImageCacheKey, Vec<u8>>,
-    videos: BoundedCache<VideoCacheKey, String>,
+    videos: BoundedCache<VideoCacheKey, Vec<u8>>,
     #[cfg(test)]
     stats: PreviewCacheStats,
 }
@@ -683,8 +683,7 @@ impl OpenProject {
         Ok(bytes)
     }
 
-    fn cached_preview_video(&self, block: &Block) -> Result<String> {
-        use base64::Engine;
+    pub fn preview_video(&self, block: &Block) -> Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         let (path, edited) = match block {
             Block::Video { path, .. } => (path, None),
@@ -698,6 +697,16 @@ impl OpenProject {
             } => (path, Some((original.as_str(), *start_ms, *end_ms, binding.as_deref()))),
             _ => return Err("Blocco non video".into()),
         };
+        if !valid_asset(path, ".mp4") {
+            return Err("Percorso video non sicuro".into());
+        }
+        if let Some((original, _, _, _)) = edited {
+            if !valid_asset(original, ".mp4") {
+                return Err("Percorso video originale non sicuro".into());
+            }
+        }
+        #[cfg(debug_assertions)]
+        test_gate("RUNBOOK_PREVIEW_TEST_GATE")?;
         let selected_bytes =
             read_source(&self.path.join(path), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
         let selected_hash: [u8; 32] = Sha256::digest(&selected_bytes).into();
@@ -738,37 +747,22 @@ impl OpenProject {
                 return Err("Riapplicare il taglio video".into());
             }
         }
-        videos::validate(&selected_bytes)?;
-        let data = format!(
-            "data:video/mp4;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(selected_bytes)
-        );
+        videos::validate_mp4_structure(&selected_bytes)?;
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
             #[cfg(test)]
             {
                 cache.stats.video_misses += 1;
             }
-            cache.videos.insert(key, data.clone());
+            cache.videos.insert(key, selected_bytes.clone());
         }
-        Ok(data)
+        Ok(selected_bytes)
     }
 
     pub fn preview(&self, project: &Project) -> Result<String> {
         if project.id != self.project.id { return Err("Progetto anteprima diverso da quello aperto".into()); }
-        let mut html = render_preview(project)?;
-        html = html.replace("default-src 'none'; style-src", "default-src 'none'; img-src blob:; media-src data:; style-src");
-        for step in &project.steps {
-            for block in &step.blocks {
-                if let Block::Video { path, .. } | Block::Editedvideo { path, .. } = block {
-                    #[cfg(debug_assertions)]
-                    test_gate("RUNBOOK_PREVIEW_TEST_GATE")?;
-                    let data = self.cached_preview_video(block)?;
-                    html = html.replace(&format!("src=\"{path}\""), &format!("src=\"{data}\""));
-                }
-            }
-        }
-        Ok(html)
+        let html = render_preview(project)?;
+        Ok(html.replace("default-src 'none'; style-src", "default-src 'none'; img-src blob:; media-src blob:; style-src"))
     }
 
     fn operation(&self) -> Result<ArchiveOperation> {
@@ -1607,18 +1601,26 @@ mod tests {
         let origin = opened.begin_video_import(&step, 0).unwrap();
         opened.complete_video_import(origin, &fixture).unwrap();
 
-        opened.preview(opened.project()).unwrap();
+        let html = opened.preview(opened.project()).unwrap();
+        assert!(!html.contains("data:video/mp4"));
+        assert!(html.contains("data-preview-media=\"video\""));
+        assert_eq!(opened.preview_cache_stats().video_misses, 0);
+        assert_eq!(opened.preview_cache_stats().video_hits, 0);
+
+        let block = opened.project().steps[0].blocks[0].clone();
+        let first_bytes = opened.preview_video(&block).unwrap();
         assert_eq!(opened.preview_cache_stats().video_misses, 1);
         assert_eq!(opened.preview_cache_stats().video_hits, 0);
 
-        let mut text_edited = opened.project().clone();
-        text_edited.title = "Solo testo".into();
-        opened.preview(&text_edited).unwrap();
+        let second_bytes = opened.preview_video(&block).unwrap();
+        assert_eq!(second_bytes, first_bytes);
         assert_eq!(opened.preview_cache_stats().video_misses, 1);
         assert_eq!(opened.preview_cache_stats().video_hits, 1);
 
         opened.trim_video(&step, 0, 200, 800).unwrap();
-        opened.preview(opened.project()).unwrap();
+        let trimmed_block = opened.project().steps[0].blocks[0].clone();
+        let trimmed_bytes = opened.preview_video(&trimmed_block).unwrap();
+        assert_ne!(trimmed_bytes, first_bytes);
         assert_eq!(opened.preview_cache_stats().video_misses, 2);
         assert_eq!(opened.preview_cache_stats().video_hits, 1);
     }

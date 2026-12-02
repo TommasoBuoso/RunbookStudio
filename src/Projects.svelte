@@ -391,10 +391,10 @@
   let previewInitializedSession = -1;
   let lightbox = $state<{ url: string; alt: string } | null>(null);
   let lightboxDialog = $state<HTMLDialogElement>();
-  function bytesToPngBlobUrl(payload: ArrayBuffer | Uint8Array): string | null {
+  function bytesToBlobUrl(payload: ArrayBuffer | Uint8Array, mimeType: string): string | null {
     const bytes = payload instanceof Uint8Array ? payload : payload instanceof ArrayBuffer ? new Uint8Array(payload) : null;
     if (!bytes || bytes.byteLength === 0) return null;
-    return URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
+    return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }));
   }
   function closeLightbox() {
     lightbox = null;
@@ -454,7 +454,7 @@
       const edit = block.type === 'editedimage' ? $state.snapshot(block.edit) : null;
       const request = invoke<ArrayBuffer>('project_preview_image', { projectId, path: block.path, edit })
         .then(payload => {
-          const url = bytesToPngBlobUrl(payload);
+          const url = bytesToBlobUrl(payload, 'image/png');
           if (!url) return;
           if (session === projectSession && inlineImageRequests.get(key) === request && project?.id === projectId) {
             const previous = inlineImages[key];
@@ -691,7 +691,7 @@
   ) {
     try {
       const payload = await invoke<ArrayBuffer>('project_preview_image', { projectId, path, edit });
-      const url = bytesToPngBlobUrl(payload);
+      const url = bytesToBlobUrl(payload, 'image/png');
       if (!url) throw new Error('Immagine PNG non valida');
       if (generation !== previewLoadGeneration || !figure.isConnected) {
         URL.revokeObjectURL(url);
@@ -723,7 +723,47 @@
     }
   }
 
-  function hydratePreviewImages(doc: globalThis.Document, generation: number) {
+  async function loadPreviewVideo(
+    figure: HTMLElement,
+    projectId: string,
+    block: Extract<Block, { type: 'video' | 'editedvideo' }>,
+    generation: number,
+  ) {
+    try {
+      const payload = await invoke<ArrayBuffer>('project_preview_video', { projectId, block });
+      const url = bytesToBlobUrl(payload, 'video/mp4');
+      if (!url) throw new Error('Video MP4 non valido');
+      if (generation !== previewLoadGeneration || !figure.isConnected) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      previewBlobUrls.add(url);
+      const doc = figure.ownerDocument;
+      const video = doc.createElement('video');
+      video.controls = true;
+      video.preload = 'metadata';
+      video.src = url;
+      video.setAttribute('aria-label', block.alt);
+      video.textContent = block.alt;
+      const slot = figure.querySelector('.preview-media-slot');
+      if (slot) slot.replaceWith(video);
+      else figure.prepend(video);
+      figure.dataset.mediaState = 'loaded';
+    } catch (cause) {
+      if (generation !== previewLoadGeneration || !figure.isConnected) return;
+      const doc = figure.ownerDocument;
+      const alert = doc.createElement('div');
+      alert.className = 'preview-media-error';
+      alert.setAttribute('role', 'alert');
+      alert.textContent = `Video non disponibile: ${String(cause)}`;
+      const slot = figure.querySelector('.preview-media-slot');
+      if (slot) slot.replaceWith(alert);
+      else figure.prepend(alert);
+      figure.dataset.mediaState = 'error';
+    }
+  }
+
+  function hydratePreviewMedia(doc: globalThis.Document, generation: number) {
     const snapshot = previewProjectSnapshot;
     if (!snapshot) return;
     doc.addEventListener('click', event => {
@@ -734,14 +774,22 @@
       const img = link.querySelector('img');
       openLightbox(link.href, img?.alt ?? '');
     });
-    const figures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="image"]');
-    for (const figure of figures) {
+    const imageFigures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="image"]');
+    for (const figure of imageFigures) {
       const stepIndex = Number(figure.dataset.stepIndex);
       const blockIndex = Number(figure.dataset.blockIndex);
       const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
       if (!block || (block.type !== 'image' && block.type !== 'editedimage')) continue;
       const edit = block.type === 'editedimage' ? block.edit : null;
       void loadPreviewImage(figure, snapshot.id, block.path, edit, block.alt, generation);
+    }
+    const videoFigures = doc.querySelectorAll<HTMLElement>('figure[data-preview-media="video"]');
+    for (const figure of videoFigures) {
+      const stepIndex = Number(figure.dataset.stepIndex);
+      const blockIndex = Number(figure.dataset.blockIndex);
+      const block = snapshot.steps[stepIndex]?.blocks[blockIndex];
+      if (!block || (block.type !== 'video' && block.type !== 'editedvideo')) continue;
+      void loadPreviewVideo(figure, snapshot.id, block, generation);
     }
   }
 
@@ -751,7 +799,7 @@
     applyPreviewTheme();
     const doc = frame?.contentDocument;
     const win = frame?.contentWindow;
-    if (doc) hydratePreviewImages(doc, generation);
+    if (doc) hydratePreviewMedia(doc, generation);
     if (!win) return;
     if (selected && scrolledPreviewStep !== selected) {
       if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;

@@ -642,7 +642,18 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
                         html.push_str(&format!("<figure><a href=\"{output}\"><img src=\"{output}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
                     }
                 }
-                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt))),
+                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => {
+                    if preview_placeholders {
+                        html.push_str(&format!(
+                            "<figure data-preview-media=\"video\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div><figcaption>{}</figcaption></figure>",
+                            escape(path),
+                            escape(alt),
+                            escape(alt)
+                        ));
+                    } else {
+                        html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt)));
+                    }
+                }
                 Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p)),
                 Block::Guideref { guide, label } => html.push_str(&target_html(Some(&Target::Guide { id: guide.clone() }), label, p)),
                 Block::Choice { alternatives } => {

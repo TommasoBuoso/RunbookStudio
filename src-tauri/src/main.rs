@@ -55,6 +55,7 @@ fn main() {
             projects::preview_project,
             projects::project_image_source,
             projects::project_preview_image,
+            projects::project_preview_video,
             projects::import_project_image,
             projects::create_project_annotation_layer,
             projects::import_project_video,

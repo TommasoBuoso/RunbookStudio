@@ -176,11 +176,12 @@ fn video_import_and_playback_reject_junctions_and_traversal_without_external_wri
             .is_err()
     );
     let mut p = opened.project().clone();
-    p.steps[0].blocks = vec![Block::Video {
+    let external_block = Block::Video {
         path: "risorse/external.mp4".into(),
         alt: "Video".into(),
-    }];
-    assert!(opened.preview(&p).is_err());
+    };
+    p.steps[0].blocks = vec![external_block.clone()];
+    assert!(opened.preview_video(&external_block).is_err());
     p.steps[0].blocks = vec![Block::Video {
         path: "risorse/../../external.mp4".into(),
         alt: "Video".into(),
@@ -265,7 +266,8 @@ fn pending_video_preview_does_not_block_durable_author_save() {
     std::env::set_var("RUNBOOK_PREVIEW_TEST_GATE", listener.local_addr().unwrap().to_string());
     let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { accepted_tx.send(listener.accept()).unwrap(); });
-    let preview = std::thread::spawn(move || reader.preview(reader.project()));
+    let preview_block = reader.project().steps[0].blocks[0].clone();
+    let preview = std::thread::spawn(move || reader.preview_video(&preview_block));
     let (mut gate, _) = accepted_rx.recv_timeout(Duration::from_secs(20))
         .expect("preview did not reach video validation").unwrap();
     gate.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -277,9 +279,9 @@ fn pending_video_preview_does_not_block_durable_author_save() {
     let elapsed = started.elapsed();
     eprintln!("preview pending; author save: {saved:?}; elapsed: {elapsed:?}");
     gate.write_all(b"x").unwrap();
-    let html = preview.join().unwrap().unwrap();
+    let bytes = preview.join().unwrap().unwrap();
     std::env::remove_var("RUNBOOK_PREVIEW_TEST_GATE");
-    assert!(html.contains("data:video/mp4;base64,"));
+    assert!(!bytes.is_empty());
     assert!(saved.is_ok(), "pending read-only video preview blocked durable author save: {saved:?}");
     assert!(elapsed < Duration::from_secs(1), "save waited for video preview: {elapsed:?}");
     let reopened = archive.open_project(&author.project().id).unwrap();
@@ -309,17 +311,20 @@ fn changed_video_range_cannot_reuse_full_length_selection() {
     if opened.save(changed.clone()).is_ok() {
         changed = opened.project().clone();
     }
-    assert!(opened.preview(&changed).is_err(), "stale full-length selection was previewed as a trim");
+    assert!(opened.preview(&changed).is_ok());
+    assert!(opened.preview_video(&changed.steps[0].blocks[0]).is_err(), "stale full-length selection was previewed as a trim");
     assert!(opened.confirm_and_publish("collega", "2026-06-01", true).is_err());
     opened.trim_video(&step, 0, 500, 1500).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert!(reopened.preview(reopened.project()).is_ok());
+    assert!(reopened.preview_video(&reopened.project().steps[0].blocks[0]).is_ok());
     assert!(reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap().published);
     let source = root.path().join("progetti").join(&reopened.project().id);
     let Block::Editedvideo { path, original, .. } = &reopened.project().steps[0].blocks[0] else { panic!() };
     let mut legacy = reopened.project().clone();
     if let Block::Editedvideo { binding, .. } = &mut legacy.steps[0].blocks[0] { *binding = None; }
-    assert!(reopened.preview(&legacy).unwrap_err().contains("Riapplicare il taglio video"));
+    assert!(reopened.preview(&legacy).is_ok());
+    assert!(reopened.preview_video(&legacy.steps[0].blocks[0]).unwrap_err().contains("Riapplicare il taglio video"));
     for name in [path, original] {
         let file = source.join(name);
         let bytes = fs::read(&file).unwrap();
@@ -327,7 +332,8 @@ fn changed_video_range_cannot_reuse_full_length_selection() {
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
         fs::write(&file, &tampered).unwrap();
-        assert!(reopened.preview(reopened.project()).is_err());
+        assert!(reopened.preview(reopened.project()).is_ok());
+        assert!(reopened.preview_video(&reopened.project().steps[0].blocks[0]).is_err());
         fs::write(file, bytes).unwrap();
     }
     reopened.save(legacy).unwrap();
@@ -391,11 +397,14 @@ fn author_imports_video_at_chosen_position_and_reopens_without_external_file() {
             .unwrap()
             .starts_with("data:video/mp4;base64,")
     );
-    assert!(
+    let html = reopened.preview(reopened.project()).unwrap();
+    assert!(!html.contains("data:video/mp4;base64,"));
+    assert!(html.contains("data-preview-media=\"video\""));
+    assert_eq!(
         reopened
-            .preview(reopened.project())
-            .unwrap()
-            .contains("data:video/mp4;base64,")
+            .preview_video(&reopened.project().steps[0].blocks[1])
+            .unwrap(),
+        fs::read(source.join(path)).unwrap()
     );
 }
 
@@ -513,11 +522,13 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
         let mut p = reopened.project().clone();
         p.steps = steps;
         reopened.save(p).unwrap();
+        let html = reopened.preview(reopened.project()).unwrap();
+        assert!(!html.contains("data:video/mp4;base64,"));
+        assert!(html.contains("data-preview-media=\"video\""));
         assert!(
             reopened
-                .preview(reopened.project())
-                .unwrap()
-                .contains("data:video/mp4;base64,")
+                .preview_video(&reopened.project().steps[0].blocks[0])
+                .is_ok()
         );
         assert!(!reopened.publication_status().unwrap().verified);
     }

@@ -22,14 +22,6 @@ fn decoded(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, pixels)
 }
 
-#[cfg(windows)]
-fn extract_data_uri(html: &str, prefix: &str) -> String {
-    let start = html.find(prefix).expect("missing data URI in preview HTML");
-    let rest = &html[start..];
-    let end = rest.find('"').expect("unterminated data URI attribute");
-    rest[..end].to_string()
-}
-
 #[test]
 fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
     let root = tempfile::tempdir().unwrap();
@@ -236,23 +228,28 @@ fn video_preview_reuses_cache_on_text_edits_and_invalidates_on_trim_or_file_chan
     opened.complete_video_import(origin, &fixture).unwrap();
 
     let first_html = opened.preview(opened.project()).unwrap();
-    let first_uri = extract_data_uri(&first_html, "data:video/mp4;base64,");
+    assert!(!first_html.contains("data:video/mp4"));
+    assert!(first_html.contains("media-src blob:"));
+    assert!(first_html.contains("data-preview-media=\"video\""));
+    let first_block = opened.project().steps[0].blocks[0].clone();
+    let first_bytes = opened.preview_video(&first_block).unwrap();
 
     let mut text_edited = opened.project().clone();
     text_edited.title = "Solo testo modificato".into();
     let second_html = opened.preview(&text_edited).unwrap();
     assert!(second_html.contains("Solo testo modificato"));
-    assert_eq!(
-        extract_data_uri(&second_html, "data:video/mp4;base64,"),
-        first_uri
-    );
+    assert!(!second_html.contains("data:video/mp4"));
+    assert_eq!(opened.preview_video(&first_block).unwrap(), first_bytes);
 
     opened.trim_video(&step, 0, 200, 800).unwrap();
     let trimmed_html = opened.preview(opened.project()).unwrap();
-    let trimmed_uri = extract_data_uri(&trimmed_html, "data:video/mp4;base64,");
-    assert_ne!(trimmed_uri, first_uri);
+    assert!(!trimmed_html.contains("data:video/mp4"));
+    assert!(trimmed_html.contains("data-preview-media=\"video\""));
+    let trimmed_block = opened.project().steps[0].blocks[0].clone();
+    let trimmed_bytes = opened.preview_video(&trimmed_block).unwrap();
+    assert_ne!(trimmed_bytes, first_bytes);
 
-    let Block::Editedvideo { path, .. } = &opened.project().steps[0].blocks[0] else {
+    let Block::Editedvideo { path, .. } = &trimmed_block else {
         panic!("expected edited video");
     };
     let video_file = root
@@ -265,6 +262,90 @@ fn video_preview_reuses_cache_on_text_edits_and_invalidates_on_trim_or_file_chan
     let last = tampered.len() - 1;
     tampered[last] ^= 1;
     fs::write(&video_file, &tampered).unwrap();
-    assert!(opened.preview(opened.project()).is_err());
+    assert!(opened.preview(opened.project()).is_ok());
+    assert!(opened.preview_video(&trimmed_block).is_err());
     fs::write(&video_file, &saved_bytes).unwrap();
+    assert_eq!(opened.preview_video(&trimmed_block).unwrap(), saved_bytes);
+}
+
+fn minimal_structural_mp4() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&16u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftyp");
+    bytes.extend_from_slice(b"isom");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(b"moov");
+    bytes.extend_from_slice(&8u32.to_be_bytes());
+    bytes.extend_from_slice(b"mdat");
+    bytes
+}
+
+#[test]
+fn video_preview_uses_structural_mp4_without_transcoding_while_verification_and_publication_reject_undecodable_mp4() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut opened = archive.create().unwrap();
+
+    let project_dir = root.path().join("progetti").join(&opened.project().id);
+    let resources_dir = project_dir.join("risorse");
+    fs::create_dir_all(&resources_dir).unwrap();
+    let structural_mp4 = minimal_structural_mp4();
+    let video_path = "risorse/video-strutturale.mp4".to_string();
+    fs::write(project_dir.join(&video_path), &structural_mp4).unwrap();
+
+    let mut project = opened.project().clone();
+    project.title = "Confine validazione video".into();
+    project.authors = vec!["autore".into()];
+    project.maintainer = "autore".into();
+    project.steps[0].title = "Passaggio video".into();
+    project.steps[0].expected = "Video controllato".into();
+    let video_block = Block::Video {
+        path: video_path.clone(),
+        alt: "Clip strutturale".into(),
+    };
+    project.steps[0].blocks = vec![video_block.clone()];
+    opened.save(project).unwrap();
+    let mut opened = archive.open_project(&opened.project().id).unwrap();
+
+    let html = opened.preview(opened.project()).unwrap();
+    assert!(!html.contains("data:video/mp4"));
+    assert!(html.contains("media-src blob:"));
+    assert!(html.contains("data-preview-media=\"video\""));
+    assert!(html.contains("Caricamento video…"));
+
+    let preview_bytes = opened.preview_video(&video_block).unwrap();
+    assert_eq!(preview_bytes, structural_mp4);
+
+    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
+    assert!(opened
+        .confirm_and_publish("collega", "2026-06-01", true)
+        .is_err());
+
+    let stale_edited = Block::Editedvideo {
+        path: video_path.clone(),
+        original: video_path.clone(),
+        alt: "Clip tagliata".into(),
+        start_ms: 0,
+        end_ms: 500,
+        binding: None,
+    };
+    assert!(opened
+        .preview_video(&stale_edited)
+        .unwrap_err()
+        .contains("Riapplicare il taglio video"));
+
+    let traversal = Block::Video {
+        path: "risorse/../../external.mp4".into(),
+        alt: "Esterno".into(),
+    };
+    assert!(opened.preview_video(&traversal).is_err());
+
+    fs::write(project_dir.join(&video_path), b"not an mp4").unwrap();
+    assert!(opened.preview(opened.project()).is_ok());
+    assert!(opened.preview_video(&video_block).is_err());
+
+    fs::remove_file(project_dir.join(&video_path)).unwrap();
+    assert!(opened.preview(opened.project()).is_ok());
+    assert!(opened.preview_video(&video_block).is_err());
 }

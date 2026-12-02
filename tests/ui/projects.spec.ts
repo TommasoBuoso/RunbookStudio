@@ -171,6 +171,11 @@ test.beforeEach(async ({ page }) => {
     let releasePreviewImageWaiters: (() => void)[] = [];
     const previewImageErrors = new Map<string, string>();
     let previewImageCalls: { path: string; edit: any }[] = [];
+    let holdPreviewVideo = false;
+    let releasePreviewVideoWaiters: (() => void)[] = [];
+    const previewVideoErrors = new Map<string, string>();
+    let previewVideoCalls: { block: any }[] = [];
+    let videoSequence = 0;
     let openTimerElapsed = false;
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let previewFiredBeforeDebounce: boolean | null = null;
@@ -304,7 +309,7 @@ test.beforeEach(async ({ page }) => {
           const p = projects.get(opened);
           if (p.revision !== Number(options.headers['x-project-revision'])) throw new Error('Destinazione modificata');
           const blocks = p.steps.find((s: any) => s.id === options.headers['x-step-id']).blocks;
-          blocks.splice(Number(options.headers['x-block-index']), 0, { type: 'editedvideo', path: 'risorse/video.mp4', original: 'risorse/originale.mp4', alt: '', start_ms: 0, end_ms: 2000 });
+          blocks.splice(Number(options.headers['x-block-index']), 0, { type: 'editedvideo', path: `risorse/video-${++videoSequence}.mp4`, original: 'risorse/originale.mp4', alt: '', start_ms: 0, end_ms: 2000 });
           p.revision++; p.verification = null; persist();
           return structuredClone(p);
         }
@@ -328,6 +333,30 @@ test.beforeEach(async ({ page }) => {
           if (forcedError) throw new Error(forcedError);
           return dataUriToBuffer(args.edit ? editedImageSource : imageSource);
         }
+        if (command === 'project_preview_video') {
+          if (args.projectId !== opened) throw new Error('Progetto video non più aperto');
+          previewVideoCalls.push({ block: structuredClone(args.block) });
+          if (holdPreviewVideo) await new Promise<void>(resolve => releasePreviewVideoWaiters.push(resolve));
+          const forcedError = previewVideoErrors.get(args.block?.path);
+          if (forcedError) throw new Error(forcedError);
+          const storedVideo = sessionStorage.getItem('mock-video-source');
+          if (storedVideo) return dataUriToBuffer(storedVideo);
+          return new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]).buffer;
+        }
+        if (command === 'test_hold_preview_video') { holdPreviewVideo = args.hold; return; }
+        if (command === 'test_release_preview_video') {
+          holdPreviewVideo = false;
+          const waiters = releasePreviewVideoWaiters;
+          releasePreviewVideoWaiters = [];
+          for (const resolve of waiters) resolve();
+          return;
+        }
+        if (command === 'test_preview_video_error') {
+          if (args.error) previewVideoErrors.set(args.path, args.error);
+          else previewVideoErrors.delete(args.path);
+          return;
+        }
+        if (command === 'test_preview_video_calls') return structuredClone(previewVideoCalls);
         if (command === 'test_hold_preview') { holdPreview = args.hold; return; }
         if (command === 'test_release_preview') { holdPreview = false; releasePreview?.(); releasePreview = undefined; return; }
         if (command === 'test_hold_preview_image') { holdPreviewImage = args.hold; return; }
@@ -386,7 +415,7 @@ test.beforeEach(async ({ page }) => {
           if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
-          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
+          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : (b.type === 'video' || b.type === 'editedvideo') ? `<figure data-preview-media="video" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento video…</div><figcaption>${escape(b.alt)}</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
         if (command === 'test_pause_background') {
@@ -2955,5 +2984,88 @@ test('preview isolates a broken image error to its single block while keeping th
   await expect(preview.getByRole('img', { name: 'Immagine valida', exact: true })).toBeVisible();
   const brokenFigure = preview.locator('figure[data-media-path="risorse/importata-2.png"]');
   await expect(brokenFigure.getByRole('alert')).toContainText('Riapplicare gli oggetti immagine');
+  await expect(page.locator('aside[aria-label="Anteprima"] > p[role="alert"]')).toHaveCount(0);
+});
+
+test('preview opens immediately with video placeholder and loads video progressively via binary blob URL', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida con video');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio video');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Istruzioni subito visibili');
+
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+  await insert(page, 'video', 0, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'dimostrazione.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 2')).fill('Dimostrazione principale');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview_video', { hold: true }));
+  await page.getByRole('button', { name: 'Guida con video', exact: true }).click();
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByRole('heading', { name: 'Guida con video', exact: true })).toBeVisible();
+  await expect(preview.getByText('Istruzioni subito visibili', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Caricamento video…', { exact: true })).toBeVisible();
+  const srcdoc = await iframe.getAttribute('srcdoc');
+  expect(srcdoc).not.toContain('data:video/mp4');
+  expect(srcdoc).toContain('media-src blob:');
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview_video'));
+
+  const previewVideo = preview.locator('figure[data-preview-media="video"] video');
+  await expect(previewVideo).toBeVisible();
+  await expect(previewVideo).toHaveAttribute('aria-label', 'Dimostrazione principale');
+  await expect(previewVideo).toHaveAttribute('src', /^blob:/);
+  const videoCalls = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'));
+  expect(videoCalls.length).toBeGreaterThan(0);
+  expect(videoCalls.at(-1).block.path).toBe('risorse/video-1.mp4');
+});
+
+test('preview isolates a broken video error to its single block while keeping the rest of the guide readable', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo leggibile accanto al video');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+  await insert(page, 'video', 0, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'primo.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 2')).fill('Video valido');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_error', {
+    path: 'risorse/video-2.mp4',
+    error: 'Riapplicare il taglio video',
+  }));
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await insert(page, 'video', 0, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'secondo.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 1')).fill('Video con binding obsoleto');
+
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByText('Testo leggibile accanto al video', { exact: true })).toBeVisible();
+  const validVideo = preview.locator('figure[data-media-path="risorse/video-1.mp4"] video');
+  await expect(validVideo).toBeVisible();
+  await expect(validVideo).toHaveAttribute('src', /^blob:/);
+  const brokenFigure = preview.locator('figure[data-media-path="risorse/video-2.mp4"]');
+  await expect(brokenFigure.getByRole('alert')).toContainText('Riapplicare il taglio video');
   await expect(page.locator('aside[aria-label="Anteprima"] > p[role="alert"]')).toHaveCount(0);
 });

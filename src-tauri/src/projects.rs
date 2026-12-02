@@ -697,6 +697,31 @@ pub async fn project_preview_image(
 }
 
 #[tauri::command]
+pub async fn project_preview_video(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    project_id: String,
+    block: runbook_publisher::Block,
+) -> Result<tauri::ipc::Response, String> {
+    controller(&window)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Projects>();
+        let opened = {
+            let session = state.0.lock().map_err(|e| e.to_string())?;
+            let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
+            if opened.project().id != project_id {
+                return Err("Progetto video non più aperto".into());
+            }
+            opened.clone()
+        };
+        opened.preview_video(&block)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 pub async fn preview_project(app: tauri::AppHandle, window: tauri::WebviewWindow, project: Project) -> Result<String, String> {
     controller(&window)?;
     tauri::async_runtime::spawn_blocking(move || {

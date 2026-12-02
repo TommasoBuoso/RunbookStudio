@@ -2,6 +2,10 @@ use super::*;
 
 const MAX: u64 = 64 * 1024 * 1024;
 
+pub(super) fn validate_mp4_structure(bytes: &[u8]) -> Result<(), String> {
+    mp4(bytes)
+}
+
 fn mp4(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX {
         return Err("Video oltre 64 MiB".into());

@@ -373,13 +373,21 @@ fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_ve
     let preview_content = content(&preview);
     let published_content = content(&published);
     assert!(preview_content.contains("data-preview-media=\"image\""));
+    assert!(preview_content.contains("data-preview-media=\"video\""));
     assert!(!preview_content.contains("data:image/png"));
+    assert!(!preview_content.contains("data:video/mp4"));
     assert!(published_content.contains("src=\"risorse/immagine-0-1.png\""));
+    assert!(published_content.contains("src=\"risorse/esempio.mp4\""));
     assert_eq!(
-        preview_content.replace(
-            "<figure data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"1\" data-media-path=\"risorse/schermata.png\" data-media-alt=\"Riquadro blu di esempio: cartella disponibile offline\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
-            "<figure><a href=\"risorse/immagine-0-1.png\"><img src=\"risorse/immagine-0-1.png\" alt=\"Riquadro blu di esempio: cartella disponibile offline\"></a><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
-        ),
+        preview_content
+            .replace(
+                "<figure data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"1\" data-media-path=\"risorse/schermata.png\" data-media-alt=\"Riquadro blu di esempio: cartella disponibile offline\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+                "<figure><a href=\"risorse/immagine-0-1.png\"><img src=\"risorse/immagine-0-1.png\" alt=\"Riquadro blu di esempio: cartella disponibile offline\"></a><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+            )
+            .replace(
+                "<figure data-preview-media=\"video\" data-step-index=\"0\" data-block-index=\"2\" data-media-path=\"risorse/esempio.mp4\" data-media-alt=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
+                "<figure><video controls preload=\"metadata\" src=\"risorse/esempio.mp4\" aria-label=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\">Video didattico di due secondi; non contiene istruzioni aggiuntive</video><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
+            ),
         published_content
     );
     let before = tree(&publication);
