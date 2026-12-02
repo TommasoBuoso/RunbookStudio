@@ -3069,3 +3069,198 @@ test('preview isolates a broken video error to its single block while keeping th
   await expect(brokenFigure.getByRole('alert')).toContainText('Riapplicare il taglio video');
   await expect(page.locator('aside[aria-label="Anteprima"] > p[role="alert"]')).toHaveCount(0);
 });
+
+test('preview lazily loads media near the viewport on open, loads off-screen media on scroll or step selection, and avoids duplicate requests', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida lunga lazy');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Primo visibile');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Introduzione breve');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'visibile.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Immagine visibile');
+  await insert(page, 'video', 1, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'visibile.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 3')).fill('Video visibile');
+
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Secondo spaziatore');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill(Array(90).fill('Contenuto di separazione per spingere i media fuori schermo').join('\n'));
+
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Terzo lontano');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Passaggio lontano fuori viewport');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'lontana.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Immagine lontana');
+  await insert(page, 'video', 1, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'lontano.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 3')).fill('Video lontano');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  const imageCallsBeforeOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  const videoCallsBeforeOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
+
+  await page.getByRole('button', { name: 'Guida lunga lazy', exact: true }).click();
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+
+  await expect(preview.getByRole('img', { name: 'Immagine visibile', exact: true })).toBeVisible();
+  await expect(preview.locator('figure[data-media-path="risorse/video-1.mp4"] video')).toBeVisible();
+  await page.waitForTimeout(150);
+
+  const imageCallsAfterOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).slice(imageCallsBeforeOpen);
+  const videoCallsAfterOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).slice(videoCallsBeforeOpen);
+  expect(imageCallsAfterOpen.some((call: any) => call.path === 'risorse/importata-1.png')).toBe(true);
+  expect(imageCallsAfterOpen.some((call: any) => call.path === 'risorse/importata-2.png')).toBe(false);
+  expect(videoCallsAfterOpen.map((call: any) => call.block.path)).toEqual(['risorse/video-1.mp4']);
+  await expect(preview.locator('figure[data-media-path="risorse/importata-2.png"] .preview-media-slot')).toHaveText('Caricamento immagine…');
+  await expect(preview.locator('figure[data-media-path="risorse/video-2.mp4"] .preview-media-slot')).toHaveText('Caricamento video…');
+
+  await iframe.evaluate((el: HTMLIFrameElement) => {
+    const win = el.contentWindow!;
+    win.scrollTo(0, el.contentDocument!.documentElement.scrollHeight);
+  });
+
+  await expect(preview.getByRole('img', { name: 'Immagine lontana', exact: true })).toBeVisible();
+  await expect(preview.locator('figure[data-media-path="risorse/video-2.mp4"] video')).toBeVisible();
+
+  const imageCallsAfterScroll = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).slice(imageCallsBeforeOpen);
+  const videoCallsAfterScroll = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).slice(videoCallsBeforeOpen);
+  const farImageCount = imageCallsAfterScroll.filter((call: any) => call.path === 'risorse/importata-2.png').length;
+  const farVideoCount = videoCallsAfterScroll.filter((call: any) => call.block.path === 'risorse/video-2.mp4').length;
+  expect(farImageCount).toBe(1);
+  expect(farVideoCount).toBe(1);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  await page.waitForTimeout(100);
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, el.contentDocument!.documentElement.scrollHeight));
+  await page.waitForTimeout(100);
+
+  const imageCallsAfterRepeatedScroll = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).slice(imageCallsBeforeOpen);
+  const videoCallsAfterRepeatedScroll = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).slice(videoCallsBeforeOpen);
+  expect(imageCallsAfterRepeatedScroll.filter((call: any) => call.path === 'risorse/importata-2.png').length).toBe(1);
+  expect(videoCallsAfterRepeatedScroll.filter((call: any) => call.block.path === 'risorse/video-2.mp4').length).toBe(1);
+
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  const imageCallsBeforeSecondOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  const videoCallsBeforeSecondOpen = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
+
+  await page.getByRole('button', { name: 'Guida lunga lazy', exact: true }).click();
+  await expect(preview.getByRole('img', { name: 'Immagine visibile', exact: true })).toBeVisible();
+  await page.waitForTimeout(150);
+
+  const videoCallsBeforeStepSelect = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).slice(videoCallsBeforeSecondOpen);
+  expect(videoCallsBeforeStepSelect.map((call: any) => call.block.path)).toEqual(['risorse/video-1.mp4']);
+
+  await page.getByRole('button', { name: 'Seleziona 3: Terzo lontano', exact: true }).click();
+  await expect(preview.getByRole('img', { name: 'Immagine lontana', exact: true })).toBeVisible();
+  await expect(preview.locator('figure[data-media-path="risorse/video-2.mp4"] video')).toBeVisible();
+
+  const imageCallsAfterStepSelect = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).slice(imageCallsBeforeSecondOpen);
+  const videoCallsAfterStepSelect = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).slice(videoCallsBeforeSecondOpen);
+  expect(imageCallsAfterStepSelect.some((call: any) => call.path === 'risorse/importata-2.png')).toBe(true);
+  expect(videoCallsAfterStepSelect.filter((call: any) => call.block.path === 'risorse/video-2.mp4').length).toBe(1);
+});
+
+test('preview revokes blob URLs on single-media replacement, hiding preview, and switching project', async ({ page }) => {
+  await page.evaluate(() => {
+    const revoked: string[] = [];
+    const originalRevoke = URL.revokeObjectURL.bind(URL);
+    (window as any).__revokedBlobUrls = revoked;
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url);
+      return originalRevoke(url);
+    };
+  });
+
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo iniziale');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'schermata.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Schermata da modificare');
+  await insert(page, 'video', 1, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 3')).fill('Clip di prova');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  const previewImg = preview.getByRole('img', { name: 'Schermata da modificare', exact: true });
+  const previewVideo = preview.locator('figure[data-media-path="risorse/video-1.mp4"] video');
+  await expect(previewImg).toBeVisible();
+  await expect(previewVideo).toBeVisible();
+
+  const initialImageBlob = await previewImg.getAttribute('src');
+  const initialVideoBlob = await previewVideo.getAttribute('src');
+  expect(initialImageBlob).toMatch(/^blob:/);
+  expect(initialVideoBlob).toMatch(/^blob:/);
+
+  await blockAction(page, 'Modifica immagine 2');
+  const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+
+  await expect(previewImg).not.toHaveAttribute('src', initialImageBlob!);
+  const replacedImageBlob = await previewImg.getAttribute('src');
+  expect(replacedImageBlob).toMatch(/^blob:/);
+  await expect.poll(() => page.evaluate((url) => (window as any).__revokedBlobUrls.includes(url), initialImageBlob!)).toBe(true);
+
+  const videoBlobBeforeHide = await previewVideo.getAttribute('src');
+  expect(videoBlobBeforeHide).toMatch(/^blob:/);
+
+  await page.getByRole('button', { name: 'Nascondi anteprima', exact: true }).click();
+  await expect(page.locator('iframe[title="Anteprima guida"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate((urls: string[]) => urls.every(url => (window as any).__revokedBlobUrls.includes(url)), [replacedImageBlob!, videoBlobBeforeHide!])).toBe(true);
+
+  await page.getByRole('button', { name: 'Mostra anteprima', exact: true }).click();
+  await expect(previewImg).toBeVisible();
+  await expect(previewVideo).toBeVisible();
+  const reopenedImageBlob = await previewImg.getAttribute('src');
+  const reopenedVideoBlob = await previewVideo.getAttribute('src');
+  expect(reopenedImageBlob).toMatch(/^blob:/);
+  expect(reopenedVideoBlob).toMatch(/^blob:/);
+  expect(reopenedImageBlob).not.toBe(replacedImageBlob);
+  expect(reopenedVideoBlob).not.toBe(videoBlobBeforeHide);
+
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await expect.poll(() => page.evaluate((urls: string[]) => urls.every(url => (window as any).__revokedBlobUrls.includes(url)), [reopenedImageBlob!, reopenedVideoBlob!])).toBe(true);
+});
