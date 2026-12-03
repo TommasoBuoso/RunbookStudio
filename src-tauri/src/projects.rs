@@ -670,6 +670,34 @@ pub fn project_image_source(state: tauri::State<Projects>, window: tauri::Webvie
     opened.image_source(&path)
 }
 
+async fn preview_media_response<F>(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    project_id: String,
+    mismatch_error: &'static str,
+    load: F,
+) -> Result<tauri::ipc::Response, String>
+where
+    F: FnOnce(OpenProject) -> Result<Vec<u8>, String> + Send + 'static,
+{
+    controller(&window)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Projects>();
+        let opened = {
+            let session = state.0.lock().map_err(|e| e.to_string())?;
+            let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
+            if opened.project().id != project_id {
+                return Err(mismatch_error.into());
+            }
+            opened.clone()
+        };
+        load(opened)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 #[tauri::command]
 pub async fn project_preview_image(
     app: tauri::AppHandle,
@@ -678,22 +706,14 @@ pub async fn project_preview_image(
     path: String,
     edit: Option<runbook_publisher::ImageEdit>,
 ) -> Result<tauri::ipc::Response, String> {
-    controller(&window)?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Projects>();
-        let opened = {
-            let session = state.0.lock().map_err(|e| e.to_string())?;
-            let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
-            if opened.project().id != project_id {
-                return Err("Progetto immagine non più aperto".into());
-            }
-            opened.clone()
-        };
-        opened.preview_image(&path, edit.as_ref())
-    })
+    preview_media_response(
+        app,
+        window,
+        project_id,
+        "Progetto immagine non più aperto",
+        move |opened| opened.preview_image(&path, edit.as_ref()),
+    )
     .await
-    .map_err(|e| e.to_string())??;
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -703,22 +723,14 @@ pub async fn project_preview_video(
     project_id: String,
     block: runbook_publisher::Block,
 ) -> Result<tauri::ipc::Response, String> {
-    controller(&window)?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Projects>();
-        let opened = {
-            let session = state.0.lock().map_err(|e| e.to_string())?;
-            let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
-            if opened.project().id != project_id {
-                return Err("Progetto video non più aperto".into());
-            }
-            opened.clone()
-        };
-        opened.preview_video(&block)
-    })
+    preview_media_response(
+        app,
+        window,
+        project_id,
+        "Progetto video non più aperto",
+        move |opened| opened.preview_video(&block),
+    )
     .await
-    .map_err(|e| e.to_string())??;
-    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]

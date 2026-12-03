@@ -415,7 +415,7 @@ test.beforeEach(async ({ page }) => {
           if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
           const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
-          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : (b.type === 'video' || b.type === 'editedvideo') ? `<figure data-preview-media="video" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento video…</div><figcaption>${escape(b.alt)}</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
+          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>body{margin:0}</style></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : (b.type === 'video' || b.type === 'editedvideo') ? `<figure data-preview-media="video" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento video…</div><figcaption>${escape(b.alt)}</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
         if (command === 'test_pause_background') {
@@ -3267,12 +3267,13 @@ test('preview revokes blob URLs on single-media replacement, hiding preview, and
 
 test('live text edits update preview in-place without reloading iframe, triggering media IPCs, or losing scroll, theme, and mounted media nodes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 600 });
+  const sampleMp4 = await readFile(resolve(dirname(fileURLToPath(import.meta.url)), '../../fixtures/sample/risorse/esempio.mp4'));
+  await page.evaluate(source => (window as any).__TAURI_INTERNALS__.invoke('test_recording_source', { source }), `data:video/mp4;base64,${sampleMp4.toString('base64')}`);
   await page.getByRole('button', { name: 'Modalità scura', exact: true }).click();
   await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
 
   const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
-  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
 
   await openMetadata(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Guida iniziale');
@@ -3292,7 +3293,7 @@ test('live text edits update preview in-place without reloading iframe, triggeri
   await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
     name: 'clip.mp4',
     mimeType: 'video/mp4',
-    buffer: mp4Bytes,
+    buffer: sampleMp4,
   });
   await (await mediaField(page, 'Descrizione video 3')).fill('Video stabile');
 
@@ -3318,6 +3319,17 @@ test('live text edits update preview in-place without reloading iframe, triggeri
   await expect(previewVideo).toBeVisible();
   await expect(preview.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(preview.getByText('Avviso iniziale', { exact: true })).toBeVisible();
+
+  await expect.poll(() => previewVideo.evaluate((node: HTMLVideoElement) => node.readyState)).toBeGreaterThanOrEqual(2);
+  await previewVideo.evaluate(async (node: HTMLVideoElement) => {
+    node.muted = true;
+    node.loop = true;
+    node.playbackRate = 0.25;
+    node.currentTime = 0.2;
+    await node.play();
+  });
+  await expect.poll(() => previewVideo.evaluate((node: HTMLVideoElement) => !node.paused && node.currentTime >= 0.2)).toBe(true);
+  const videoTimeBefore = await previewVideo.evaluate((node: HTMLVideoElement) => node.currentTime);
 
   await iframe.evaluate((el: HTMLIFrameElement) => {
     const doc = el.contentDocument!;
@@ -3381,6 +3393,9 @@ test('live text edits update preview in-place without reloading iframe, triggeri
       sameVideo: video === check.video,
       sameImgSrc: img?.getAttribute('src') === check.imgSrc,
       sameVideoSrc: video?.getAttribute('src') === check.videoSrc,
+      videoPaused: (video as HTMLVideoElement | null)?.paused ?? true,
+      videoCurrentTime: (video as HTMLVideoElement | null)?.currentTime ?? 0,
+      videoPlaybackRate: (video as HTMLVideoElement | null)?.playbackRate ?? 1,
       detached: check.wasDetached(),
       theme: doc.documentElement.dataset.theme,
       scrollY: el.contentWindow!.scrollY,
@@ -3392,9 +3407,47 @@ test('live text edits update preview in-place without reloading iframe, triggeri
   expect(inPlace.sameVideo).toBe(true);
   expect(inPlace.sameImgSrc).toBe(true);
   expect(inPlace.sameVideoSrc).toBe(true);
+  expect(inPlace.videoPaused).toBe(false);
+  expect(inPlace.videoCurrentTime).toBeGreaterThan(0);
+  expect(inPlace.videoCurrentTime).toBeGreaterThanOrEqual(videoTimeBefore);
+  expect(inPlace.videoPlaybackRate).toBe(0.25);
   expect(inPlace.detached).toBe(false);
   expect(inPlace.theme).toBe('dark');
   expect(Math.abs(inPlace.scrollY - scrollBefore)).toBeLessThan(20);
+});
+
+test('empty srcdoc reset during recovery does not mark preview ready or drop head CSP and styles', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida prima del conflitto');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByRole('heading', { name: 'Guida prima del conflitto', exact: true })).toBeVisible();
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_conflict'));
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida in conflitto');
+  await expect(page.getByRole('alert')).toContainText('Conflitto');
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_preview', { hold: true }));
+  await page.getByRole('button', { name: 'Riapri versione locale', exact: true }).click();
+
+  await expect.poll(() => iframe.evaluate((el: HTMLIFrameElement) => ({
+    srcdoc: el.getAttribute('srcdoc'),
+    hasCsp: !!el.contentDocument?.head.querySelector('meta[http-equiv="Content-Security-Policy"]'),
+  }))).toEqual({ srcdoc: '', hasCsp: false });
+
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_preview'));
+  await expect(preview.getByRole('heading', { name: 'Guida in conflitto', exact: true })).toBeVisible();
+
+  const headState = await iframe.evaluate((el: HTMLIFrameElement) => ({
+    csp: el.contentDocument?.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? null,
+    styleCount: el.contentDocument?.head.querySelectorAll('style').length ?? 0,
+  }));
+  expect(headState.csp).toContain("default-src 'none'");
+  expect(headState.styleCount).toBeGreaterThan(0);
 });
 
 test('adding, modifying, or removing a single media block updates only that media in preview without disturbing unchanged media, and re-showing preview reflects in-place edits', async ({ page }) => {

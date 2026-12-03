@@ -15,28 +15,73 @@ const MAX_CACHED_VIDEOS: usize = 16;
 struct PreviewCacheStats {
     image_hits: u64,
     image_misses: u64,
+    image_disk_reads: u64,
     video_hits: u64,
     video_misses: u64,
+    video_disk_reads: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ImageFileStamps {
+    original: FileStamp,
+    layer: Option<FileStamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VideoFileStamps {
+    selected: FileStamp,
+    original: Option<FileStamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ImageCacheKey {
     project_id: String,
     path: String,
-    original_hash: [u8; 32],
     edit_json: String,
+}
+
+#[derive(Clone)]
+struct CachedImage {
+    stamps: Option<ImageFileStamps>,
+    original_hash: [u8; 32],
     layer_hash: Option<[u8; 32]>,
+    bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct VideoCacheKey {
     project_id: String,
     path: String,
-    selected_hash: [u8; 32],
-    original_hash: Option<[u8; 32]>,
+    original_path: Option<String>,
     start_ms: u64,
     end_ms: u64,
     binding: Option<String>,
+}
+
+#[derive(Clone)]
+struct CachedVideo {
+    stamps: Option<VideoFileStamps>,
+    selected_hash: [u8; 32],
+    original_hash: Option<[u8; 32]>,
+    bytes: Vec<u8>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let checked = checked_existing(path).ok()?;
+    let metadata = fs::metadata(&checked).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok()?,
+    })
 }
 
 struct BoundedCache<K, V> {
@@ -58,9 +103,13 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
         self.entries.get(key).cloned()
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
-        self.entries.retain(|k, _| keep(k));
-        self.order.retain(|k| keep(k));
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.entries.get_mut(key)
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        self.entries.retain(|k, v| keep(k, v));
+        self.order.retain(|k| self.entries.contains_key(k));
     }
 
     fn insert(&mut self, key: K, value: V) {
@@ -77,10 +126,40 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> BoundedCache<K, V> {
 }
 
 struct PreviewMediaCache {
-    images: BoundedCache<ImageCacheKey, Vec<u8>>,
-    videos: BoundedCache<VideoCacheKey, Vec<u8>>,
+    images: BoundedCache<ImageCacheKey, CachedImage>,
+    videos: BoundedCache<VideoCacheKey, CachedVideo>,
     #[cfg(test)]
     stats: PreviewCacheStats,
+}
+
+impl PreviewMediaCache {
+    fn record_image_hit(&mut self) {
+        #[cfg(test)]
+        {
+            self.stats.image_hits += 1;
+        }
+    }
+
+    fn record_image_miss(&mut self) {
+        #[cfg(test)]
+        {
+            self.stats.image_misses += 1;
+        }
+    }
+
+    fn record_video_hit(&mut self) {
+        #[cfg(test)]
+        {
+            self.stats.video_hits += 1;
+        }
+    }
+
+    fn record_video_miss(&mut self) {
+        #[cfg(test)]
+        {
+            self.stats.video_misses += 1;
+        }
+    }
 }
 
 impl Default for PreviewMediaCache {
@@ -644,36 +723,58 @@ impl OpenProject {
                 return Err("Oggetti, ritaglio o oscuramenti non validi".into());
             }
         }
-        let original =
-            read_source(&self.path.join(path), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
-        let original_hash: [u8; 32] = Sha256::digest(&original).into();
-        let layer = edit
-            .and_then(|e| e.layer.as_ref())
-            .map(|p| read_source(&self.path.join(p), 64 * 1024 * 1024).map_err(|e| e.to_string()))
-            .transpose()?;
-        let layer_hash = layer.as_deref().map(|bytes| Sha256::digest(bytes).into());
         let edit_json = serde_json::to_string(&edit).map_err(|e| e.to_string())?;
         let key = ImageCacheKey {
             project_id: self.project.id.clone(),
             path: path.to_owned(),
-            original_hash,
             edit_json: edit_json.clone(),
-            layer_hash,
         };
+        let original_path = self.path.join(path);
+        let layer_path = edit.and_then(|e| e.layer.as_ref()).map(|p| self.path.join(p));
+        let current_stamps = file_stamp(&original_path).and_then(|original| {
+            let layer = match &layer_path {
+                Some(p) => Some(file_stamp(p)?),
+                None => None,
+            };
+            Some(ImageFileStamps { original, layer })
+        });
+        if let Some(stamps) = current_stamps {
+            let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
+            if let Some(cached) = cache.images.get(&key) {
+                if cached.stamps == Some(stamps) {
+                    cache.record_image_hit();
+                    return Ok(cached.bytes);
+                }
+            }
+        }
+        #[cfg(test)]
+        {
+            if let Ok(mut cache) = self.preview_cache.lock() {
+                cache.stats.image_disk_reads += 1;
+            }
+        }
+        let original = read_source(&original_path, 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        let original_hash: [u8; 32] = Sha256::digest(&original).into();
+        let layer = layer_path
+            .as_ref()
+            .map(|p| read_source(p, 64 * 1024 * 1024).map_err(|e| e.to_string()))
+            .transpose()?;
+        let layer_hash = layer.as_deref().map(|bytes| Sha256::digest(bytes).into());
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.images.retain(|k| {
+            cache.images.retain(|k, v| {
                 k.project_id != self.project.id
                     || k.path != path
-                    || (k.original_hash == original_hash
-                        && (k.edit_json != edit_json || k.layer_hash == layer_hash))
+                    || (v.original_hash == original_hash
+                        && (k.edit_json != edit_json || v.layer_hash == layer_hash))
             });
-            if let Some(cached) = cache.images.get(&key) {
-                #[cfg(test)]
-                {
-                    cache.stats.image_hits += 1;
+            if let Some(cached) = cache.images.get_mut(&key) {
+                if cached.original_hash == original_hash && cached.layer_hash == layer_hash {
+                    cached.stamps = current_stamps;
+                    let bytes = cached.bytes.clone();
+                    cache.record_image_hit();
+                    return Ok(bytes);
                 }
-                return Ok(cached);
             }
         }
         let bytes = if edit.is_some_and(ImageEdit::has_modifications) {
@@ -684,11 +785,16 @@ impl OpenProject {
         };
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            #[cfg(test)]
-            {
-                cache.stats.image_misses += 1;
-            }
-            cache.images.insert(key, bytes.clone());
+            cache.record_image_miss();
+            cache.images.insert(
+                key,
+                CachedImage {
+                    stamps: current_stamps,
+                    original_hash,
+                    layer_hash,
+                    bytes: bytes.clone(),
+                },
+            );
         }
         Ok(bytes)
     }
@@ -704,7 +810,10 @@ impl OpenProject {
                 end_ms,
                 binding,
                 ..
-            } => (path, Some((original.as_str(), *start_ms, *end_ms, binding.as_deref()))),
+            } => (
+                path,
+                Some((original.as_str(), *start_ms, *end_ms, binding.as_deref())),
+            ),
             _ => return Err("Blocco non video".into()),
         };
         if !valid_asset(path, ".mp4") {
@@ -717,57 +826,88 @@ impl OpenProject {
         }
         #[cfg(debug_assertions)]
         test_gate("RUNBOOK_PREVIEW_TEST_GATE")?;
-        let selected_bytes =
-            read_source(&self.path.join(path), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
-        let selected_hash: [u8; 32] = Sha256::digest(&selected_bytes).into();
-        let original_bytes = edited
-            .map(|(original, _, _, _)| {
-                read_source(&self.path.join(original), 64 * 1024 * 1024).map_err(|e| e.to_string())
-            })
-            .transpose()?;
-        let original_hash = original_bytes
-            .as_deref()
-            .map(|bytes| Sha256::digest(bytes).into());
-        let (start_ms, end_ms, binding) = edited
-            .map(|(_, s, e, b)| (s, e, b.map(str::to_owned)))
-            .unwrap_or((0, 0, None));
+        let (original_path, start_ms, end_ms, binding) = edited
+            .map(|(o, s, e, b)| (Some(o.to_owned()), s, e, b.map(str::to_owned)))
+            .unwrap_or((None, 0, 0, None));
         let key = VideoCacheKey {
             project_id: self.project.id.clone(),
             path: path.clone(),
-            selected_hash,
-            original_hash,
+            original_path: original_path.clone(),
             start_ms,
             end_ms,
             binding,
         };
-        {
+        let selected_file = self.path.join(path);
+        let original_file = original_path.as_ref().map(|p| self.path.join(p));
+        let current_stamps = file_stamp(&selected_file).and_then(|selected| {
+            let original = match &original_file {
+                Some(p) => Some(file_stamp(p)?),
+                None => None,
+            };
+            Some(VideoFileStamps { selected, original })
+        });
+        if let Some(stamps) = current_stamps {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            cache.videos.retain(|k| {
-                k.project_id != self.project.id
-                    || k.path != *path
-                    || (k.selected_hash == selected_hash && k.original_hash == original_hash)
-            });
             if let Some(cached) = cache.videos.get(&key) {
-                #[cfg(test)]
-                {
-                    cache.stats.video_hits += 1;
+                if cached.stamps == Some(stamps) {
+                    cache.record_video_hit();
+                    return Ok(cached.bytes);
                 }
-                return Ok(cached);
             }
         }
-        if let (Some((_, start_ms, end_ms, stored)), Some(source)) = (edited, original_bytes.as_deref()) {
-            if stored != Some(videos::binding(source, start_ms, end_ms, &selected_bytes).as_str()) {
+        #[cfg(test)]
+        {
+            if let Ok(mut cache) = self.preview_cache.lock() {
+                cache.stats.video_disk_reads += 1;
+            }
+        }
+        let selected_bytes =
+            read_source(&selected_file, 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        let selected_hash: [u8; 32] = Sha256::digest(&selected_bytes).into();
+        let original_bytes = original_file
+            .as_ref()
+            .map(|p| read_source(p, 64 * 1024 * 1024).map_err(|e| e.to_string()))
+            .transpose()?;
+        let original_hash = original_bytes
+            .as_deref()
+            .map(|bytes| Sha256::digest(bytes).into());
+        {
+            let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
+            cache.videos.retain(|k, v| {
+                k.project_id != self.project.id
+                    || k.path != *path
+                    || (v.selected_hash == selected_hash && v.original_hash == original_hash)
+            });
+            if let Some(cached) = cache.videos.get_mut(&key) {
+                if cached.selected_hash == selected_hash && cached.original_hash == original_hash {
+                    cached.stamps = current_stamps;
+                    let bytes = cached.bytes.clone();
+                    cache.record_video_hit();
+                    return Ok(bytes);
+                }
+            }
+        }
+        if let (Some((_, start_ms, end_ms, stored)), Some(source)) =
+            (edited, original_bytes.as_deref())
+        {
+            if stored != Some(videos::binding(source, start_ms, end_ms, &selected_bytes).as_str())
+            {
                 return Err("Riapplicare il taglio video".into());
             }
         }
         videos::validate_mp4_structure(&selected_bytes)?;
         {
             let mut cache = self.preview_cache.lock().map_err(|e| e.to_string())?;
-            #[cfg(test)]
-            {
-                cache.stats.video_misses += 1;
-            }
-            cache.videos.insert(key, selected_bytes.clone());
+            cache.record_video_miss();
+            cache.videos.insert(
+                key,
+                CachedVideo {
+                    stamps: current_stamps,
+                    selected_hash,
+                    original_hash,
+                    bytes: selected_bytes.clone(),
+                },
+            );
         }
         Ok(selected_bytes)
     }
@@ -1521,7 +1661,7 @@ mod tests {
         assert_eq!(cache.get(&"b"), Some(2));
         assert_eq!(cache.get(&"c"), Some(3));
 
-        cache.retain(|k| *k != "b");
+        cache.retain(|k, _| *k != "b");
         assert_eq!(cache.get(&"b"), None);
         assert_eq!(cache.get(&"c"), Some(3));
     }
@@ -1553,8 +1693,10 @@ mod tests {
             PreviewCacheStats {
                 image_hits: 0,
                 image_misses: 1,
+                image_disk_reads: 1,
                 video_hits: 0,
                 video_misses: 0,
+                video_disk_reads: 0,
             }
         );
 
@@ -1567,6 +1709,7 @@ mod tests {
         assert_eq!(opened_a.preview_image(&shared_path, None).unwrap(), inline_bytes);
         assert_eq!(opened_a.preview_cache_stats().image_hits, 1);
         assert_eq!(opened_a.preview_cache_stats().image_misses, 1);
+        assert_eq!(opened_a.preview_cache_stats().image_disk_reads, 1);
 
         let source_file_a = dir_a.join(&shared_path);
         let updated_pixels = png(2, 1, &[10, 20, 30, 255, 40, 50, 60, 255]);
@@ -1623,11 +1766,13 @@ mod tests {
         );
         assert_eq!(reopened_a.preview_cache_stats().image_misses, 4);
         assert_eq!(reopened_a.preview_cache_stats().image_hits, 4);
+        assert_eq!(reopened_a.preview_cache_stats().image_disk_reads, 4);
 
         let reopened_b = archive.open_project(&opened_b.project().id).unwrap();
         assert_eq!(reopened_b.preview_image(&shared_path, None).unwrap(), pixels_b);
         assert_eq!(reopened_b.preview_cache_stats().image_misses, 4);
         assert_eq!(reopened_b.preview_cache_stats().image_hits, 5);
+        assert_eq!(reopened_b.preview_cache_stats().image_disk_reads, 4);
 
         let fresh_archive = Archive::open(root.path()).unwrap();
         let fresh_a = fresh_archive.open_project(&opened_a.project().id).unwrap();
@@ -1691,11 +1836,13 @@ mod tests {
         assert_eq!(reopened_a.preview_video(&block_a).unwrap(), video_a);
         assert_eq!(reopened_a.preview_cache_stats().video_misses, 2);
         assert_eq!(reopened_a.preview_cache_stats().video_hits, 1);
+        assert_eq!(reopened_a.preview_cache_stats().video_disk_reads, 2);
 
         let reopened_b = archive.open_project(&opened_b.project().id).unwrap();
         assert_eq!(reopened_b.preview_video(&block_b).unwrap(), video_b);
         assert_eq!(reopened_b.preview_cache_stats().video_misses, 2);
         assert_eq!(reopened_b.preview_cache_stats().video_hits, 2);
+        assert_eq!(reopened_b.preview_cache_stats().video_disk_reads, 2);
 
         let updated_a = minimal_mp4(b"iso2");
         fs::write(dir_a.join(&shared_path), &updated_a).unwrap();
