@@ -597,9 +597,11 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
     Ok((p, artifacts))
 }
 
+const PREVIEW_MEDIA_CSS: &str = "\n.preview-media-slot { min-height: 4rem; display: flex; align-items: center; justify-content: center; border: 1px dashed #889; background: #f5f7fa; color: #334; padding: 1rem; }\n.preview-media-error { border: 2px solid #900; background: #fff0f0; color: #600; padding: .75rem 1rem; }\nhtml[data-theme=\"dark\"] .preview-media-slot { border-color: #777; background: #181818; color: #ccc; }\nhtml[data-theme=\"dark\"] .preview-media-error { border-color: #ff8a8a; background: #260000; color: #ffd4d4; }\n";
+
 pub fn render_preview(project: &Project) -> Result<String, String> {
     projects::validate_draft(project)?;
-    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), escape(&project.title), content_html(project, true)))
+    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), PREVIEW_MEDIA_CSS, escape(&project.title), content_html(project, true)))
 }
 
 fn target_html(target: Option<&Target>, label: &str, p: &Project) -> String {

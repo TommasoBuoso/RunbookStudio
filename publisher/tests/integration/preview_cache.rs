@@ -624,3 +624,17 @@ fn session_cache_invalidates_immediately_on_image_layer_crop_mask_and_video_chan
 
     assert_eq!(collect_paths(root.path()), before_video_update);
 }
+
+#[test]
+fn preview_only_css_stays_out_of_published_reader_stylesheet() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let project = archive.create().unwrap();
+    let html = project.preview(project.project()).unwrap();
+    assert!(html.contains(".preview-media-slot"));
+    assert!(html.contains(".preview-media-error"));
+
+    let published_css = include_str!("../../src/reader.css");
+    assert!(!published_css.contains(".preview-media-slot"));
+    assert!(!published_css.contains(".preview-media-error"));
+}
