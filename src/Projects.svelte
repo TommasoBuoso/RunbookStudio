@@ -493,23 +493,25 @@
       }
     }
   }
+  function teardownPreviewMedia() {
+    disconnectPreviewMediaObserver();
+    previewLoadGeneration++;
+    revokePreviewBlobUrls();
+  }
   function resetProjectSession() {
     projectSession++;
     publicationReady = false;
     clearInlineImages();
     previewDocumentReady = false;
     previewLoadedProjectId = '';
+    previewProjectSnapshot = null;
     latestPreviewHtml = '';
     preview = '';
-    disconnectPreviewMediaObserver();
-    previewLoadGeneration++;
-    revokePreviewBlobUrls();
+    teardownPreviewMedia();
   }
   $effect(() => () => {
     clearInlineImages();
-    disconnectPreviewMediaObserver();
-    previewLoadGeneration++;
-    revokePreviewBlobUrls();
+    teardownPreviewMedia();
   });
   $effect(() => {
     const currentProject = project;
@@ -751,90 +753,115 @@
     return rect.height > 0;
   }
 
-  async function loadPreviewImage(
-    figure: HTMLElement,
-    projectId: string,
-    path: string,
-    edit: ImageEdit | null,
-    alt: string,
-    expectedKey: string,
-    generation: number,
-  ) {
+  type PreviewMediaLoad = {
+    figure: HTMLElement;
+    expectedKey: string;
+    generation: number;
+    mimeType: 'image/png' | 'video/mp4';
+    invalidMessage: string;
+    errorPrefix: string;
+    slotSelector: string;
+    fetchBytes: () => Promise<ArrayBuffer>;
+    createElement: (doc: globalThis.Document, url: string) => HTMLElement;
+  };
+
+  async function loadPreviewMedia(params: PreviewMediaLoad) {
+    const { figure, expectedKey, generation } = params;
+    const isStale = () =>
+      generation !== previewLoadGeneration ||
+      !figure.isConnected ||
+      previewFigureKeys.get(figure) !== expectedKey;
     try {
-      const payload = await invoke<ArrayBuffer>('project_preview_image', { projectId, path, edit });
-      const url = bytesToBlobUrl(payload, 'image/png');
-      if (!url) throw new Error('Immagine PNG non valida');
-      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) {
+      const payload = await params.fetchBytes();
+      const url = bytesToBlobUrl(payload, params.mimeType);
+      if (!url) throw new Error(params.invalidMessage);
+      if (isStale()) {
         URL.revokeObjectURL(url);
         return;
       }
       setPreviewFigureBlobUrl(figure, url);
-      const doc = figure.ownerDocument;
-      const link = doc.createElement('a');
-      link.href = url;
-      const img = doc.createElement('img');
-      img.src = url;
-      img.alt = alt;
-      link.append(img);
-      const current = figure.querySelector('.preview-media-slot, a, .preview-media-error');
-      if (current) current.replaceWith(link);
-      else figure.prepend(link);
+      const element = params.createElement(figure.ownerDocument, url);
+      const current = figure.querySelector(params.slotSelector);
+      if (current) current.replaceWith(element);
+      else figure.prepend(element);
       figure.dataset.mediaState = 'loaded';
     } catch (cause) {
-      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) return;
+      if (isStale()) return;
       revokePreviewFigureBlobUrl(figure);
-      const doc = figure.ownerDocument;
-      const alert = doc.createElement('div');
+      const alert = figure.ownerDocument.createElement('div');
       alert.className = 'preview-media-error';
       alert.setAttribute('role', 'alert');
-      alert.textContent = `Immagine non disponibile: ${String(cause)}`;
-      const current = figure.querySelector('.preview-media-slot, a, .preview-media-error');
+      alert.textContent = `${params.errorPrefix}: ${String(cause)}`;
+      const current = figure.querySelector(params.slotSelector);
       if (current) current.replaceWith(alert);
       else figure.prepend(alert);
       figure.dataset.mediaState = 'error';
     }
   }
 
-  async function loadPreviewVideo(
-    figure: HTMLElement,
-    projectId: string,
-    block: Extract<Block, { type: 'video' | 'editedvideo' }>,
-    expectedKey: string,
-    generation: number,
-  ) {
-    try {
-      const payload = await invoke<ArrayBuffer>('project_preview_video', { projectId, block });
-      const url = bytesToBlobUrl(payload, 'video/mp4');
-      if (!url) throw new Error('Video MP4 non valido');
-      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) {
-        URL.revokeObjectURL(url);
-        return;
-      }
-      setPreviewFigureBlobUrl(figure, url);
-      const doc = figure.ownerDocument;
-      const video = doc.createElement('video');
-      video.controls = true;
-      video.preload = 'metadata';
-      video.src = url;
-      video.setAttribute('aria-label', block.alt);
-      video.textContent = block.alt;
-      const current = figure.querySelector('.preview-media-slot, video, .preview-media-error');
-      if (current) current.replaceWith(video);
-      else figure.prepend(video);
-      figure.dataset.mediaState = 'loaded';
-    } catch (cause) {
-      if (generation !== previewLoadGeneration || !figure.isConnected || previewFigureKeys.get(figure) !== expectedKey) return;
-      revokePreviewFigureBlobUrl(figure);
-      const doc = figure.ownerDocument;
-      const alert = doc.createElement('div');
-      alert.className = 'preview-media-error';
-      alert.setAttribute('role', 'alert');
-      alert.textContent = `Video non disponibile: ${String(cause)}`;
-      const current = figure.querySelector('.preview-media-slot, video, .preview-media-error');
-      if (current) current.replaceWith(alert);
-      else figure.prepend(alert);
-      figure.dataset.mediaState = 'error';
-    }
+  function loadPreviewImage(params: {
+    figure: HTMLElement;
+    projectId: string;
+    path: string;
+    edit: ImageEdit | null;
+    alt: string;
+    expectedKey: string;
+    generation: number;
+  }) {
+    return loadPreviewMedia({
+      figure: params.figure,
+      expectedKey: params.expectedKey,
+      generation: params.generation,
+      mimeType: 'image/png',
+      invalidMessage: 'Immagine PNG non valida',
+      errorPrefix: 'Immagine non disponibile',
+      slotSelector: '.preview-media-slot, a, .preview-media-error',
+      fetchBytes: () => invoke<ArrayBuffer>('project_preview_image', {
+        projectId: params.projectId,
+        path: params.path,
+        edit: params.edit,
+      }),
+      createElement: (doc, url) => {
+        const link = doc.createElement('a');
+        link.href = url;
+        const img = doc.createElement('img');
+        img.src = url;
+        img.alt = params.alt;
+        link.append(img);
+        return link;
+      },
+    });
+  }
+
+  function loadPreviewVideo(params: {
+    figure: HTMLElement;
+    projectId: string;
+    block: Extract<Block, { type: 'video' | 'editedvideo' }>;
+    expectedKey: string;
+    generation: number;
+  }) {
+    return loadPreviewMedia({
+      figure: params.figure,
+      expectedKey: params.expectedKey,
+      generation: params.generation,
+      mimeType: 'video/mp4',
+      invalidMessage: 'Video MP4 non valido',
+      errorPrefix: 'Video non disponibile',
+      slotSelector: '.preview-media-slot, video, .preview-media-error',
+      fetchBytes: () => invoke<ArrayBuffer>('project_preview_video', {
+        projectId: params.projectId,
+        block: params.block,
+      }),
+      createElement: (doc, url) => {
+        const video = doc.createElement('video');
+        video.controls = true;
+        video.preload = 'metadata';
+        video.src = url;
+        video.setAttribute('aria-label', params.block.alt);
+        video.textContent = params.block.alt;
+        return video;
+      },
+    });
   }
 
   function requestPreviewFigure(figure: HTMLElement, generation: number) {
@@ -851,13 +878,13 @@
       previewRequestedFigures.add(figure);
       previewFigureKeys.set(figure, key);
       const edit = block.type === 'editedimage' ? block.edit : null;
-      void loadPreviewImage(figure, snapshot.id, block.path, edit, block.alt, key, generation);
+      void loadPreviewImage({ figure, projectId: snapshot.id, path: block.path, edit, alt: block.alt, expectedKey: key, generation });
       return;
     }
     if (figure.dataset.previewMedia === 'video' && (block.type === 'video' || block.type === 'editedvideo')) {
       previewRequestedFigures.add(figure);
       previewFigureKeys.set(figure, key);
-      void loadPreviewVideo(figure, snapshot.id, block, key, generation);
+      void loadPreviewVideo({ figure, projectId: snapshot.id, block, expectedKey: key, generation });
     }
   }
 
@@ -944,6 +971,7 @@
   }
 
   function onPreviewLoad() {
+    if (!preview) return;
     const generation = ++previewLoadGeneration;
     disconnectPreviewMediaObserver();
     revokePreviewBlobUrls();
@@ -1002,9 +1030,7 @@
             previewDocumentReady = false;
             previewLoadedProjectId = '';
             previewProjectSnapshot = null;
-            disconnectPreviewMediaObserver();
-            previewLoadGeneration++;
-            revokePreviewBlobUrls();
+            teardownPreviewMedia();
             previewError = String(cause);
           }
         }
@@ -1015,9 +1041,7 @@
   $effect(() => {
     if (!showPreview) {
       previewDocumentReady = false;
-      disconnectPreviewMediaObserver();
-      previewLoadGeneration++;
-      revokePreviewBlobUrls();
+      teardownPreviewMedia();
       if (latestPreviewHtml) preview = latestPreviewHtml;
     }
   });
@@ -1040,9 +1064,7 @@
       previewLoadedProjectId = '';
       previewProjectSnapshot = null;
       previewInitializedSession = -1;
-      disconnectPreviewMediaObserver();
-      previewLoadGeneration++;
-      revokePreviewBlobUrls();
+      teardownPreviewMedia();
       return;
     }
     const id = project.id;

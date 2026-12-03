@@ -3,10 +3,6 @@ use super::*;
 const MAX: u64 = 64 * 1024 * 1024;
 
 pub(super) fn validate_mp4_structure(bytes: &[u8]) -> Result<(), String> {
-    mp4(bytes)
-}
-
-fn mp4(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX {
         return Err("Video oltre 64 MiB".into());
     }
@@ -79,7 +75,7 @@ pub(super) fn normalize(
     start_ms: u64,
     end_ms: Option<u64>,
 ) -> Result<(Vec<u8>, u64), String> {
-    mp4(bytes)?;
+    validate_mp4_structure(bytes)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let input = directory.path().join("input.mp4");
     fs::write(&input, bytes).map_err(|e| e.to_string())?;
@@ -91,13 +87,13 @@ pub(super) fn normalize(
     let output = directory.path().join("output.mp4");
     runbook_recorder::trim_bounded(&input, start_ms, end, &output, MAX)?;
     let normalized = read_source(&output, MAX).map_err(|e| e.to_string())?;
-    mp4(&normalized)?;
+    validate_mp4_structure(&normalized)?;
     supported(&output)?;
     Ok((normalized, info.duration_ms))
 }
 
 pub(super) fn info(bytes: &[u8]) -> Result<runbook_recorder::VideoInfo, String> {
-    mp4(bytes)?;
+    validate_mp4_structure(bytes)?;
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
     let input = directory.path().join("input.mp4");
     fs::write(&input, bytes).map_err(|e| e.to_string())?;

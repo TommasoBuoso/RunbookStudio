@@ -39,15 +39,20 @@ function isManagedContainerOrMedia(node: Element): boolean {
   return node.matches('figure[data-preview-media], section[id], main');
 }
 
+type ReconcileContext = {
+  doc: globalThis.Document;
+  figureMapping: Map<HTMLElement, HTMLElement>;
+  addedFigures: { figure: HTMLElement; key: string | null }[];
+  snapshot: Project;
+  mediaKey: PreviewPatchHooks['mediaKey'];
+};
+
 function reconcileChildren(
-  doc: globalThis.Document,
+  ctx: ReconcileContext,
   currentParent: HTMLElement,
   nextParent: HTMLElement,
-  figureMapping: Map<HTMLElement, HTMLElement>,
-  addedFigures: { figure: HTMLElement; key: string | null }[],
-  snapshot: Project,
-  mediaKey: PreviewPatchHooks['mediaKey'],
 ) {
+  const { doc, figureMapping, addedFigures, snapshot, mediaKey } = ctx;
   const existingMain = Array.from(currentParent.children).find(
     (child): child is HTMLElement => child.tagName === 'MAIN',
   );
@@ -81,7 +86,7 @@ function reconcileChildren(
       }
       if (nextChild.tagName === 'MAIN') {
         const targetMain = existingMain ?? doc.createElement('main');
-        reconcileChildren(doc, targetMain, nextChild as HTMLElement, figureMapping, addedFigures, snapshot, mediaKey);
+        reconcileChildren(ctx, targetMain, nextChild as HTMLElement);
         desiredChildren.push(targetMain);
         if (existingMain) preservedSet.add(targetMain);
         continue;
@@ -90,7 +95,7 @@ function reconcileChildren(
         const existingSection = existingSections.get(nextChild.id);
         const targetSection = existingSection ?? doc.createElement('section');
         if (!existingSection) targetSection.id = nextChild.id;
-        reconcileChildren(doc, targetSection, nextChild as HTMLElement, figureMapping, addedFigures, snapshot, mediaKey);
+        reconcileChildren(ctx, targetSection, nextChild as HTMLElement);
         desiredChildren.push(targetSection);
         if (existingSection) preservedSet.add(targetSection);
         continue;
@@ -185,7 +190,11 @@ export function reconcilePreviewBody(
   }
 
   const addedFigures: { figure: HTMLElement; key: string | null }[] = [];
-  reconcileChildren(doc, doc.body, parsed.body, figureMapping, addedFigures, snapshot, hooks.mediaKey);
+  reconcileChildren(
+    { doc, figureMapping, addedFigures, snapshot, mediaKey: hooks.mediaKey },
+    doc.body,
+    parsed.body,
+  );
 
   for (const { figure, key } of addedFigures) {
     hooks.onAddFigure(figure, key);
