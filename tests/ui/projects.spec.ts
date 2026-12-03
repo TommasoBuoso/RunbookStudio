@@ -3264,3 +3264,273 @@ test('preview revokes blob URLs on single-media replacement, hiding preview, and
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await expect.poll(() => page.evaluate((urls: string[]) => urls.every(url => (window as any).__revokedBlobUrls.includes(url)), [reopenedImageBlob!, reopenedVideoBlob!])).toBe(true);
 });
+
+test('live text edits update preview in-place without reloading iframe, triggering media IPCs, or losing scroll, theme, and mounted media nodes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Modalità scura', exact: true }).click();
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida iniziale');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio iniziale');
+  const textEditor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await textEditor.fill('Testo iniziale');
+
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'schermata.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Schermata stabile');
+
+  await insert(page, 'video', 1, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 3')).fill('Video stabile');
+
+  await insert(page, 'command', 2, true);
+  const commandField = page.getByRole('textbox', { name: /^Testo comando \d+$/ });
+  await commandField.fill('echo prima');
+
+  await insert(page, 'warning', 2, true);
+  const warningField = page.getByRole('textbox', { name: /^Testo avviso \d+$/ });
+  await warningField.fill('Avviso iniziale');
+
+  await page.getByRole('button', { name: 'Aggiungi passaggio', exact: true }).click();
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Secondo passaggio lungo');
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill(Array(60).fill('Riga di contesto').join('\n'));
+  await page.getByRole('button', { name: 'Seleziona 1: Passaggio iniziale', exact: true }).click();
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  const previewImg = preview.getByRole('img', { name: 'Schermata stabile', exact: true });
+  const previewVideo = preview.locator('figure[data-media-path="risorse/video-1.mp4"] video');
+
+  await expect(previewImg).toBeVisible();
+  await expect(previewVideo).toBeVisible();
+  await expect(preview.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(preview.getByText('Avviso iniziale', { exact: true })).toBeVisible();
+
+  await iframe.evaluate((el: HTMLIFrameElement) => {
+    const doc = el.contentDocument!;
+    el.contentWindow!.scrollTo(0, 180);
+    const img = doc.querySelector('figure[data-preview-media="image"] img')!;
+    const video = doc.querySelector('figure[data-preview-media="video"] video')!;
+    let mediaDetached = false;
+    const observer = new MutationObserver(mutations => {
+      for (const mutation of mutations) {
+        for (const removed of mutation.removedNodes) {
+          if (removed === img || removed === video || (removed instanceof Element && (removed.contains(img) || removed.contains(video)))) {
+            mediaDetached = true;
+          }
+        }
+      }
+    });
+    observer.observe(doc.body, { childList: true, subtree: true });
+    (window as any).__previewInPlaceCheck = {
+      doc,
+      img,
+      video,
+      imgSrc: img.getAttribute('src'),
+      videoSrc: video.getAttribute('src'),
+      wasDetached: () => mediaDetached,
+      disconnect: () => observer.disconnect(),
+    };
+  });
+
+  const scrollBefore = await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY);
+  expect(scrollBefore).toBeGreaterThan(100);
+  const imageCallsBefore = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  const videoCallsBefore = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
+
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida aggiornata');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio aggiornato');
+  await textEditor.locator('p').first().click();
+  await page.keyboard.type(' modificato');
+  await commandField.fill('echo dopo');
+  await warningField.fill('Avviso aggiornato');
+
+  await expect(preview.getByRole('heading', { name: 'Guida aggiornata', exact: true })).toBeVisible();
+  await expect(preview.getByRole('heading', { name: 'Passaggio aggiornato', exact: true })).toBeVisible();
+  await expect(preview.getByText('modificato', { exact: false })).toBeVisible();
+  await expect(preview.getByText('echo dopo', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Avviso aggiornato', { exact: true })).toBeVisible();
+
+  const imageCallsAfter = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  const videoCallsAfter = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
+  expect(imageCallsAfter).toBe(imageCallsBefore);
+  expect(videoCallsAfter).toBe(videoCallsBefore);
+
+  const inPlace = await iframe.evaluate((el: HTMLIFrameElement) => {
+    const check = (window as any).__previewInPlaceCheck;
+    check.disconnect();
+    const doc = el.contentDocument!;
+    const img = doc.querySelector('figure[data-preview-media="image"] img');
+    const video = doc.querySelector('figure[data-preview-media="video"] video');
+    return {
+      sameDoc: doc === check.doc,
+      sameImg: img === check.img,
+      sameVideo: video === check.video,
+      sameImgSrc: img?.getAttribute('src') === check.imgSrc,
+      sameVideoSrc: video?.getAttribute('src') === check.videoSrc,
+      detached: check.wasDetached(),
+      theme: doc.documentElement.dataset.theme,
+      scrollY: el.contentWindow!.scrollY,
+    };
+  });
+
+  expect(inPlace.sameDoc).toBe(true);
+  expect(inPlace.sameImg).toBe(true);
+  expect(inPlace.sameVideo).toBe(true);
+  expect(inPlace.sameImgSrc).toBe(true);
+  expect(inPlace.sameVideoSrc).toBe(true);
+  expect(inPlace.detached).toBe(false);
+  expect(inPlace.theme).toBe('dark');
+  expect(Math.abs(inPlace.scrollY - scrollBefore)).toBeLessThan(20);
+});
+
+test('adding, modifying, or removing a single media block updates only that media in preview without disturbing unchanged media, and re-showing preview reflects in-place edits', async ({ page }) => {
+  await page.evaluate(() => {
+    const revoked: string[] = [];
+    const originalRevoke = URL.revokeObjectURL.bind(URL);
+    (window as any).__revokedBlobUrls = revoked;
+    URL.revokeObjectURL = (url: string) => {
+      revoked.push(url);
+      return originalRevoke(url);
+    };
+  });
+
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const mp4Bytes = Buffer.from([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 0, 0, 0, 8, 109, 111, 111, 118, 0, 0, 0, 8, 109, 100, 97, 116]);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo iniziale selettivo');
+  await insert(page, 'image', 0, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'prima.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 2')).fill('Prima immagine');
+
+  await insert(page, 'video', 1, true);
+  await page.locator('input[type="file"][accept*="video/mp4"]').setInputFiles({
+    name: 'clip.mp4',
+    mimeType: 'video/mp4',
+    buffer: mp4Bytes,
+  });
+  await (await mediaField(page, 'Descrizione video 3')).fill('Video invariato');
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  const firstImg = preview.getByRole('img', { name: 'Prima immagine', exact: true });
+  const unchangedVideo = preview.locator('figure[data-media-path="risorse/video-1.mp4"] video');
+
+  await expect(firstImg).toBeVisible();
+  await expect(unchangedVideo).toBeVisible();
+
+  await iframe.evaluate((el: HTMLIFrameElement) => {
+    const doc = el.contentDocument!;
+    const img1 = doc.querySelector('figure[data-media-path="risorse/importata-1.png"] img')!;
+    const video = doc.querySelector('figure[data-media-path="risorse/video-1.mp4"] video')!;
+    (window as any).__selectiveMedia = {
+      doc,
+      img1,
+      img1Src: img1.getAttribute('src'),
+      video,
+      videoSrc: video.getAttribute('src'),
+    };
+  });
+
+  const videoCallsBeforeEdit = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
+
+  await blockAction(page, 'Modifica immagine 2');
+  const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+
+  const img1OldSrc = await iframe.evaluate(() => (window as any).__selectiveMedia.img1Src as string);
+  await expect(firstImg).not.toHaveAttribute('src', img1OldSrc);
+  const img1EditedSrc = await firstImg.getAttribute('src');
+  expect(img1EditedSrc).toMatch(/^blob:/);
+  await expect.poll(() => page.evaluate((url) => (window as any).__revokedBlobUrls.includes(url), img1OldSrc)).toBe(true);
+
+  const afterEdit = await iframe.evaluate((el: HTMLIFrameElement) => {
+    const state = (window as any).__selectiveMedia;
+    const doc = el.contentDocument!;
+    const video = doc.querySelector('figure[data-media-path="risorse/video-1.mp4"] video');
+    const img1 = doc.querySelector('figure[data-media-path="risorse/importata-1.png"] img')!;
+    state.img1Edited = img1;
+    state.img1EditedSrc = img1.getAttribute('src');
+    return {
+      sameDoc: doc === state.doc,
+      sameVideo: video === state.video,
+      sameVideoSrc: video?.getAttribute('src') === state.videoSrc,
+    };
+  });
+  expect(afterEdit).toEqual({ sameDoc: true, sameVideo: true, sameVideoSrc: true });
+  expect((await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length).toBe(videoCallsBeforeEdit);
+
+  const imageCallsBeforeAdd = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  await insert(page, 'image', 1, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'seconda.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  await (await mediaField(page, 'Descrizione immagine 3')).fill('Seconda immagine aggiunta');
+
+  const secondImg = preview.getByRole('img', { name: 'Seconda immagine aggiunta', exact: true });
+  await expect(secondImg).toBeVisible();
+  const secondImgSrc = await secondImg.getAttribute('src');
+  expect(secondImgSrc).toMatch(/^blob:/);
+
+  const imageCallsAfterAdd = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).slice(imageCallsBeforeAdd);
+  expect(imageCallsAfterAdd.some((call: any) => call.path === 'risorse/importata-2.png')).toBe(true);
+  expect(imageCallsAfterAdd.some((call: any) => call.path === 'risorse/importata-1.png')).toBe(false);
+  expect((await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length).toBe(videoCallsBeforeEdit);
+
+  const afterAdd = await iframe.evaluate((el: HTMLIFrameElement) => {
+    const state = (window as any).__selectiveMedia;
+    const doc = el.contentDocument!;
+    const img1 = doc.querySelector('figure[data-media-path="risorse/importata-1.png"] img');
+    const video = doc.querySelector('figure[data-media-path="risorse/video-1.mp4"] video');
+    return {
+      sameDoc: doc === state.doc,
+      sameImg1: img1 === state.img1Edited,
+      sameImg1Src: img1?.getAttribute('src') === state.img1EditedSrc,
+      sameVideo: video === state.video,
+      sameVideoSrc: video?.getAttribute('src') === state.videoSrc,
+    };
+  });
+  expect(afterAdd).toEqual({ sameDoc: true, sameImg1: true, sameImg1Src: true, sameVideo: true, sameVideoSrc: true });
+
+  const imageCallsBeforeDelete = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
+  await blockAction(page, 'Elimina blocco 3');
+  await expect(secondImg).toHaveCount(0);
+  await expect.poll(() => page.evaluate((url) => (window as any).__revokedBlobUrls.includes(url), secondImgSrc!)).toBe(true);
+  expect((await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length).toBe(imageCallsBeforeDelete);
+  expect((await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length).toBe(videoCallsBeforeEdit);
+
+  await page.getByRole('textbox', { name: 'Azione testuale 1', exact: true }).fill('Testo finale dopo patch in-place');
+  await expect(preview.getByText('Testo finale dopo patch in-place', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Nascondi anteprima', exact: true }).click();
+  await expect(iframe).toHaveCount(0);
+  await page.getByRole('button', { name: 'Mostra anteprima', exact: true }).click();
+  await expect(preview.getByText('Testo finale dopo patch in-place', { exact: true })).toBeVisible();
+  await expect(firstImg).toBeVisible();
+  await expect(unchangedVideo).toBeVisible();
+});
