@@ -401,7 +401,7 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn document_html(document: &Document) -> String {
+fn document_html(document: &Document, preview_block_index: Option<usize>) -> String {
     let Document::Doc { content } = document;
     fn inline(content: &[Text]) -> String {
         content.iter().map(|Text::Text { text, marks }| {
@@ -418,23 +418,31 @@ fn document_html(document: &Document) -> String {
             text
         }).collect()
     }
-    fn nodes(content: &[Paragraph]) -> String {
-        content.iter().map(|node| {
+    fn nodes(content: &[Paragraph], block_index: Option<usize>, prefix: &str) -> String {
+        content.iter().enumerate().map(|(index, node)| {
+            let path = if block_index.is_some() {
+                if prefix.is_empty() { index.to_string() } else { format!("{prefix}.{index}") }
+            } else {
+                String::new()
+            };
+            let attrs = block_index.map(|block| format!(" data-block-index=\"{block}\" data-node-path=\"{path}\"")).unwrap_or_default();
             let (tag, body) = match node {
                 Paragraph::Paragraph { content } => ("p", inline(content)),
                 Paragraph::Heading { attrs, content } => (if attrs.level == 2 { "h2" } else { "h3" }, inline(content)),
-                Paragraph::BulletList { content } => ("ul", nodes(content)),
-                Paragraph::OrderedList { attrs, content } => return format!("<ol start=\"{}\">{}</ol>", attrs.start, nodes(content)),
-                Paragraph::ListItem { content } => ("li", nodes(content)),
-                Paragraph::Table { content } => ("table", format!("<tbody>{}</tbody>", nodes(content))),
-                Paragraph::TableRow { content } => ("tr", nodes(content)),
-                Paragraph::TableCell { content, .. } => ("td", nodes(content)),
-                Paragraph::TableHeader { content, .. } => ("th", nodes(content)),
+                Paragraph::BulletList { content } => ("ul", nodes(content, block_index, &path)),
+                Paragraph::OrderedList { attrs: list_attrs, content } => {
+                    return format!("<ol start=\"{}\"{attrs}>{}</ol>", list_attrs.start, nodes(content, block_index, &path));
+                }
+                Paragraph::ListItem { content } => ("li", nodes(content, block_index, &path)),
+                Paragraph::Table { content } => ("table", format!("<tbody>{}</tbody>", nodes(content, block_index, &path))),
+                Paragraph::TableRow { content } => ("tr", nodes(content, block_index, &path)),
+                Paragraph::TableCell { content, .. } => ("td", nodes(content, block_index, &path)),
+                Paragraph::TableHeader { content, .. } => ("th", nodes(content, block_index, &path)),
             };
-            format!("<{tag}>{body}</{tag}>")
+            format!("<{tag}{attrs}>{body}</{tag}>")
         }).collect()
     }
-    nodes(content)
+    nodes(content, preview_block_index, "")
 }
 
 fn absolute(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -604,12 +612,13 @@ pub fn render_preview(project: &Project) -> Result<String, String> {
     Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), PREVIEW_MEDIA_CSS, escape(&project.title), content_html(project, true)))
 }
 
-fn target_html(target: Option<&Target>, label: &str, p: &Project) -> String {
+fn target_html(target: Option<&Target>, label: &str, p: &Project, preview_block_index: Option<usize>) -> String {
     let label = if nonempty(label) { escape(label) } else { "Etichetta mancante".into() };
+    let attr = preview_block_index.map(|i| format!(" data-block-index=\"{i}\"")).unwrap_or_default();
     match target {
-        Some(Target::Step { id }) if p.steps.iter().any(|s| &s.id == id) => format!("<a href=\"#{}\">{label}</a>", escape(id)),
-        Some(Target::Guide { id }) if identity(id) => format!("<a href=\"../../../{}/index.html\">{label}</a>", escape(id)),
-        _ => format!("<span role=\"alert\">{label} — Destinazione mancante</span>"),
+        Some(Target::Step { id }) if p.steps.iter().any(|s| &s.id == id) => format!("<a{attr} href=\"#{}\">{label}</a>", escape(id)),
+        Some(Target::Guide { id }) if identity(id) => format!("<a{attr} href=\"../../../{}/index.html\">{label}</a>", escape(id)),
+        _ => format!("<span{attr} role=\"alert\">{label} — Destinazione mancante</span>"),
     }
 }
 
@@ -626,11 +635,13 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
     for (step_index, step) in p.steps.iter().enumerate() {
         html.push_str(&format!("<section id=\"{}\"><h2>{}</h2>", escape(&step.id), escape(&step.title)));
         for (index, block) in step.blocks.iter().enumerate() {
+            let block_index = preview_placeholders.then_some(index);
+            let block_attr = block_index.map(|i| format!(" data-block-index=\"{i}\"")).unwrap_or_default();
             match block {
-                Block::Text { document, .. } => html.push_str(&document_html(document)),
-                Block::Errorpath {} => html.push_str(&error_path_html(step, p)),
-                Block::Warning { text } => html.push_str(&format!("<aside class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
-                Block::Command { text, label } => html.push_str(&format!("<div><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
+                Block::Text { document, .. } => html.push_str(&document_html(document, block_index)),
+                Block::Errorpath {} => html.push_str(&error_path_html(step, p, block_index)),
+                Block::Warning { text } => html.push_str(&format!("<aside{block_attr} class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
+                Block::Command { text, label } => html.push_str(&format!("<div{block_attr}><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
                 Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => {
                     if preview_placeholders {
                         html.push_str(&format!(
@@ -656,20 +667,20 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
                         html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt)));
                     }
                 }
-                Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p)),
-                Block::Guideref { guide, label } => html.push_str(&target_html(Some(&Target::Guide { id: guide.clone() }), label, p)),
+                Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p, block_index)),
+                Block::Guideref { guide, label } => html.push_str(&target_html(Some(&Target::Guide { id: guide.clone() }), label, p, block_index)),
                 Block::Choice { alternatives } => {
-                    html.push_str("<aside aria-label=\"Scelta condizionale\"><h3>Scelta condizionale</h3><p>Decide il lettore; nessuna condizione eseguita automaticamente.</p><ul>");
+                    html.push_str(&format!("<aside{block_attr} aria-label=\"Scelta condizionale\"><h3>Scelta condizionale</h3><p>Decide il lettore; nessuna condizione eseguita automaticamente.</p><ul>"));
                     if alternatives.is_empty() { html.push_str("<li role=\"alert\">Alternative mancanti</li>"); }
                     for alternative in alternatives {
-                        html.push_str(&format!("<li>{}</li>", target_html(alternative.target.as_ref(), &alternative.label, p)));
+                        html.push_str(&format!("<li>{}</li>", target_html(alternative.target.as_ref(), &alternative.label, p, None)));
                     }
                     html.push_str("</ul></aside>");
                 }
             }
         }
         if (step.error_path.is_some() || step.alternative.is_some()) && !step.blocks.iter().any(|block| matches!(block, Block::Errorpath {})) {
-            html.push_str(&error_path_html(step, p));
+            html.push_str(&error_path_html(step, p, None));
         }
         html.push_str("</section>");
     }
@@ -677,16 +688,16 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
     html
 }
 
-fn error_path_html(step: &Step, p: &Project) -> String {
+fn error_path_html(step: &Step, p: &Project, preview_block_index: Option<usize>) -> String {
     let mut html = String::new();
     if step.error_path.is_none() && step.alternative.is_none() {
-        html.push_str(&target_html(None, "In caso di errore: percorso alternativo", p));
+        html.push_str(&target_html(None, "In caso di errore: percorso alternativo", p, preview_block_index));
     }
     if let Some(target) = &step.error_path {
-        html.push_str(&target_html(Some(target), "In caso di errore: percorso alternativo", p));
+        html.push_str(&target_html(Some(target), "In caso di errore: percorso alternativo", p, preview_block_index));
     }
     if let Some(alternative) = &step.alternative {
-        html.push_str(&target_html(Some(&Target::Step { id: alternative.clone() }), "In caso di errore: percorso alternativo (legacy)", p));
+        html.push_str(&target_html(Some(&Target::Step { id: alternative.clone() }), "In caso di errore: percorso alternativo (legacy)", p, preview_block_index));
     }
     html
 }

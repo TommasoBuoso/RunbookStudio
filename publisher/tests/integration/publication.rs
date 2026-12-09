@@ -453,3 +453,69 @@ fn reader_has_local_media_navigation_and_manual_copy_fallback() {
         assert!(!script.contains(forbidden));
     }
 }
+
+#[test]
+fn preview_emits_block_and_node_sync_markers_only_in_preview() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+    data["steps"][0]["blocks"] = json!([
+        {
+            "type": "text",
+            "document": {
+                "type": "doc",
+                "content": [
+                    { "type": "paragraph", "content": [{ "type": "text", "text": "Intro" }] },
+                    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Sezione" }] },
+                    {
+                        "type": "bulletList",
+                        "content": [
+                            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Voce 1" }] }] },
+                            { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Voce 2" }] }] }
+                        ]
+                    },
+                    {
+                        "type": "table",
+                        "content": [
+                            { "type": "tableRow", "content": [{ "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Col" }] }] }] },
+                            { "type": "tableRow", "content": [{ "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Val" }] }] }] }
+                        ]
+                    }
+                ]
+            }
+        },
+        { "type": "warning", "text": "Attenzione" },
+        { "type": "command", "label": "Esegui", "text": "echo ok" },
+        { "type": "stepref", "step": "arresto", "label": "Vai ad arresto" },
+        { "type": "choice", "alternatives": [{ "label": "Opzione A", "target": { "type": "step", "id": "arresto" } }] },
+        { "type": "errorpath" },
+        { "type": "image", "path": "risorse/schermata.png", "alt": "Schermata" },
+        { "type": "video", "path": "risorse/esempio.mp4", "alt": "Video" }
+    ]);
+    data["steps"][0]["error_path"] = json!({ "type": "step", "id": "arresto" });
+    let source = serde_json::to_vec(&data).unwrap();
+    fs::write(project.join("progetto.json"), &source).unwrap();
+
+    let parsed: runbook_publisher::Project = serde_json::from_slice(&source).unwrap();
+    let preview = runbook_publisher::render_preview(&parsed).unwrap();
+    for expected in [
+        "<p data-block-index=\"0\" data-node-path=\"0\">Intro</p>",
+        "<h2 data-block-index=\"0\" data-node-path=\"1\">Sezione</h2>",
+        "<li data-block-index=\"0\" data-node-path=\"2.1\">",
+        "<tr data-block-index=\"0\" data-node-path=\"3.1\">",
+        "<aside data-block-index=\"1\" class=\"warning\"",
+        "<div data-block-index=\"2\"><p>Esegui</p>",
+        "<a data-block-index=\"3\" href=\"#arresto\">Vai ad arresto</a>",
+        "<aside data-block-index=\"4\" aria-label=\"Scelta condizionale\">",
+        "<a data-block-index=\"5\" href=\"#arresto\">In caso di errore: percorso alternativo</a>",
+        "data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"6\"",
+        "data-preview-media=\"video\" data-step-index=\"0\" data-block-index=\"7\"",
+    ] {
+        assert!(preview.contains(expected), "Preview missing {expected}");
+    }
+
+    let published = fs::read_to_string(publish(&project, &root.path().join("published")).unwrap()).unwrap();
+    assert!(!published.contains("data-block-index"));
+    assert!(!published.contains("data-node-path"));
+}

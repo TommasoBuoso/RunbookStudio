@@ -11,7 +11,7 @@
 
   let { document, label, disabled, saving, onchange, onhistory, oninsert, onboundary }: {
     document: Document; label: string; disabled: boolean; saving: boolean;
-    onchange: (value: Document, typing: boolean) => void;
+    onchange: (value: Document, typing: boolean, nodePath?: string) => void;
     onhistory: (redo: boolean) => void;
     oninsert: (action: EditorAction, before: Document, after: Document) => void;
     onboundary: (direction: number) => void;
@@ -27,6 +27,16 @@
   let menuTop = $state(0);
   let menuLeft = $state(0);
   const actions = $derived(matchingActions(menu?.query ?? ''));
+
+  function selectionNodePath(instance: Editor): string | undefined {
+    const { $from: cursor } = instance.state.selection;
+    if (cursor.depth < 1) return undefined;
+    const parts: number[] = [];
+    for (let depth = 0; depth < cursor.depth; depth += 1) {
+      parts.push(cursor.index(depth));
+    }
+    return parts.join('.');
+  }
 
   function updateMenu() {
     if (!editor) return;
@@ -176,7 +186,7 @@
         if (disabled) return;
         const typing = !transaction.getMeta('paste') && transaction.steps.length > 0
           && transaction.steps.every(step => step instanceof ReplaceStep && step.slice.size <= 1 && step.to - step.from <= 1);
-        onchange(stored(editor.getJSON()) as Document, typing);
+        onchange(stored(editor.getJSON()) as Document, typing, selectionNodePath(editor));
       },
     });
   });

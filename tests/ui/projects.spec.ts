@@ -414,8 +414,25 @@ test.beforeEach(async ({ page }) => {
           }
           if (holdPreview) await new Promise<void>(resolve => releasePreview = resolve);
           const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-          const text = (node: any): string => node.type === 'text' ? escape(node.text) : (node.content || []).map(text).join(node.type === 'doc' ? '</p><p>' : '');
-          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>body{margin:0}</style></head><body><h1>${escape(args.project.title)}</h1>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? `<p style="white-space:pre-wrap">${text(b.document)}</p>` : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : (b.type === 'video' || b.type === 'editedvideo') ? `<figure data-preview-media="video" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento video…</div><figcaption>${escape(b.alt)}</figcaption></figure>` : b.type === 'command' ? `<pre>${escape(b.text)}</pre>` : b.type === 'warning' ? `<aside role="note" aria-label="Avviso">${escape(b.text)}</aside>` : '').join('')}</section>`).join('')}</body></html>`;
+          const renderInline = (content: any[] = []): string => content.map((node: any) => escape(node.text || '')).join('');
+          const renderDocNodes = (content: any[] = [], blockIndex: number, prefix = ''): string => content.map((node: any, index: number) => {
+            const path = prefix ? `${prefix}.${index}` : `${index}`;
+            const attrs = ` data-block-index="${blockIndex}" data-node-path="${path}"`;
+            if (node.type === 'paragraph') return `<p${attrs} style="white-space:pre-wrap">${renderInline(node.content)}</p>`;
+            if (node.type === 'heading') {
+              const tag = node.attrs?.level === 2 ? 'h2' : 'h3';
+              return `<${tag}${attrs}>${renderInline(node.content)}</${tag}>`;
+            }
+            if (node.type === 'bulletList') return `<ul${attrs}>${renderDocNodes(node.content, blockIndex, path)}</ul>`;
+            if (node.type === 'orderedList') return `<ol start="${node.attrs?.start ?? 1}"${attrs}>${renderDocNodes(node.content, blockIndex, path)}</ol>`;
+            if (node.type === 'listItem') return `<li${attrs}>${renderDocNodes(node.content, blockIndex, path)}</li>`;
+            if (node.type === 'table') return `<table${attrs}><tbody>${renderDocNodes(node.content, blockIndex, path)}</tbody></table>`;
+            if (node.type === 'tableRow') return `<tr${attrs}>${renderDocNodes(node.content, blockIndex, path)}</tr>`;
+            if (node.type === 'tableCell') return `<td${attrs}>${renderDocNodes(node.content, blockIndex, path)}</td>`;
+            if (node.type === 'tableHeader') return `<th${attrs}>${renderDocNodes(node.content, blockIndex, path)}</th>`;
+            return '';
+          }).join('');
+          return `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><style>body{margin:0}</style></head><body><h1>${escape(args.project.title)}</h1><main>${args.project.steps.map((s: any, stepIndex: number) => `<section id="${s.id}"><h2>${escape(s.title)}</h2>${s.blocks.map((b: any, blockIndex: number) => b.type === 'text' ? renderDocNodes(b.document?.content, blockIndex) : (b.type === 'image' || b.type === 'editedimage') ? `<figure data-preview-media="image" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento immagine…</div><figcaption>${escape(b.alt)} — apri per ingrandire</figcaption></figure>` : (b.type === 'video' || b.type === 'editedvideo') ? `<figure data-preview-media="video" data-step-index="${stepIndex}" data-block-index="${blockIndex}" data-media-path="${escape(b.path)}" data-media-alt="${escape(b.alt)}" data-media-state="loading"><div class="preview-media-slot" role="status">Caricamento video…</div><figcaption>${escape(b.alt)}</figcaption></figure>` : b.type === 'command' ? `<div data-block-index="${blockIndex}"><p>${escape(b.label)}</p><pre>${escape(b.text)}</pre></div>` : b.type === 'warning' ? `<aside data-block-index="${blockIndex}" role="note" aria-label="Avviso">${escape(b.text)}</aside>` : b.type === 'choice' ? `<aside data-block-index="${blockIndex}" aria-label="Scelta condizionale"><h3>Scelta condizionale</h3></aside>` : b.type === 'errorpath' ? `<span data-block-index="${blockIndex}" role="alert">In caso di errore: percorso alternativo</span>` : '').join('')}</section>`).join('')}</main></body></html>`;
         }
         if (command === 'test_destination_withdrawn') { destinationAvailable = false; return; }
         if (command === 'test_pause_background') {
@@ -2792,9 +2809,7 @@ test('live preview updates preserve main window and same-step preview scroll, an
   const preview = page.frameLocator('iframe[title="Anteprima guida"]');
   await expect(preview.getByRole('heading', { name: 'Primo', exact: true })).toBeVisible();
 
-  await page.evaluate(() => window.scrollTo(0, 320));
-  await firstEditor.locator('p').first().click();
-  await page.evaluate(() => window.scrollTo(0, 320));
+  await firstEditor.locator('p').nth(15).click();
   const mainScrollBeforeTyping = await page.evaluate(() => window.scrollY);
   expect(mainScrollBeforeTyping).toBeGreaterThan(200);
 
@@ -3363,18 +3378,21 @@ test('live text edits update preview in-place without reloading iframe, triggeri
   const imageCallsBefore = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
   const videoCallsBefore = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
 
+  await commandField.fill('echo dopo');
+  await warningField.fill('Avviso aggiornato');
+  await expect(preview.getByText('echo dopo', { exact: true })).toBeVisible();
+  await expect(preview.getByText('Avviso aggiornato', { exact: true })).toBeVisible();
+  const scrollAfterInViewEdits = await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY);
+  expect(Math.abs(scrollAfterInViewEdits - scrollBefore)).toBeLessThan(20);
+
   await page.getByLabel('Titolo guida', { exact: true }).fill('Guida aggiornata');
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio aggiornato');
   await textEditor.locator('p').first().click();
   await page.keyboard.type(' modificato');
-  await commandField.fill('echo dopo');
-  await warningField.fill('Avviso aggiornato');
 
   await expect(preview.getByRole('heading', { name: 'Guida aggiornata', exact: true })).toBeVisible();
   await expect(preview.getByRole('heading', { name: 'Passaggio aggiornato', exact: true })).toBeVisible();
   await expect(preview.getByText('modificato', { exact: false })).toBeVisible();
-  await expect(preview.getByText('echo dopo', { exact: true })).toBeVisible();
-  await expect(preview.getByText('Avviso aggiornato', { exact: true })).toBeVisible();
 
   const imageCallsAfter = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_image_calls'))).length;
   const videoCallsAfter = (await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_preview_video_calls'))).length;
@@ -3413,7 +3431,6 @@ test('live text edits update preview in-place without reloading iframe, triggeri
   expect(inPlace.videoPlaybackRate).toBe(0.25);
   expect(inPlace.detached).toBe(false);
   expect(inPlace.theme).toBe('dark');
-  expect(Math.abs(inPlace.scrollY - scrollBefore)).toBeLessThan(20);
 });
 
 test('empty srcdoc reset during recovery does not mark preview ready or drop head CSP and styles', async ({ page }) => {
@@ -3586,4 +3603,87 @@ test('adding, modifying, or removing a single media block updates only that medi
   await expect(preview.getByText('Testo finale dopo patch in-place', { exact: true })).toBeVisible();
   await expect(firstImg).toBeVisible();
   await expect(unchangedVideo).toBeVisible();
+});
+
+test('editing scrolls preview to the edited element only when out of view, without jumping on focus or undo', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida lunga');
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio lungo');
+
+  const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const textEditor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  const paragraphs = Array.from({ length: 40 }, (_, i) => `Paragrafo numero ${i + 1} con testo di riempimento per superare la viewport.`);
+  await textEditor.fill(paragraphs.join('\n'));
+
+  await insert(page, 'warning', 0, true);
+  const warningField = page.getByRole('textbox', { name: /^Testo avviso \d+$/ });
+  await warningField.fill('Avviso in fondo al passaggio');
+
+  await insert(page, 'image', 1, true);
+  await page.locator('input[type="file"][accept*="image/png"]').setInputFiles({
+    name: 'foto.png',
+    mimeType: 'image/png',
+    buffer: pngBytes,
+  });
+  const altField = await mediaField(page, 'Descrizione immagine 3');
+  await altField.fill('Didascalia iniziale');
+
+  const iframe = page.locator('iframe[title="Anteprima guida"]');
+  const preview = page.frameLocator('iframe[title="Anteprima guida"]');
+  await expect(preview.getByText('Didascalia iniziale — apri per ingrandire', { exact: true })).toBeVisible();
+
+  const isInPreviewViewport = (selector: string) => iframe.evaluate((el: HTMLIFrameElement, sel: string) => {
+    const target = el.contentDocument!.querySelector(sel);
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    const height = el.contentWindow!.innerHeight;
+    return rect.top >= 0 && rect.bottom <= height;
+  }, selector);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  expect(await isInPreviewViewport('p[data-block-index="0"][data-node-path="35"]')).toBe(false);
+
+  await textEditor.locator('p').nth(35).click();
+  await page.waitForTimeout(150);
+  expect(await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY)).toBe(0);
+
+  await page.keyboard.type(' aggiornato');
+  await expect(preview.getByText('aggiornato', { exact: false })).toBeVisible();
+  await expect.poll(() => isInPreviewViewport('p[data-block-index="0"][data-node-path="35"]')).toBe(true);
+
+  const scrollAfterVisibleEdit = await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY);
+  await page.keyboard.type(' ancora');
+  await expect(preview.getByText('aggiornato ancora', { exact: false })).toBeVisible();
+  expect(await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY)).toBe(scrollAfterVisibleEdit);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  await (await mediaField(page, 'Descrizione immagine 3')).fill('Didascalia modificata');
+  await expect(preview.getByText('Didascalia modificata — apri per ingrandire', { exact: true })).toBeVisible();
+  await expect.poll(() => isInPreviewViewport('figure[data-block-index="2"] figcaption')).toBe(true);
+
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Guida lunga aggiornata');
+  await expect(preview.getByRole('heading', { name: 'Guida lunga aggiornata', exact: true })).toBeVisible();
+  await expect.poll(() => isInPreviewViewport('h1')).toBe(true);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, el.contentDocument!.documentElement.scrollHeight));
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Passaggio lungo aggiornato');
+  await expect(preview.getByRole('heading', { name: 'Passaggio lungo aggiornato', exact: true })).toBeVisible();
+  await expect.poll(() => isInPreviewViewport('section > h2')).toBe(true);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  await blockAction(page, 'Sposta blocco 3 su');
+  await expect.poll(() => isInPreviewViewport('figure[data-block-index="1"]')).toBe(true);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  await blockAction(page, 'Elimina blocco 3');
+  await expect(preview.locator('aside[data-block-index="2"]')).toHaveCount(0);
+  await expect.poll(() => isInPreviewViewport('figure[data-block-index="1"]')).toBe(true);
+
+  await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollTo(0, 0));
+  await page.getByRole('button', { name: 'Annulla', exact: true }).click();
+  await expect(preview.locator('aside[data-block-index="2"]')).toHaveCount(1);
+  expect(await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY)).toBe(0);
 });

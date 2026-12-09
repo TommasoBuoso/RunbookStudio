@@ -129,6 +129,18 @@ fn author_composes_reorders_and_reopens_text_with_safe_shared_preview() {
         .is_empty());
 }
 
+fn strip_preview_sync_attrs(html: &str) -> String {
+    let mut out = html.to_owned();
+    for attr in [" data-block-index=\"", " data-node-path=\""] {
+        while let Some(start) = out.find(attr) {
+            let value_start = start + attr.len();
+            let Some(end_rel) = out[value_start..].find('"') else { break; };
+            out.replace_range(start..value_start + end_rel + 1, "");
+        }
+    }
+    out
+}
+
 #[test]
 fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks() {
     let root = tempfile::tempdir().unwrap();
@@ -181,7 +193,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
     let published = fs::read(&path).unwrap();
     let html = String::from_utf8(published.clone()).unwrap();
     let body = |html: &str| html[html.find("<nav ").unwrap()..html.find("</main>").unwrap() + 7].to_owned();
-    assert_eq!(body(&preview), body(&html));
+    assert_eq!(strip_preview_sync_attrs(&body(&preview)), body(&html));
     assert!(html.contains("Copia comando"));
     let mut edited = reopened.project().clone();
     edited.steps[0].blocks.reverse();
@@ -205,7 +217,7 @@ fn author_roundtrips_formatted_subheadings_and_legacy_inline_code() {
     opened.save(serde_json::from_value(draft).unwrap()).unwrap();
     let reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
-    let html = runbook_publisher::render_preview(reopened.project()).unwrap();
+    let html = strip_preview_sync_attrs(&runbook_publisher::render_preview(reopened.project()).unwrap());
     assert!(html.contains("<h2><em><strong>Controllo</strong></em></h2>"));
     assert!(html.contains("<p><code>&lt;legacy&gt;</code></p><p></p>"));
     assert!(reopened.project().verification.is_none());
@@ -235,7 +247,7 @@ fn author_roundtrips_lists_links_and_simple_tables_through_publication() {
     opened.save(serde_json::from_value(draft).unwrap()).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
-    let preview = runbook_publisher::render_preview(reopened.project()).unwrap();
+    let preview = strip_preview_sync_attrs(&runbook_publisher::render_preview(reopened.project()).unwrap());
     for expected in ["<h3>Dettagli</h3>", "<ul><li><p><strong>Punto</strong></p></li></ul>",
         "<ol start=\"2\"><li><p><em>Secondo</em></p></li></ol>",
         "<a href=\"https://example.com/?a=1&amp;b=2\" rel=\"noopener noreferrer\">Manuale &amp; guida</a>",
@@ -275,7 +287,7 @@ fn incomplete_rich_text_with_editor_default_cell_attributes_is_persistible() {
     opened.save(serde_json::from_value(draft).unwrap()).unwrap();
     let reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
-    assert!(runbook_publisher::render_preview(reopened.project()).unwrap().contains("<table><tbody><tr><th><p></p></th><td><p></p></td></tr></tbody></table>"));
+    assert!(strip_preview_sync_attrs(&runbook_publisher::render_preview(reopened.project()).unwrap()).contains("<table><tbody><tr><th><p></p></th><td><p></p></td></tr></tbody></table>"));
     assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
 }
 
@@ -379,15 +391,17 @@ fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_ve
     assert!(published_content.contains("src=\"risorse/immagine-0-1.png\""));
     assert!(published_content.contains("src=\"risorse/esempio.mp4\""));
     assert_eq!(
-        preview_content
-            .replace(
-                "<figure data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"1\" data-media-path=\"risorse/schermata.png\" data-media-alt=\"Riquadro blu di esempio: cartella disponibile offline\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
-                "<figure><a href=\"risorse/immagine-0-1.png\"><img src=\"risorse/immagine-0-1.png\" alt=\"Riquadro blu di esempio: cartella disponibile offline\"></a><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
-            )
-            .replace(
-                "<figure data-preview-media=\"video\" data-step-index=\"0\" data-block-index=\"2\" data-media-path=\"risorse/esempio.mp4\" data-media-alt=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
-                "<figure><video controls preload=\"metadata\" src=\"risorse/esempio.mp4\" aria-label=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\">Video didattico di due secondi; non contiene istruzioni aggiuntive</video><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
-            ),
+        strip_preview_sync_attrs(
+            &preview_content
+                .replace(
+                    "<figure data-preview-media=\"image\" data-step-index=\"0\" data-block-index=\"1\" data-media-path=\"risorse/schermata.png\" data-media-alt=\"Riquadro blu di esempio: cartella disponibile offline\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+                    "<figure><a href=\"risorse/immagine-0-1.png\"><img src=\"risorse/immagine-0-1.png\" alt=\"Riquadro blu di esempio: cartella disponibile offline\"></a><figcaption>Riquadro blu di esempio: cartella disponibile offline — apri per ingrandire</figcaption></figure>",
+                )
+                .replace(
+                    "<figure data-preview-media=\"video\" data-step-index=\"0\" data-block-index=\"2\" data-media-path=\"risorse/esempio.mp4\" data-media-alt=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
+                    "<figure><video controls preload=\"metadata\" src=\"risorse/esempio.mp4\" aria-label=\"Video didattico di due secondi; non contiene istruzioni aggiuntive\">Video didattico di due secondi; non contiene istruzioni aggiuntive</video><figcaption>Video didattico di due secondi; non contiene istruzioni aggiuntive</figcaption></figure>",
+                )
+        ),
         published_content
     );
     let before = tree(&publication);

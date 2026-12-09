@@ -10,6 +10,7 @@
   import VideoEditor from './VideoEditor.svelte';
   import Recording from './Recording.svelte';
   import { reconcilePreviewBody } from './preview-patch';
+  import { scrollPreviewToTarget, type PreviewEditTarget } from './preview-scroll';
   let { theme = 'light' }: { theme?: 'light' | 'dark' } = $props();
   let editingImage = $state<number | null>(null);
 
@@ -80,6 +81,8 @@
       step.alternative = null;
     }
     step.blocks.splice(index, 1);
+    if (step.blocks.length > 0) queueBlockTarget(Math.min(index, step.blocks.length - 1));
+    else queueStepTitleTarget();
     changed();
   }
 
@@ -239,6 +242,7 @@
       if (updated && (updated.type === 'image' || updated.type === 'editedimage')) {
         invalidateInlineImage(updated.path);
       }
+      queueBlockTarget(target.index);
       finishMedia(result);
     } catch (cause) { error = String(cause); }
     finally { captureRunning = false; await closeCapture(); }
@@ -278,6 +282,7 @@
       if (!current()) throw new Error('Destinazione modificata: immagine conservata nel progetto ma non inserita');
       invalidateInlineImage(path);
       project!.steps.find(item => item.id === target.step)!.blocks.splice(target.index, 0, { type: 'image', path, alt: '' });
+      queueBlockTarget(target.index);
       changed();
     } catch (cause) { error = String(cause); }
   }
@@ -294,6 +299,7 @@
 
   function finishVideo(result: Project, target: ImageTarget) {
     if (result.id !== target.project || !videoCurrent(target)) throw new Error('Destinazione modificata: video conservato nel progetto di origine; riaprirlo o recuperare la bozza');
+    queueBlockTarget(target.index);
     finishMedia(result);
     focusBlock(target.index, 1, true);
   }
@@ -507,6 +513,7 @@
     previewProjectSnapshot = null;
     latestPreviewHtml = '';
     preview = '';
+    pendingPreviewTarget = null;
     teardownPreviewMedia();
   }
   $effect(() => () => {
@@ -592,6 +599,7 @@
     selected = value.steps[0]?.id || '';
     scrolledPreviewStep = '';
     savedPreviewScroll = 0;
+    pendingPreviewTarget = null;
     past = [];
     future = [];
     checkpoint = content();
@@ -646,6 +654,7 @@
     tags = project.tags.join(', ');
     authors = project.authors.join(', ');
     if (!project.steps.some(s => s.id === selected)) selected = project.steps[0]?.id || '';
+    pendingPreviewTarget = null;
     changed(false);
   }
 
@@ -671,6 +680,7 @@
     const next = index + direction;
     if (next < 0 || next >= items.length) return;
     [items[index], items[next]] = [items[next], items[index]];
+    if (items === step?.blocks) queueBlockTarget(next);
     changed();
   }
 
@@ -687,9 +697,16 @@
     if (action === 'command') blocks.push({ type: 'command', label: '', text: '' });
     if (action === 'warning') blocks.push({ type: 'warning', text: '' });
     if (action === 'choice') blocks.push({ type: 'choice', alternatives: [{ label: '', target: null }] });
-    if (action === 'error' && !step.blocks.some(block => block.type === 'errorpath')) blocks.push({ type: 'errorpath' });
+    const hadErrorPath = step.blocks.some(block => block.type === 'errorpath');
+    if (action === 'error' && !hadErrorPath) blocks.push({ type: 'errorpath' });
     if (after.content.length) blocks.push(text(after));
     step.blocks.splice(index, draft ? 0 : 1, ...blocks);
+    if (['command', 'warning', 'choice'].includes(action) || (action === 'error' && !hadErrorPath)) {
+      queueBlockTarget(position);
+    } else if (action === 'error') {
+      const existingErrorIndex = step.blocks.findIndex(block => block.type === 'errorpath');
+      if (existingErrorIndex >= 0) queueBlockTarget(existingErrorIndex);
+    }
     changed();
     if (action === 'image') chooseImage(position);
     else if (action === 'capture') void chooseCapture(position);
@@ -713,7 +730,7 @@
     }
   }
 
-  function changeText(index: number, document: Document, typing: boolean, draft = false) {
+  function changeText(index: number, document: Document, typing: boolean, draft = false, nodePath?: string) {
     if (!step || editingBlocked) return;
     if (draft) {
       materializeErrorPath();
@@ -721,6 +738,7 @@
       const id = entry?.block.type === 'text' ? entry.block.id : `testo-${crypto.randomUUID()}`;
       draftIds.delete(`${step.id}:${index}`);
       step.blocks.splice(index, 0, { type: 'text', id, document });
+      queueBlockTarget(index, { nodePath });
       changed(true, typing ? id : '');
       return;
     }
@@ -730,11 +748,44 @@
       ? { ...item, blocks: item.blocks.map((value, position) => position === index && value.type === 'text' ? { ...value, document } : value) }
       : item) };
     block.document = document;
+    queueBlockTarget(index, { nodePath });
     changed(true, typing ? block.id : '', next);
   }
 
   let scrolledPreviewStep = '';
   let savedPreviewScroll = 0;
+  let pendingPreviewTarget: PreviewEditTarget | null = null;
+
+  function currentStepIndex(): number {
+    return project ? project.steps.findIndex(item => item.id === selected) : -1;
+  }
+
+  function queuePreviewTarget(target: PreviewEditTarget | null) {
+    pendingPreviewTarget = target;
+  }
+
+  function queueStepTitleTarget() {
+    const stepIndex = currentStepIndex();
+    if (stepIndex < 0 || !selected) return;
+    pendingPreviewTarget = { kind: 'step-title', stepId: selected, stepIndex };
+  }
+
+  function queueBlockTarget(blockIndex: number, extra?: { nodePath?: string; caption?: boolean }) {
+    const stepIndex = currentStepIndex();
+    if (stepIndex < 0 || !selected) return;
+    pendingPreviewTarget = { kind: 'block', stepId: selected, stepIndex, blockIndex, ...extra };
+  }
+
+  function consumePendingPreviewTarget(doc: globalThis.Document, win: Window | null, restoreScroll = false): boolean {
+    if (!pendingPreviewTarget) return false;
+    const target = pendingPreviewTarget;
+    pendingPreviewTarget = null;
+    if (restoreScroll && win) win.scrollTo(win.scrollX, savedPreviewScroll);
+    scrollPreviewToTarget(doc, target);
+    if (win) savedPreviewScroll = win.scrollY;
+    if (selected) scrolledPreviewStep = selected;
+    return true;
+  }
 
   function applyPreviewTheme() {
     if (frame?.contentDocument) frame.contentDocument.documentElement.dataset.theme = theme;
@@ -965,7 +1016,7 @@
       },
     });
     applyPreviewTheme();
-    if (selected && scrolledPreviewStep !== selected && scrollPreviewToStep(selected)) {
+    if (!consumePendingPreviewTarget(doc, win) && selected && scrolledPreviewStep !== selected && scrollPreviewToStep(selected)) {
       scrolledPreviewStep = selected;
     }
   }
@@ -982,7 +1033,7 @@
     applyPreviewTheme();
     const doc = frame?.contentDocument;
     const win = frame?.contentWindow;
-    if (win) {
+    if (win && !(doc && consumePendingPreviewTarget(doc, win, true))) {
       if (selected && scrolledPreviewStep !== selected) {
         if (scrollPreviewToStep(selected)) scrolledPreviewStep = selected;
       } else {
@@ -1409,7 +1460,7 @@
     <details>
       <summary>Contenuti e metadati</summary>
       <fieldset disabled={editingBlocked}>
-        <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; changed(); }} /></label>
+        <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; queuePreviewTarget({ kind: 'guide-title' }); changed(); }} /></label>
         <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
         <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
         <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
@@ -1452,12 +1503,12 @@
               const index = article ? Number(article.dataset.blockIndex) : -1;
               pasteImage(event, Math.min(index + (article?.dataset.draft === 'true' ? 0 : 1), step.blocks.length));
             }}>
-            <input class="step-title" aria-label="Titolo passaggio" value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; changed(); }} />
+            <input class="step-title" aria-label="Titolo passaggio" value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; queueStepTitleTarget(); changed(); }} />
             {#each editorEntries as { block, index, draft }, position (block.type === 'text' ? block.id : index)}
               <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
                 {#if block.type === 'text'}
                   <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked} {saving}
-                    onchange={(document, typing) => changeText(index, document, typing, draft)} onhistory={history}
+                    onchange={(document, typing, nodePath) => changeText(index, document, typing, draft, nodePath)} onhistory={history}
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
                   {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
@@ -1468,55 +1519,55 @@
                   <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
                     <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
-                      onapply={value => { if (step && project) { invalidateInlineImage(value.path, false); step.blocks[index] = value; project.schema_version = 3; editingImage = null; changed(); } }} />
+                      onapply={value => { if (step && project) { invalidateInlineImage(value.path, false); step.blocks[index] = value; project.schema_version = 3; editingImage = null; queueBlockTarget(index); changed(); } }} />
                   {/if}
                   <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
-                  <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `image-alt-${selected}-${index}`); }} /></label>
+                  <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `image-alt-${selected}-${index}`); }} /></label>
                   </div>
                 {:else if block.type === 'video' || block.type === 'editedvideo'}
                   <button type="button" class="media-trigger" aria-label={`Controlli video ${index + 1}`}>
                     <span>Video MP4 {block.alt}</span>
                   </button>
                   <div class="media-controls">
-                  <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; changed(true, `video-alt-${selected}-${index}`); }} /></label>
+                  <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `video-alt-${selected}-${index}`); }} /></label>
                   <VideoEditor {block} projectId={project.id} disabled={saving} ontrim={(start, end) => trimVideo(index, start, end)} />
                   </div>
                 {:else if block.type === 'command'}
                   <h4>Comando</h4>
-                  <label>Etichetta comando {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(true, `label-${selected}-${index}`); }} /></label>
-                  <label>Testo comando {index + 1} <textarea class="command" rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `command-${selected}-${index}`); }}></textarea></label>
+                  <label>Etichetta comando {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; queueBlockTarget(index); changed(true, `label-${selected}-${index}`); }} /></label>
+                  <label>Testo comando {index + 1} <textarea class="command" rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; queueBlockTarget(index); changed(true, `command-${selected}-${index}`); }}></textarea></label>
                   <button type="button" onclick={event => copyCommand(event.currentTarget)}>Copia comando</button>
                   <p role="status"></p>
                 {:else if block.type === 'warning'}
                   <h4>Avviso</h4>
-                  <label>Testo avviso {index + 1} <textarea rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; changed(true, `warning-${selected}-${index}`); }}></textarea></label>
+                  <label>Testo avviso {index + 1} <textarea rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; queueBlockTarget(index); changed(true, `warning-${selected}-${index}`); }}></textarea></label>
                 {:else if block.type === 'choice'}
                   <h4>Scelta condizionale — decide il lettore</h4>
                   {#each block.alternatives as alternative, position}
                     <div aria-label={`Alternativa ${position + 1}`}>
-                      <label>Etichetta alternativa {position + 1} <input value={alternative.label} oninput={event => { alternative.label = event.currentTarget.value; changed(true, `choice-${selected}-${index}-${position}`); }} /></label>
-                      <PathTarget target={alternative.target} label={`Alternativa ${position + 1}`} steps={project.steps} {guides} onchange={target => { alternative.target = target; changed(); }} />
-                      <button aria-label={`Sposta alternativa ${position + 1} su`} disabled={position === 0} onclick={() => move(block.alternatives, position, -1)}>↑</button>
-                      <button aria-label={`Sposta alternativa ${position + 1} giù`} disabled={position === block.alternatives.length - 1} onclick={() => move(block.alternatives, position, 1)}>↓</button>
-                      <button aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); changed(); }}>Elimina alternativa</button>
+                      <label>Etichetta alternativa {position + 1} <input value={alternative.label} oninput={event => { alternative.label = event.currentTarget.value; queueBlockTarget(index); changed(true, `choice-${selected}-${index}-${position}`); }} /></label>
+                      <PathTarget target={alternative.target} label={`Alternativa ${position + 1}`} steps={project.steps} {guides} onchange={target => { alternative.target = target; queueBlockTarget(index); changed(); }} />
+                      <button aria-label={`Sposta alternativa ${position + 1} su`} disabled={position === 0} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, -1); }}>↑</button>
+                      <button aria-label={`Sposta alternativa ${position + 1} giù`} disabled={position === block.alternatives.length - 1} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, 1); }}>↓</button>
+                      <button aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); queueBlockTarget(index); changed(); }}>Elimina alternativa</button>
                     </div>
                   {/each}
-                  <button class:choice-add-empty={block.alternatives.length === 0} onclick={() => { block.alternatives.push({ label: '', target: null }); changed(); }}>Aggiungi alternativa</button>
+                  <button class:choice-add-empty={block.alternatives.length === 0} onclick={() => { block.alternatives.push({ label: '', target: null }); queueBlockTarget(index); changed(); }}>Aggiungi alternativa</button>
                 {:else if block.type === 'errorpath'}
                   <h4>Percorso di errore</h4>
-                  <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { materializeErrorPath(); step.error_path = target; changed(); }} />
+                  <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { materializeErrorPath(); step.error_path = target; queueBlockTarget(index); changed(); }} />
                   {#if step.alternative !== null}
                     <p>Percorso di errore legacy conservato. Modificarlo lo converte nel nuovo percorso distinto.</p>
                     <PathTarget target={{ type: 'step', id: step.alternative }} label="Percorso legacy" steps={project.steps} {guides} onchange={target => {
                       if (step.error_path && !window.confirm('Sostituire il percorso di errore corrente con quello legacy modificato?')) return;
-                      materializeErrorPath(); step.error_path = target; step.alternative = null; changed();
+                      materializeErrorPath(); step.error_path = target; step.alternative = null; queueBlockTarget(index); changed();
                     }} />
                   {/if}
                 {:else if block.type === 'stepref' || block.type === 'guideref'}
                   <h4>Riferimento legacy — conservato ed esplicito</h4>
-                  <label>Etichetta riferimento {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; changed(); }} /></label>
+                  <label>Etichetta riferimento {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; queueBlockTarget(index); changed(); }} /></label>
                   <PathTarget target={block.type === 'stepref' ? { type: 'step', id: block.step } : { type: 'guide', id: block.guide }} label={`Riferimento ${index + 1}`} steps={project.steps} {guides} onchange={target => {
-                    step.blocks[index] = { type: 'choice', alternatives: [{ label: block.label, target }] }; changed();
+                    step.blocks[index] = { type: 'choice', alternatives: [{ label: block.label, target }] }; queueBlockTarget(index); changed();
                   }} />
                 {/if}
                 {#if !draft}
