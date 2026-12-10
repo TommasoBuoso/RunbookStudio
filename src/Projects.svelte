@@ -31,7 +31,7 @@
   let notice = $state<{ text: string; error: boolean } | null>(null);
   const savePending = $derived(dirty || saving);
   function draftPublication(withdrawn: boolean | null = null, previous_versions = false): PublicationStatus {
-    return { published: false, error: null, path: null, withdrawn, previous_versions };
+    return { published: false, error: null, path: null, withdrawn, previous_versions, cleanup_warning: null };
   }
   let publication = $state<PublicationStatus>(draftPublication());
   let publicationReady = $state(false);
@@ -1199,6 +1199,7 @@
     error = '';
     publishProblems = [];
     publication.error = null;
+    publication.cleanup_warning = null;
     try {
       if (isTauri()) await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
       const result = await invoke<{ project: Project; status: PublicationStatus }>('publish_project');
@@ -1463,6 +1464,7 @@
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
     <div class="publication-status">
       {#if !dirty && publication.published}<p>Versione pubblicata: ogni modifica crea una bozza.</p>{/if}
+      {#if publication.cleanup_warning}<p class="cleanup-warning warning" role="note" aria-label="Avviso pulizia automatica">Avviso pulizia automatica: {publication.cleanup_warning}. La guida è stata comunque pubblicata.</p>{/if}
     </div>
     <details>
       <summary>Contenuti e metadati</summary>
@@ -1713,6 +1715,7 @@
   section { padding-bottom: 2rem; }
   .publication-status { min-height: 1.5rem; margin: .25rem 0; }
   .publication-status p { margin: 0; line-height: 1.5rem; }
+  .publication-status .cleanup-warning { margin-top: .35rem; padding: .4rem .6rem; }
   .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: 1rem; background: var(--surface); color: var(--text); }
   .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
   .preview-lightbox img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; }

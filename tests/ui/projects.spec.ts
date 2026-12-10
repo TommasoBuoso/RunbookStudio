@@ -197,6 +197,7 @@ test.beforeEach(async ({ page }) => {
     let failPublication = false;
     let pausePublication = false;
     let releasePublication: (() => void) | undefined;
+    let cleanupWarning: string | null = null;
     const emptyStatus = () => ({ published: false, previous_versions: false, error: null, path: null, withdrawn: null });
     let withdrawalBlocked = false;
     let destinationAvailable = true;
@@ -474,6 +475,7 @@ test.beforeEach(async ({ page }) => {
         }
         if (command === 'test_readiness') { publishBlockers = args.blockers; sessionStorage.setItem('mock-readiness', JSON.stringify(publishBlockers)); return; }
         if (command === 'test_publication') { failPublication = args.fail; pausePublication = args.pause; return; }
+        if (command === 'test_cleanup_warning') { cleanupWarning = args.warning ?? null; return; }
         if (command === 'test_release_publication') { releasePublication?.(); return; }
         if (command === 'publish_project') {
           const p = projects.get(opened);
@@ -482,7 +484,14 @@ test.beforeEach(async ({ page }) => {
           if (failPublication) throw new Error('Destinazione non scrivibile');
           const previous = statuses.get(opened);
           const hasPrevious = previous?.withdrawn !== null && previous?.withdrawn !== undefined;
-          const status = { published: true, previous_versions: Boolean(previous?.previous_versions || hasPrevious), withdrawn: false, error: null, path: 'C:\\Archivio\\pubblicato\\catalogo\\index.html' };
+          const status = {
+            published: true,
+            previous_versions: Boolean(previous?.previous_versions || hasPrevious),
+            withdrawn: false,
+            error: null,
+            path: 'C:\\Archivio\\pubblicato\\catalogo\\index.html',
+            ...(cleanupWarning ? { cleanup_warning: cleanupWarning } : {}),
+          };
           statuses.set(opened, status);
           return { project: structuredClone(p), status, warnings: [] };
         }
@@ -1803,6 +1812,24 @@ test('replacement publishes directly without a version prompt; separate cleanup 
   await cleanup.click();
   await expect.poll(async () => (await publicationCalls(page)).at(-1)).toEqual({ command: 'cleanup_project_publications', args: { confirmed: true } });
   await expect(cleanup).toBeDisabled();
+});
+
+test('non-blocking auto-cleanup warning is shown while keeping publication succeeded', async ({ page }) => {
+  await preparePublication(page, 'Avviso pulizia');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_cleanup_warning', { warning: 'Versione r1-v1: file bloccato' }));
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await expectPublished(page);
+  const warning = page.getByRole('note', { name: 'Avviso pulizia automatica', exact: true });
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText('Versione r1-v1: file bloccato');
+  await expect(warning).toContainText('La guida è stata comunque pubblicata.');
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Avviso pulizia aggiornato');
+  await expect(warning).toHaveCount(0);
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_cleanup_warning', { warning: null }));
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  await expectPublished(page);
+  await expect(warning).toHaveCount(0);
 });
 
 test('legacy error path can move and delete without losing its destination on undo', async ({ page }) => {

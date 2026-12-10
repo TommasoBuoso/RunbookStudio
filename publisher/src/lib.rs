@@ -1109,10 +1109,10 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     }
     recover_inner(&catalog)?;
     let (p, artifacts) = prepare(&project, true)?;
-    catalog_artifacts(&catalog, p, artifacts)
+    Ok(catalog_artifacts(&catalog, p, artifacts)?.0)
 }
 
-fn catalog_artifacts(catalog: &Path, p: Project, prepared: PreparedPublication) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn catalog_artifacts(catalog: &Path, p: Project, prepared: PreparedPublication) -> Result<(PathBuf, Option<String>), Box<dyn std::error::Error>> {
     let catalog = absolute(catalog)?;
     checked_existing(catalog.parent().ok_or("Catalogo senza cartella padre")?)?;
     recover_inner(&catalog)?;
@@ -1132,6 +1132,7 @@ struct ParsedManifest<'a> {
     schema_version: u64,
     files: Vec<&'a str>,
     media: Vec<&'a str>,
+    published_at: Option<u64>,
 }
 
 fn parse_manifest<'a>(
@@ -1161,13 +1162,13 @@ fn parse_manifest<'a>(
             if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) {
                 return Err("File del manifest non validi".into());
             }
-            Ok(ParsedManifest { schema_version, files: names, media: Vec::new() })
+            Ok(ParsedManifest { schema_version, files: names, media: Vec::new(), published_at: None })
         }
         2 => {
             let published_at = manifest["published_at"].as_str().ok_or("Manifest incompleto")?;
-            if parse_utc_rfc3339(published_at).is_none() {
+            let Some(published_at_secs) = parse_utc_rfc3339(published_at) else {
                 return Err("Manifest non valido".into());
-            }
+            };
             if names.len() != 3
                 || names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name))
                 || names.iter().collect::<HashSet<_>>().len() != names.len()
@@ -1184,7 +1185,7 @@ fn parse_manifest<'a>(
             {
                 return Err("Media del manifest non validi".into());
             }
-            Ok(ParsedManifest { schema_version, files: names, media })
+            Ok(ParsedManifest { schema_version, files: names, media, published_at: Some(published_at_secs) })
         }
         _ => Err("Manifest non valido".into()),
     }
@@ -1382,7 +1383,7 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
         Ok(())
 }
 
-fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublication, references: Vec<String>, existing: bool, state: &mut CatalogState) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublication, references: Vec<String>, existing: bool, state: &mut CatalogState) -> Result<(PathBuf, Option<String>), Box<dyn std::error::Error>> {
     for target in &references {
         if !state.guides.get(target).is_some_and(|guide| !guide.withdrawn) { return Err(format!("Guida destinazione non pubblicata: {target}").into()); }
     }
@@ -1481,7 +1482,195 @@ fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublicati
         return Err(error);
     }
     fs::remove_file(&journal)?;
-    Ok(catalog.join("index.html"))
+    let cleanup_warning = auto_cleanup_after_publish(catalog, &p.id, state);
+    Ok((catalog.join("index.html"), cleanup_warning))
+}
+
+fn auto_cleanup_after_publish(catalog: &Path, guide_id: &str, state: &mut CatalogState) -> Option<String> {
+    let guide = state.guides.get(guide_id)?;
+    let current = guide.current.clone();
+    let previous: Vec<String> = guide.versions.iter().filter(|v| *v != &current).cloned().collect();
+    let base = catalog.join("guides").join(guide_id);
+    let versions_dir = base.join("versions");
+    let media_dir = base.join("media");
+    let mut warnings = Vec::new();
+    let now = now_unix_secs();
+    let candidates = &previous[..previous.len().saturating_sub(1)];
+    for version in candidates {
+        if let Err(error) = auto_cleanup_version(catalog, &versions_dir, guide_id, version, now, state) {
+            warnings.push(format!("Versione {version}: {error}"));
+        }
+    }
+    match fs::symlink_metadata(&media_dir) {
+        Ok(_) => {
+            if let Some(guide) = state.guides.get(guide_id) {
+                auto_cleanup_media_pool(&versions_dir, &media_dir, guide_id, &guide.versions, &mut warnings);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => warnings.push(format!("Pool media: {error}")),
+    }
+    (!warnings.is_empty()).then(|| warnings.join("; "))
+}
+
+fn auto_cleanup_version(
+    catalog: &Path,
+    versions_dir: &Path,
+    guide_id: &str,
+    version: &str,
+    now: u64,
+    state: &mut CatalogState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let revision = versions_dir.join(version);
+    if fs::symlink_metadata(&revision).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    checked_existing(&revision)?;
+    let manifest_path = revision.join("manifest.json");
+    if fs::symlink_metadata(&manifest_path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&read_source(&manifest_path, 1024 * 1024)?)?;
+    let parsed = parse_manifest(&manifest, guide_id, None)?;
+    if parsed.schema_version != 2 {
+        return Ok(());
+    }
+    let Some(published_at) = parsed.published_at else {
+        return Ok(());
+    };
+    if now.saturating_sub(published_at) <= 86_400 {
+        return Ok(());
+    }
+    let allowed = ["index.html", "reader.css", "reader.js", "manifest.json"];
+    for entry in fs::read_dir(&revision)? {
+        let entry = entry?;
+        if !allowed.iter().any(|name| entry.file_name() == *name) {
+            return Err("File estraneo nella versione".into());
+        }
+        checked_existing(&entry.path())?;
+    }
+    for name in &parsed.files {
+        let path = revision.join(name);
+        if fs::symlink_metadata(&path).is_ok() {
+            checked_existing(&path)?;
+            remove_publication_file(&path)?;
+        }
+    }
+    remove_publication_file(&manifest_path)?;
+    remove_publication_directory(&revision)?;
+    state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
+    replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+    Ok(())
+}
+
+fn auto_cleanup_media_pool(
+    versions_dir: &Path,
+    media_dir: &Path,
+    guide_id: &str,
+    remaining_versions: &[String],
+    warnings: &mut Vec<String>,
+) {
+    let mut referenced = HashSet::new();
+    for version in remaining_versions {
+        let revision = versions_dir.join(version);
+        if fs::symlink_metadata(&revision).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            continue;
+        }
+        let manifest_path = revision.join("manifest.json");
+        if fs::symlink_metadata(&manifest_path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            match fs::read_dir(&revision) {
+                Ok(mut entries) => {
+                    if entries.next().is_none() {
+                        continue;
+                    }
+                    warnings.push(format!("Manifest mancante nella versione {version}"));
+                    return;
+                }
+                Err(error) => {
+                    warnings.push(format!("Versione {version}: {error}"));
+                    return;
+                }
+            }
+        }
+        let bytes = match read_source(&manifest_path, 1024 * 1024) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                warnings.push(format!("Manifest non leggibile nella versione {version}: {error}"));
+                return;
+            }
+        };
+        let manifest: serde_json::Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(error) => {
+                warnings.push(format!("Manifest non valido nella versione {version}: {error}"));
+                return;
+            }
+        };
+        let parsed = match parse_manifest(&manifest, guide_id, None) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                warnings.push(format!("Manifest non valido nella versione {version}: {error}"));
+                return;
+            }
+        };
+        if parsed.schema_version == 2 {
+            for name in parsed.media {
+                referenced.insert(name.to_owned());
+            }
+        }
+    }
+    if let Err(error) = checked_existing(media_dir).and_then(|_| {
+        if fs::metadata(media_dir)?.is_dir() {
+            Ok(())
+        } else {
+            Err("Cartella media non regolare".into())
+        }
+    }) {
+        warnings.push(format!("Pool media: {error}"));
+        return;
+    }
+    let entries = match fs::read_dir(media_dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            warnings.push(format!("Pool media: {error}"));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(format!("Pool media: {error}"));
+                continue;
+            }
+        };
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            warnings.push("File estraneo nel pool media".into());
+            continue;
+        };
+        if !valid_pool_media_name(name) {
+            warnings.push(format!("File estraneo nel pool media: {name}"));
+            continue;
+        }
+        let path = entry.path();
+        if let Err(error) = checked_existing(&path) {
+            warnings.push(format!("Media {name}: {error}"));
+            continue;
+        }
+        if !referenced.contains(name) {
+            if let Err(error) = remove_publication_file(&path) {
+                warnings.push(format!("Media {name}: {error}"));
+            }
+        }
+    }
+    if let Ok(mut remaining) = fs::read_dir(media_dir) {
+        if remaining.next().is_none() {
+            if let Err(error) = remove_publication_directory(media_dir) {
+                warnings.push(format!("Pool media: {error}"));
+            }
+        }
+    }
 }
 
 type ControlUpdate = (PathBuf, Vec<u8>, Option<Vec<u8>>);

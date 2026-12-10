@@ -258,6 +258,8 @@ pub struct PublicationStatus {
     pub published: bool,
     pub error: Option<String>,
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_warning: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1049,10 +1051,11 @@ impl OpenProject {
             prepare_project(self.project.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
         #[cfg(debug_assertions)]
         operation_test_gate()?;
-        let published_path =
+        let (published_path, cleanup_warning) =
             catalog_artifacts(&self.catalog(), p, artifacts).map_err(|e| e.to_string())?;
         let mut status = self.publication_status_unlocked();
         status.path = Some(published_path.display().to_string());
+        status.cleanup_warning = cleanup_warning;
         if self.unchanged().is_err() {
             status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire la bozza. La pubblicazione contiene soltanto gli artefatti dello snapshot catturato.".into());
         }

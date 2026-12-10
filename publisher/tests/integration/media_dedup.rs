@@ -751,3 +751,316 @@ fn withdraw_preserves_versions_and_media_pool_and_manual_cleanup_updates_previou
     assert!(!remaining_media.contains(&orphan_png));
     assert!(remaining_media.contains(&shared_video));
 }
+
+fn backdate_manifest_published_at(version_dir: &Path, published_at: &str) {
+    let manifest_path = version_dir.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["published_at"] = json!(published_at);
+    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+}
+
+fn catalog_guide_versions(catalog: &Path, id: &str) -> Vec<String> {
+    let state: Value =
+        serde_json::from_slice(&fs::read(catalog.join("catalog-state.json")).unwrap()).unwrap();
+    state["guides"][id]["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn set_image_crop(project: &Path, revision: u64, width: u32, height: u32) {
+    update_project(project, |data| {
+        data["schema_version"] = json!(3);
+        data["revision"] = json!(revision);
+        let blocks = data["steps"][0]["blocks"].as_array_mut().unwrap();
+        let img = blocks
+            .iter_mut()
+            .find(|b| b["type"] == "image" || b["type"] == "editedimage")
+            .unwrap();
+        *img = json!({
+            "type": "editedimage",
+            "path": "risorse/schermata.png",
+            "alt": format!("Schermata {width}x{height}"),
+            "edit": {
+                "version": 1,
+                "objects": [],
+                "layer": null,
+                "crop": {"x": 0, "y": 0, "width": width, "height": height},
+                "masks": []
+            }
+        });
+    });
+}
+
+#[test]
+fn auto_cleanup_removes_v2_versions_older_than_24h_beyond_current_plus_one_and_gcs_unreferenced_media() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v1_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let media_dir = catalog.join("guides/offline-sample/media");
+    let v1_entries = pool_entries(&media_dir);
+    let shared_video = v1_entries
+        .iter()
+        .find(|n| n.ends_with(".mp4"))
+        .unwrap()
+        .clone();
+    let v1_png = v1_entries
+        .iter()
+        .find(|n| n.ends_with(".png"))
+        .unwrap()
+        .clone();
+
+    set_image_crop(&project, 2, 320, 180);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let v2_png = pool_entries(&media_dir)
+        .into_iter()
+        .find(|n| n.ends_with(".png") && *n != v1_png)
+        .unwrap();
+
+    backdate_manifest_published_at(&v1_dir, "2020-01-01T00:00:00Z");
+
+    set_image_crop(&project, 3, 200, 120);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v3_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    assert!(!v1_dir.exists());
+    assert!(v2_dir.is_dir());
+    assert!(v3_dir.is_dir());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r2-v2".to_string(), "r3-v3".to_string()]
+    );
+
+    let remaining_media = pool_entries(&media_dir);
+    assert!(!remaining_media.contains(&v1_png));
+    assert!(remaining_media.contains(&v2_png));
+    assert!(remaining_media.contains(&shared_video));
+    assert_eq!(remaining_media.len(), 3);
+    recover_catalog(&catalog).unwrap();
+}
+
+#[test]
+fn auto_cleanup_preserves_recent_v2_versions_under_24h_even_beyond_current_plus_one() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v1_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    set_image_crop(&project, 2, 320, 180);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    set_image_crop(&project, 3, 200, 120);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v3_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    assert!(v1_dir.is_dir());
+    assert!(v2_dir.is_dir());
+    assert!(v3_dir.is_dir());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r1-v1".to_string(), "r2-v2".to_string(), "r3-v3".to_string()]
+    );
+    assert_eq!(
+        pool_entries(&catalog.join("guides/offline-sample/media")).len(),
+        4
+    );
+}
+
+#[test]
+fn auto_cleanup_preserves_single_previous_v2_version_even_when_older_than_24h() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v1_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    backdate_manifest_published_at(&v1_dir, "2020-01-01T00:00:00Z");
+
+    set_image_crop(&project, 2, 320, 180);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    assert!(v1_dir.is_dir());
+    assert!(v2_dir.is_dir());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r1-v1".to_string(), "r2-v2".to_string()]
+    );
+    assert_eq!(
+        pool_entries(&catalog.join("guides/offline-sample/media")).len(),
+        3
+    );
+}
+
+#[test]
+fn auto_cleanup_never_removes_legacy_v1_versions_beyond_current_plus_one() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    let legacy_dir = build_legacy_v1_catalog(&project, &catalog);
+    let media_dir = catalog.join("guides/offline-sample/media");
+
+    set_image_crop(&project, 2, 320, 180);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let v2_png = pool_entries(&media_dir)
+        .into_iter()
+        .find(|n| n.ends_with(".png"))
+        .unwrap();
+    backdate_manifest_published_at(&v2_dir, "2020-01-01T00:00:00Z");
+
+    set_image_crop(&project, 3, 240, 140);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v3_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    set_image_crop(&project, 4, 180, 100);
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v4_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    assert!(legacy_dir.is_dir());
+    assert!(!v2_dir.exists());
+    assert!(v3_dir.is_dir());
+    assert!(v4_dir.is_dir());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r1-v1".to_string(), "r3-v3".to_string(), "r4-v4".to_string()]
+    );
+    assert!(!pool_entries(&media_dir).contains(&v2_png));
+
+    cleanup_previous(&catalog, "offline-sample", true).unwrap();
+    assert!(!legacy_dir.exists());
+    assert!(!v3_dir.exists());
+    assert!(v4_dir.is_dir());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r4-v4".to_string()]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn auto_cleanup_error_does_not_fail_publish_and_reports_non_blocking_warning() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let root = TempDir::new().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    copy_sample_project(&root.path().join("progetti"), "offline-sample");
+    let catalog = root.path().join("pubblicato/catalogo");
+    let versions_dir = catalog.join("guides/offline-sample/versions");
+
+    let mut opened = archive.open_project("offline-sample").unwrap();
+    let first = opened.publish().unwrap();
+    assert!(first.published);
+    assert!(first.error.is_none());
+    assert!(first.cleanup_warning.is_none());
+    assert!(!first.previous_versions);
+
+    let save_crop = |opened: &mut runbook_publisher::OpenProject, width: u32, height: u32| {
+        let mut edited = serde_json::to_value(opened.project()).unwrap();
+        edited["schema_version"] = json!(3);
+        let blocks = edited["steps"][0]["blocks"].as_array_mut().unwrap();
+        let img = blocks
+            .iter_mut()
+            .find(|b| b["type"] == "image" || b["type"] == "editedimage")
+            .unwrap();
+        *img = json!({
+            "type": "editedimage",
+            "path": "risorse/schermata.png",
+            "alt": format!("Schermata {width}x{height}"),
+            "edit": {
+                "version": 1,
+                "objects": [],
+                "layer": null,
+                "crop": {"x": 0, "y": 0, "width": width, "height": height},
+                "masks": []
+            }
+        });
+        opened.save(serde_json::from_value(edited).unwrap()).unwrap();
+    };
+
+    save_crop(&mut opened, 320, 180);
+    let second = opened.publish().unwrap();
+    assert!(second.published);
+    assert!(second.error.is_none());
+    assert!(second.cleanup_warning.is_none());
+    assert!(second.previous_versions);
+
+    let v1_dir = versions_dir.join("r1-v1");
+    backdate_manifest_published_at(&v1_dir, "2020-01-01T00:00:00Z");
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(v1_dir.join("reader.js"))
+        .unwrap();
+
+    save_crop(&mut opened, 220, 130);
+    let third = opened.publish().unwrap();
+    assert!(third.published);
+    assert!(third.error.is_none());
+    let warning = third.cleanup_warning.as_deref().unwrap();
+    assert!(warning.contains("r1-v1"));
+    assert!(third.previous_versions);
+    assert_eq!(
+        current_guide(&catalog, "offline-sample"),
+        versions_dir.join("r3-v3/index.html")
+    );
+    assert!(catalog_guide_versions(&catalog, "offline-sample").contains(&"r1-v1".to_string()));
+
+    drop(lock);
+    save_crop(&mut opened, 160, 100);
+    let fourth = opened.publish().unwrap();
+    assert!(fourth.published);
+    assert!(fourth.error.is_none());
+    assert!(fourth.cleanup_warning.is_none());
+    assert!(fourth.previous_versions);
+    assert!(!v1_dir.exists());
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r2-v2".to_string(), "r3-v3".to_string(), "r4-v4".to_string()]
+    );
+    recover_catalog(&catalog).unwrap();
+}
