@@ -160,7 +160,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
     complete["steps"][0]["blocks"][0]["text"] = json!("<img src=x onerror=alert(1)> & rischio");
     complete["steps"][0]["blocks"][1]["label"] = json!("Console <script>");
     complete["steps"][0]["blocks"][1]["text"] = json!("echo \"<script>alert(1)</script>\" && exit\nseconda riga");
-    for (block, field) in [(0, "text"), (1, "label"), (1, "text")] {
+    for (block, field) in [(0, "text"), (1, "text")] {
         let mut incomplete = complete.clone();
         incomplete["steps"][0]["blocks"][block][field] = json!("  \n");
         incomplete["revision"] = json!(reopened.project().revision);

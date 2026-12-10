@@ -37,7 +37,6 @@ fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
             "/steps/0/blocks/0/document/content/0/content/0/marks",
             json!([{"type":"link","attrs":{"href":"javascript:alert(1)"}}]),
         ),
-        ("/steps/0/blocks/0/document/content/0/content", json!([])),
         ("/steps/0/blocks/1/path", json!("../outside.png")),
         ("/steps/0/blocks/1/path", json!("/tmp/outside.png")),
         ("/steps/0/blocks/1/path", json!("risorse/../../outside.png")),
@@ -49,7 +48,7 @@ fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
             "/steps/0/blocks/1/path",
             json!("risorse/schermata.png:payload"),
         ),
-        ("/steps/0/blocks/1/alt", json!("")),
+        ("/steps/0/blocks/1/alt", json!("Descrizione\u{0007}vietata")),
     ];
     for (pointer, replacement) in cases {
         let root = TempDir::new().unwrap();
@@ -508,4 +507,116 @@ fn preview_emits_block_and_node_sync_markers_only_in_preview() {
     let published = fs::read_to_string(publish(&project, &root.path().join("published")).unwrap()).unwrap();
     assert!(!published.contains("data-block-index"));
     assert!(!published.contains("data-node-path"));
+}
+
+#[test]
+fn empty_text_block_is_publishable_omitted_in_published_html_and_kept_in_preview() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+    data["steps"][0]["blocks"] = json!([
+        {
+            "type": "text",
+            "document": { "type": "doc", "content": [{ "type": "paragraph", "content": [] }] }
+        },
+        {
+            "type": "text",
+            "document": {
+                "type": "doc",
+                "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Contenuto valido" }] }]
+            }
+        }
+    ]);
+    let source = serde_json::to_vec(&data).unwrap();
+    fs::write(project.join("progetto.json"), &source).unwrap();
+
+    let parsed: runbook_publisher::Project = serde_json::from_slice(&source).unwrap();
+    let preview = runbook_publisher::render_preview(&parsed).unwrap();
+    assert!(preview.contains("<p data-block-index=\"0\" data-node-path=\"0\"></p>"));
+    assert!(preview.contains("<p data-block-index=\"1\" data-node-path=\"0\">Contenuto valido</p>"));
+
+    let published = fs::read_to_string(publish(&project, &root.path().join("published")).unwrap()).unwrap();
+    assert!(!published.contains("<p></p>"));
+    assert!(published.contains("<p>Contenuto valido</p>"));
+    assert_eq!(fs::read(project.join("progetto.json")).unwrap(), source);
+}
+
+#[test]
+fn media_without_alt_and_command_without_label_are_publishable_with_clean_html() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+    data["steps"][0]["blocks"] = json!([
+        { "type": "image", "path": "risorse/schermata.png", "alt": "   " },
+        { "type": "video", "path": "risorse/esempio.mp4", "alt": "" },
+        { "type": "command", "label": "  ", "text": "echo ok" }
+    ]);
+    let source = serde_json::to_vec(&data).unwrap();
+    fs::write(project.join("progetto.json"), &source).unwrap();
+
+    let parsed: runbook_publisher::Project = serde_json::from_slice(&source).unwrap();
+    let preview = runbook_publisher::render_preview(&parsed).unwrap();
+    assert!(preview.contains("<figcaption>Apri per ingrandire</figcaption>"));
+    assert!(!preview.contains("— apri per ingrandire"));
+    assert!(!preview.contains("<figcaption></figcaption>"));
+    assert!(!preview.contains("<p>  </p>"));
+    assert!(preview.contains("<div data-block-index=\"2\"><pre><code"));
+
+    let published = fs::read_to_string(publish(&project, &root.path().join("published")).unwrap()).unwrap();
+    assert!(published.contains("alt=\"\""));
+    assert!(published.contains("<figcaption>Apri per ingrandire</figcaption>"));
+    assert!(!published.contains("— apri per ingrandire"));
+    assert!(published.contains("<figure><video controls preload=\"metadata\" src=\"risorse/esempio.mp4\"></video></figure>"));
+    assert!(!published.contains("aria-label=\"\""));
+    assert!(!published.contains("<figcaption></figcaption>"));
+    assert!(published.contains("<div><pre><code id=\"cmd_leggi_2\" tabindex=\"0\">echo ok</code></pre>"));
+    assert!(!published.contains("<div><p>"));
+    assert_eq!(fs::read(project.join("progetto.json")).unwrap(), source);
+}
+
+#[test]
+fn optional_command_label_and_video_alt_reject_control_characters() {
+    for (block, label) in [
+        (json!({ "type": "command", "label": "Etichetta\u{0007}", "text": "echo ok" }), "command label"),
+        (json!({ "type": "video", "path": "risorse/esempio.mp4", "alt": "Video\u{0007}" }), "video alt"),
+    ] {
+        let root = TempDir::new().unwrap();
+        let project = project_copy(root.path());
+        let mut data: Value =
+            serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+        data["steps"][0]["blocks"] = json!([block]);
+        fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+        assert!(publish(&project, &root.path().join("published")).is_err(), "Accepted control char in {label}");
+    }
+}
+
+#[test]
+fn validation_collects_all_blockers_with_step_and_block_location() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let mut data: Value =
+        serde_json::from_slice(&fs::read(project.join("progetto.json")).unwrap()).unwrap();
+    data["title"] = json!("   ");
+    data["steps"][0]["title"] = json!("Prerequisiti");
+    data["steps"][0]["blocks"] = json!([
+        { "type": "command", "label": "Esegui", "text": "" },
+        { "type": "warning", "text": "   " }
+    ]);
+    data["steps"][1]["title"] = json!("Arresto");
+    data["steps"][1]["blocks"] = json!([
+        { "type": "stepref", "step": "inesistente", "label": "" }
+    ]);
+    fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+
+    let err = publish(&project, &root.path().join("published")).unwrap_err();
+    for expected in [
+        "Dati della guida incompleti o formato non supportato",
+        "Passaggio 1 (Prerequisiti), Blocco 1 (Comando)",
+        "Passaggio 1 (Prerequisiti), Blocco 2 (Avviso)",
+        "Passaggio 2 (Arresto), Blocco 1 (Collegamento a passaggio)",
+    ] {
+        assert!(err.contains(expected), "Missing {expected} in:\n{err}");
+    }
 }

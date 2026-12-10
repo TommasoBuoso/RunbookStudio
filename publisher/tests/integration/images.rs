@@ -218,15 +218,9 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
         0,
         Block::Image {
             path: path.clone(),
-            alt: String::new(),
+            alt: "Punto di controllo".into(),
         },
     );
-    opened.save(p).unwrap();
-    assert!(opened.publish().is_err());
-    let mut p = opened.project().clone();
-    if let Block::Image { alt, .. } = &mut p.steps[0].blocks[0] {
-        *alt = "Punto di controllo".into();
-    }
     opened.save(p).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     let html = reopened.preview(reopened.project()).unwrap();
@@ -247,7 +241,7 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
         .path()
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
-        .join("versions/r3-v1");
+        .join("versions/r2-v1");
     assert!(!publication.join(&path).exists());
     let published_bytes = fs::read(publication.join("risorse/immagine-0-0.png")).unwrap();
     assert!(!publication.join(unused).exists());

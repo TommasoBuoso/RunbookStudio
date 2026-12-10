@@ -478,7 +478,7 @@ test.beforeEach(async ({ page }) => {
         if (command === 'publish_project') {
           const p = projects.get(opened);
           if (pausePublication) await new Promise<void>(resolve => releasePublication = resolve);
-          if (publishBlockers.length) throw new Error(publishBlockers.join('; '));
+          if (publishBlockers.length) throw new Error(publishBlockers.join('\n'));
           if (failPublication) throw new Error('Destinazione non scrivibile');
           const previous = statuses.get(opened);
           const hasPrevious = previous?.withdrawn !== null && previous?.withdrawn !== undefined;
@@ -3596,4 +3596,23 @@ test('editing scrolls preview to the edited element only when out of view, witho
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await expect(preview.locator('aside[data-block-index="2"]')).toHaveCount(1);
   expect(await iframe.evaluate((el: HTMLIFrameElement) => el.contentWindow!.scrollY)).toBe(0);
+});
+
+test('publication blockers are listed individually and cleared on edit', async ({ page }) => {
+  await preparePublication(page, 'Guida con blocchi');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_readiness', {
+    blockers: [
+      'Passaggio 1 (Prerequisiti), Blocco 1 (Comando): testo del comando mancante o non valido',
+      'Passaggio 2 (Arresto), Blocco 1 (Avviso): testo dell’avviso mancante o non valido',
+    ],
+  }));
+  await page.getByRole('button', { name: 'Pubblica', exact: true }).click();
+  const problems = page.getByRole('region', { name: 'Problemi di pubblicazione', exact: true });
+  await expect(problems).toBeVisible();
+  await expect(problems.locator('li')).toHaveText([
+    'Passaggio 1 (Prerequisiti), Blocco 1 (Comando): testo del comando mancante o non valido',
+    'Passaggio 2 (Arresto), Blocco 1 (Avviso): testo dell’avviso mancante o non valido',
+  ]);
+  await page.getByLabel('Titolo passaggio', { exact: true }).fill('Prerequisiti aggiornati');
+  await expect(problems).toHaveCount(0);
 });

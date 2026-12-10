@@ -954,23 +954,20 @@ impl OpenProject {
             .collect())
     }
 
-    fn check_references(&self, p: &Project) -> Result<()> {
+    fn check_references(&self, p: &Project) -> Vec<String> {
         let references = guide_references(p);
         if references.is_empty() {
-            return Ok(());
+            return Vec::new();
         }
-        let state = read_catalog(&self.catalog())
-            .map_err(|e| format!("Guide destinazione non pubblicate o catalogo non valido: {e}"))?;
-        for target in references {
-            if !state
-                .guides
-                .get(&target)
-                .is_some_and(|guide| !guide.withdrawn)
-            {
-                return Err(format!("Guida destinazione non pubblicata: {target}"));
-            }
-        }
-        Ok(())
+        let state = match read_catalog(&self.catalog()) {
+            Ok(state) => state,
+            Err(e) => return vec![format!("Guide destinazione non pubblicate o catalogo non valido: {e}")],
+        };
+        references
+            .into_iter()
+            .filter(|target| !state.guides.get(target).is_some_and(|guide| !guide.withdrawn))
+            .map(|target| format!("Guida destinazione non pubblicata: {target}"))
+            .collect()
     }
 
     pub fn publication_status(&self) -> Result<PublicationStatus> {
@@ -1030,8 +1027,11 @@ impl OpenProject {
     pub fn publish(&mut self) -> Result<PublicationStatus> {
         let _operation = self.operation()?;
         self.unchanged()?;
-        self.check_references(&self.project)?;
-        validate(&self.project).map_err(|e| e.to_string())?;
+        let mut blockers = self.check_references(&self.project);
+        blockers.extend(validate_all(&self.project));
+        if !blockers.is_empty() {
+            return Err(blockers.join("\n"));
+        }
         let snapshot = tempfile::Builder::new()
             .prefix(".pubblicazione-")
             .tempdir_in(checked_existing(&self.path).map_err(|e| e.to_string())?)

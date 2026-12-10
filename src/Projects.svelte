@@ -35,6 +35,7 @@
   }
   let publication = $state<PublicationStatus>(draftPublication());
   let publicationReady = $state(false);
+  let publishProblems = $state<string[]>([]);
   let projectSession = 0;
   let guidesSequence = 0;
   let timer: ReturnType<typeof setTimeout>;
@@ -507,6 +508,7 @@
   function resetProjectSession() {
     projectSession++;
     publicationReady = false;
+    publishProblems = [];
     clearInlineImages();
     previewDocumentReady = false;
     previewLoadedProjectId = '';
@@ -620,6 +622,7 @@
     if (editingBlocked) return;
     editingImage = null;
     statusMessage = '';
+    publishProblems = [];
     publication = draftPublication(publication.withdrawn, publication.previous_versions);
     const now = performance.now();
     if (record) {
@@ -877,7 +880,7 @@
         link.href = url;
         const img = doc.createElement('img');
         img.src = url;
-        img.alt = params.alt;
+        img.alt = params.alt.trim() ? params.alt : '';
         link.append(img);
         return link;
       },
@@ -908,8 +911,10 @@
         video.controls = true;
         video.preload = 'metadata';
         video.src = url;
-        video.setAttribute('aria-label', params.block.alt);
-        video.textContent = params.block.alt;
+        if (params.block.alt.trim()) {
+          video.setAttribute('aria-label', params.block.alt);
+          video.textContent = params.block.alt;
+        }
         return video;
       },
     });
@@ -1192,6 +1197,7 @@
     }
     busy = true;
     error = '';
+    publishProblems = [];
     publication.error = null;
     try {
       if (isTauri()) await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
@@ -1202,7 +1208,11 @@
       if (result.status.published && !result.status.error) {
         statusMessage = 'Guida pubblicata';
       }
-    } catch (cause) { error = String(cause); }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      error = message;
+      publishProblems = message.split('\n').map(line => line.trim()).filter(Boolean);
+    }
     finally { busy = false; }
   }
 
@@ -1598,6 +1608,12 @@
       <button disabled={blocked || publication.withdrawn !== false} onclick={withdraw}>Ritira guida</button>
       <button disabled={actionBlocked || !publication.previous_versions} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
+    {#if publishProblems.length}
+      <section aria-label="Problemi di pubblicazione">
+        <h3>Problemi di pubblicazione — bozza salvabile</h3>
+        <ul>{#each publishProblems as problem}<li>{problem}</li>{/each}</ul>
+      </section>
+    {/if}
     {#if pathProblems.length}
       <section aria-label="Problemi dei percorsi">
         <h3>Percorsi da completare — bozza salvabile</h3>
@@ -1700,7 +1716,7 @@
   .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: 1rem; background: var(--surface); color: var(--text); }
   .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
   .preview-lightbox img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; }
-  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
+  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); max-height: 50vh; overflow-y: auto; white-space: pre-line; padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
   .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
   .panels { display: grid; overflow-x: auto; }
   .panels > :not(.panel-border) { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }

@@ -191,11 +191,18 @@ fn safe_link(href: &str) -> bool {
             || (href.starts_with("mailto:") && href.len() > 7))
 }
 
+fn safe_text(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn nonempty(text: &str) -> bool {
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    !text.trim().is_empty() && safe_text(text)
+}
+
+fn trimmed_alt(alt: &str) -> &str {
+    if alt.trim().is_empty() { "" } else { alt }
 }
 
 fn identity(value: &str) -> bool {
@@ -236,7 +243,7 @@ fn today_iso() -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn valid_document(document: &Document) -> bool {
+fn document_has_text(document: &Document) -> bool {
     let Document::Doc { content } = document;
     fn has_text(node: &Paragraph) -> bool {
         match node {
@@ -328,8 +335,37 @@ pub fn publication_warnings(p: &Project) -> Vec<String> {
     }).collect()
 }
 
-fn validate(p: &Project) -> Result<(), String> {
-    projects::validate_draft(p)?;
+fn step_location(step_index: usize, step: &Step) -> String {
+    let title = step.title.trim();
+    if title.is_empty() {
+        format!("Passaggio {}", step_index + 1)
+    } else {
+        format!("Passaggio {} ({title})", step_index + 1)
+    }
+}
+
+fn validate_media(
+    errors: &mut Vec<String>,
+    location: &str,
+    block_num: usize,
+    kind: &str,
+    path: &str,
+    extension: &str,
+    alt: &str,
+) {
+    if !valid_asset(path, extension) {
+        errors.push(format!("{location}, Blocco {block_num} ({kind}): risorsa locale non valida"));
+    }
+    if !safe_text(alt) {
+        errors.push(format!("{location}, Blocco {block_num} ({kind}): descrizione con caratteri non consentiti"));
+    }
+}
+
+fn validate_all(p: &Project) -> Vec<String> {
+    if let Err(error) = projects::validate_draft(p) {
+        return vec![error];
+    }
+    let mut errors = Vec::new();
     if !nonempty(&p.title)
         || p.authors.is_empty()
         || !p.authors.iter().all(|a| person_name(a))
@@ -342,37 +378,77 @@ fn validate(p: &Project) -> Result<(), String> {
         || !person_name(&p.maintainer)
         || !p.tags.iter().all(|tag| nonempty(tag))
     {
-        return Err("Dati della guida incompleti o formato non supportato".into());
+        errors.push("Dati della guida incompleti o formato non supportato".into());
     }
     let ids: std::collections::HashSet<_> = p.steps.iter().map(|s| &s.id).collect();
     if p.steps.is_empty() {
-        return Err("Passaggi mancanti".into());
+        errors.push("Passaggi mancanti".into());
     }
-    for step in &p.steps {
+    for (step_index, step) in p.steps.iter().enumerate() {
+        let location = step_location(step_index, step);
         if step.error_path.as_ref().is_some_and(|target| !target.complete(p)) {
-            return Err("Percorso di errore: destinazione mancante".into());
+            errors.push(format!("{location}: percorso di errore con destinazione mancante"));
         }
-        for block in &step.blocks {
-            let valid = match block {
-                Block::Text { document, .. } => valid_document(document),
-                Block::Command { text, label } => nonempty(text) && nonempty(label),
-                Block::Warning { text } => nonempty(text),
-                Block::Errorpath {} => step.error_path.as_ref().is_some_and(|target| target.complete(p)) || step.alternative.is_some(),
-                Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => valid_asset(path, ".png") && nonempty(alt),
-                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => valid_asset(path, ".mp4") && nonempty(alt),
-                Block::Stepref { step, label } => ids.contains(step) && nonempty(label),
-                Block::Guideref { guide, label } => identity(guide) && nonempty(label),
-                Block::Choice { alternatives } => !alternatives.is_empty() && alternatives.iter().all(|a|
-                    nonempty(&a.label) && a.target.as_ref().is_some_and(|target| target.complete(p))),
-            };
-            if !valid {
-                return Err(
-                    "Blocco non valido: completare testo ed etichetta del comando, testo dell’avviso o risorsa locale; controllare il testo strutturato".into(),
-                );
+        for (block_index, block) in step.blocks.iter().enumerate() {
+            let block_num = block_index + 1;
+            match block {
+                Block::Text { .. } => {}
+                Block::Command { text, label } => {
+                    if !nonempty(text) {
+                        errors.push(format!("{location}, Blocco {block_num} (Comando): testo del comando mancante o non valido"));
+                    }
+                    if !safe_text(label) {
+                        errors.push(format!("{location}, Blocco {block_num} (Comando): etichetta con caratteri non consentiti"));
+                    }
+                }
+                Block::Warning { text } => {
+                    if !nonempty(text) {
+                        errors.push(format!("{location}, Blocco {block_num} (Avviso): testo dell’avviso mancante o non valido"));
+                    }
+                }
+                Block::Errorpath {} => {
+                    if !(step.error_path.as_ref().is_some_and(|target| target.complete(p)) || step.alternative.is_some()) {
+                        errors.push(format!("{location}, Blocco {block_num} (Percorso di errore): destinazione mancante"));
+                    }
+                }
+                Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => {
+                    validate_media(&mut errors, &location, block_num, "Immagine", path, ".png", alt);
+                }
+                Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => {
+                    validate_media(&mut errors, &location, block_num, "Video", path, ".mp4", alt);
+                }
+                Block::Stepref { step, label } => {
+                    if !(ids.contains(step) && nonempty(label)) {
+                        errors.push(format!("{location}, Blocco {block_num} (Collegamento a passaggio): destinazione o etichetta mancante"));
+                    }
+                }
+                Block::Guideref { guide, label } => {
+                    if !(identity(guide) && nonempty(label)) {
+                        errors.push(format!("{location}, Blocco {block_num} (Collegamento a guida): destinazione o etichetta mancante"));
+                    }
+                }
+                Block::Choice { alternatives } => {
+                    if alternatives.is_empty()
+                        || !alternatives
+                            .iter()
+                            .all(|a| nonempty(&a.label) && a.target.as_ref().is_some_and(|target| target.complete(p)))
+                    {
+                        errors.push(format!("{location}, Blocco {block_num} (Scelta condizionale): alternative mancanti o incomplete"));
+                    }
+                }
             }
         }
     }
-    Ok(())
+    errors
+}
+
+fn validate(p: &Project) -> Result<(), String> {
+    let errors = validate_all(p);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 fn escape(text: &str) -> String {
@@ -620,33 +696,69 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
             let block_index = preview_placeholders.then_some(index);
             let block_attr = block_index.map(|i| format!(" data-block-index=\"{i}\"")).unwrap_or_default();
             match block {
-                Block::Text { document, .. } => html.push_str(&document_html(document, block_index)),
+                Block::Text { document, .. } => {
+                    if preview_placeholders || document_has_text(document) {
+                        html.push_str(&document_html(document, block_index));
+                    }
+                }
                 Block::Errorpath {} => html.push_str(&error_path_html(step, p, block_index)),
                 Block::Warning { text } => html.push_str(&format!("<aside{block_attr} class=\"warning\" role=\"note\" aria-label=\"Avviso\"><strong>Avviso</strong><p>{}</p></aside>", escape(text))),
-                Block::Command { text, label } => html.push_str(&format!("<div{block_attr}><p>{}</p><pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>", escape(label), escape(&step.id), index, escape(text), escape(&step.id), index)),
+                Block::Command { text, label } => {
+                    let label_html = if label.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("<p>{}</p>", escape(label))
+                    };
+                    html.push_str(&format!(
+                        "<div{block_attr}>{label_html}<pre><code id=\"cmd_{}_{}\" tabindex=\"0\">{}</code></pre><button type=\"button\" data-copy=\"cmd_{}_{}\">Copia comando</button><p role=\"status\"></p></div>",
+                        escape(&step.id), index, escape(text), escape(&step.id), index
+                    ));
+                }
                 Block::Image { path, alt } | Block::Editedimage { path, alt, .. } => {
+                    let alt_text = trimmed_alt(alt);
+                    let caption = if alt_text.is_empty() {
+                        "Apri per ingrandire".to_string()
+                    } else {
+                        format!("{} — apri per ingrandire", escape(alt_text))
+                    };
                     if preview_placeholders {
                         html.push_str(&format!(
-                            "<figure data-preview-media=\"image\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>{} — apri per ingrandire</figcaption></figure>",
+                            "<figure data-preview-media=\"image\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento immagine…</div><figcaption>{caption}</figcaption></figure>",
                             escape(path),
-                            escape(alt),
-                            escape(alt)
+                            escape(alt_text),
                         ));
                     } else {
                         let output = images::output_name(step_index, index);
-                        html.push_str(&format!("<figure><a href=\"{output}\"><img src=\"{output}\" alt=\"{}\"></a><figcaption>{} — apri per ingrandire</figcaption></figure>", escape(alt), escape(alt)));
+                        html.push_str(&format!(
+                            "<figure><a href=\"{output}\"><img src=\"{output}\" alt=\"{}\"></a><figcaption>{caption}</figcaption></figure>",
+                            escape(alt_text),
+                        ));
                     }
                 }
                 Block::Video { path, alt } | Block::Editedvideo { path, alt, .. } => {
+                    let alt_text = trimmed_alt(alt);
                     if preview_placeholders {
+                        let caption = if alt_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!("<figcaption>{}</figcaption>", escape(alt_text))
+                        };
                         html.push_str(&format!(
-                            "<figure data-preview-media=\"video\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div><figcaption>{}</figcaption></figure>",
+                            "<figure data-preview-media=\"video\" data-step-index=\"{step_index}\" data-block-index=\"{index}\" data-media-path=\"{}\" data-media-alt=\"{}\" data-media-state=\"loading\"><div class=\"preview-media-slot\" role=\"status\">Caricamento video…</div>{caption}</figure>",
                             escape(path),
-                            escape(alt),
-                            escape(alt)
+                            escape(alt_text),
+                        ));
+                    } else if alt_text.is_empty() {
+                        html.push_str(&format!(
+                            "<figure><video controls preload=\"metadata\" src=\"{}\"></video></figure>",
+                            escape(path),
                         ));
                     } else {
-                        html.push_str(&format!("<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{}\">{}</video><figcaption>{}</figcaption></figure>", escape(path), escape(alt), escape(alt), escape(alt)));
+                        let escaped_alt = escape(alt_text);
+                        html.push_str(&format!(
+                            "<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{escaped_alt}\">{escaped_alt}</video><figcaption>{escaped_alt}</figcaption></figure>",
+                            escape(path),
+                        ));
                     }
                 }
                 Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p, block_index)),
