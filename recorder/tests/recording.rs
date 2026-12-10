@@ -165,7 +165,7 @@ fn screenshot_captures_controlled_physical_pixels_and_odd_crop() {
         opened.save(p).unwrap();
         let mut reopened = archive.open_project(&opened.project().id).unwrap();
         assert!(reopened.preview(reopened.project()).unwrap().contains("data:image/png;base64,"));
-        let status = reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+        let status = reopened.publish().unwrap();
         assert!(status.published, "{:?}", status.error);
         let published = root.join("pubblicato/catalogo/guides").join(&opened.project().id)
             .join(format!("versions/r{}-v1", reopened.project().revision));

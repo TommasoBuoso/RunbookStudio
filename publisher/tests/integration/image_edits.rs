@@ -1,4 +1,3 @@
-use base64::Engine;
 use runbook_publisher::{Archive, Block};
 use std::fs;
 
@@ -85,9 +84,7 @@ fn unbound_legacy_annotation_cache_requires_explicit_reapply_without_overwriting
         .save(opened.project().clone())
         .unwrap_err()
         .contains("Riapplicare"));
-    assert!(opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(opened.publish().is_err());
     assert_eq!(fs::read(&source).unwrap(), before);
     let mut reapplied = legacy;
     bind_cache(&opened, &mut reapplied, &png(2, 1, &[0; 8]));
@@ -157,10 +154,7 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         assert_eq!(fs::read(&source).unwrap(), before);
         fs::write(&source, serde_json::to_vec(&stale).unwrap()).unwrap();
         let mut external = archive.open_project(&opened.project().id).unwrap();
-        assert!(!external.readiness("collega", "2026-06-01").is_empty());
-        assert!(external
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .is_err());
+        assert!(external.publish().is_err());
         assert!(!root.path().join("pubblicato/catalogo").exists());
         fs::write(&source, &before).unwrap();
     }
@@ -189,12 +183,7 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
     };
     let bytes = opened.preview_image(block_path, Some(block_edit)).unwrap();
     assert_eq!(decoded(&bytes).3, [0, 0, 255, 224, 32, 32]);
-    assert!(
-        opened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(opened.publish().unwrap().published);
     let publication = root
         .path()
         .join("pubblicato/catalogo/guides")
@@ -215,12 +204,7 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
     };
     let bytes = opened.preview_image(block_path, Some(block_edit)).unwrap();
     assert_eq!(decoded(&bytes).3, [0, 0, 255, 255, 0, 0, 255, 255]);
-    assert!(
-        opened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(opened.publish().unwrap().published);
     let cleared = root
         .path()
         .join("pubblicato/catalogo/guides")
@@ -373,17 +357,14 @@ fn hostile_objects_and_layers_cannot_enter_preview_or_publication() {
         };
         assert!(opened.preview(opened.project()).is_ok());
         assert!(opened.preview_image(block_path, Some(block_edit)).is_err());
-        assert!(!opened.readiness("collega", "2026-06-01").is_empty());
-        assert!(opened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .is_err());
+        assert!(opened.publish().is_err());
     }
     assert!(!root.path().join("pubblicato/catalogo").exists());
     assert_eq!(fs::read(source.join(path)).unwrap(), original);
 }
 
 #[test]
-fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
+fn publication_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -401,31 +382,18 @@ fn verification_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
     let expected_preview = opened.preview_image(&path, Some(original_edit)).unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     fs::write(&catalog, b"blocked destination").unwrap();
-    let failed = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
-    assert!(failed.verified && !failed.published);
+    assert!(opened.publish().is_err());
+    assert_eq!(fs::read(&catalog).unwrap(), b"blocked destination");
     for (input, bytes) in [(&path, &original), (&layer, &annotation)] {
         let mut modified = bytes.clone();
         modified.extend_from_slice(b"changed private payload");
         fs::write(source.join(input), modified).unwrap();
-        assert!(!opened.publication_status().unwrap().verified);
-        assert!(opened.retry_publication().is_err());
+        assert!(opened.publish().is_err());
         assert_eq!(fs::read(&catalog).unwrap(), b"blocked destination");
         fs::write(source.join(input), bytes).unwrap();
-        assert!(opened.publication_status().unwrap().verified);
     }
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(source.join(".verifica.json")).unwrap()).unwrap();
-    let snapshot = source.join(metadata["directory"].as_str().unwrap());
-    fs::write(snapshot.join("index.html"), b"PRIVATE_SNAPSHOT_SECRET").unwrap();
-    fs::write(
-        snapshot.join("risorse/immagine-0-0.png"),
-        b"PRIVATE_SNAPSHOT_SECRET",
-    )
-    .unwrap();
     fs::remove_file(&catalog).unwrap();
-    assert!(opened.retry_publication().unwrap().published);
+    assert!(opened.publish().unwrap().published);
     let published = catalog
         .join("guides")
         .join(&opened.project().id)
@@ -546,9 +514,7 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
             vec![0, 0, 0, 128, 0, 127, 255, 255, 0, 0, 255, 255]
         )
     );
-    let status = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let publication = root
         .path()

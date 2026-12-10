@@ -32,7 +32,6 @@ fn conflict_versions_survive_restart_and_explicit_choice() {
     assert_eq!(reopened.project().title, "Locale");
     assert_eq!(reopened.project().revision, 3);
     assert_eq!(reopened.project().id, id);
-    assert!(reopened.project().verification.is_none());
     let mut reopened = Archive::open(root.path())
         .unwrap()
         .open_project(&id)
@@ -61,7 +60,7 @@ fn incomplete_media_remains_a_persistible_and_recoverable_draft() {
     assert!(opened.save(ours).is_err());
     opened.resolve_recovery(true).unwrap();
     assert_eq!(opened.project().title, "Locale incompleto");
-    assert!(opened.readiness("collega", "2026-06-01").len() > 0);
+    assert!(opened.publish().is_err());
     assert_eq!(
         archive
             .open_project(&opened.project().id)
@@ -136,9 +135,7 @@ fn failed_real_replacement_and_version_choice_preserve_resources_and_previous_pu
     let mut draft = opened.project().clone();
     draft.title = "Da conservare".into();
     opened.save(draft).unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    opened.publish().unwrap();
     let publication = root
         .path()
         .join("pubblicato/catalogo/guides/offline-sample/versions/r2-v1");
@@ -166,8 +163,7 @@ fn failed_real_replacement_and_version_choice_preserve_resources_and_previous_pu
     );
     reopened.resolve_recovery(true).unwrap();
     assert_eq!(reopened.project().title, "Recupera dopo errore reale");
-    assert!(reopened.project().verification.is_none());
-    assert!(!reopened.publication_status().unwrap().verified);
+    assert!(!reopened.publication_status().unwrap().published);
     assert_eq!(
         fs::read(source.join("risorse/schermata.png")).unwrap(),
         image
@@ -332,7 +328,6 @@ fn production_staging_survives_abort_failure_and_late_conflict() {
         reopened.resolve_recovery(true).unwrap();
         assert_eq!(reopened.project().title, "Testo più recente");
         assert_eq!(reopened.project().schema_version, 3);
-        assert!(reopened.project().verification.is_none());
         assert!(reopened.project().revision > 1);
         let local_image = reopened
             .project()
@@ -352,7 +347,6 @@ fn production_staging_survives_abort_failure_and_late_conflict() {
         assert_eq!(fs::read(source.join("risorse/esempio.mp4")).unwrap(), video);
         reopened.resolve_recovery(false).unwrap();
         assert_eq!(reopened.project().schema_version, 3);
-        assert!(reopened.project().verification.is_none());
         assert_eq!(reopened.project().title, if action.starts_with("conflict") { "Modifica esterna tardiva" } else { "Consultare una guida offline" });
     }
 }

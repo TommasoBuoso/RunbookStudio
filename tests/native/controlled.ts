@@ -194,18 +194,8 @@ try {
   expect(await readFile(join(source, recordedBlock.original))).toEqual(raw);
   const publish = async () => {
     await button(page, 'Pubblica').click();
-    const dialog = page.getByRole('dialog', { name: 'Verifica e pubblicazione', exact: true });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.locator('input')).toHaveCount(2);
-    await expect(dialog.getByRole('button')).toHaveText(['Conferma verifica e pubblica', 'Ritira guida']);
-    await expect(dialog.getByRole('checkbox')).toHaveCount(0);
-    await expect(dialog.locator('h1, h2, h3, p, legend, ul, [role="alert"], [role="status"]')).toHaveCount(0);
-    await expect(dialog).toHaveText(/^\s*Verificatore\s+Data verifica\s+Conferma verifica e pubblica\s+Ritira guida\s*$/);
-    await page.getByLabel('Verificatore', { exact: true }).fill('collega');
-    await page.getByLabel('Data verifica', { exact: true }).fill('2026-06-01');
-    await button(page, 'Conferma verifica e pubblica').click();
-    await expect(dialog).not.toBeVisible({ timeout: 30000 });
-    await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('project_publication_status'))).toMatchObject({ verified: true, published: true, withdrawn: false });
+    await expect(page.getByText('Versione pubblicata: ogni modifica crea una bozza.', { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('project_publication_status'))).toMatchObject({ published: true, withdrawn: false });
   };
   await publish();
   const versions = join(archive, 'pubblicato/catalogo/guides', ids[0], 'versions');

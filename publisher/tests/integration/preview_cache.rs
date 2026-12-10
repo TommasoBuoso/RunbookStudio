@@ -112,9 +112,7 @@ fn unmodified_image_preview_uses_fast_png_passthrough_while_publication_reencode
     let preview_bytes = opened.preview_image(&path, None).unwrap();
     assert_eq!(preview_bytes, rgba_png);
 
-    let status = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let published_png = fs::read(
         root.path()
@@ -140,10 +138,7 @@ fn unmodified_image_preview_uses_fast_png_passthrough_while_publication_reencode
     fs::write(&source_file, &corrupt_idat).unwrap();
 
     assert_eq!(opened.preview_image(&path, None).unwrap(), corrupt_idat);
-    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
-    assert!(opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(opened.publish().is_err());
 
     fs::write(&source_file, b"not a png").unwrap();
     assert!(opened.preview(opened.project()).is_ok());
@@ -282,7 +277,7 @@ fn minimal_structural_mp4() -> Vec<u8> {
 }
 
 #[test]
-fn video_preview_uses_structural_mp4_without_transcoding_while_verification_and_publication_reject_undecodable_mp4() {
+fn video_preview_uses_structural_mp4_without_transcoding_while_publication_rejects_undecodable_mp4() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -317,10 +312,7 @@ fn video_preview_uses_structural_mp4_without_transcoding_while_verification_and_
     let preview_bytes = opened.preview_video(&video_block).unwrap();
     assert_eq!(preview_bytes, structural_mp4);
 
-    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
-    assert!(opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(opened.publish().is_err());
 
     let stale_edited = Block::Editedvideo {
         path: video_path.clone(),

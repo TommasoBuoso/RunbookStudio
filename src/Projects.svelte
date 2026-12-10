@@ -26,14 +26,14 @@
   let recovery = $state({ available: false, conflict: false });
   const localKey = 'runbook-project-local';
   const editingBlocked = $derived(busy || recovery.conflict);
-  let verifier = $state('');
-  let verificationDate = $state('');
-  let publicationDialog = $state<HTMLDialogElement>();
-  let publicationOpen = $state(false);
+  const actionBlocked = $derived(editingBlocked || saving || editingImage !== null);
+  let statusMessage = $state('');
   let notice = $state<{ text: string; error: boolean } | null>(null);
   const savePending = $derived(dirty || saving);
-  let blockers = $state<string[]>(['Completare verificatore e data']);
-  let publication = $state<PublicationStatus>({ verified: false, published: false, error: null, path: null, withdrawn: null });
+  function draftPublication(withdrawn: boolean | null = null, previous_versions = false): PublicationStatus {
+    return { published: false, error: null, path: null, withdrawn, previous_versions };
+  }
+  let publication = $state<PublicationStatus>(draftPublication());
   let publicationReady = $state(false);
   let projectSession = 0;
   let guidesSequence = 0;
@@ -591,9 +591,8 @@
     project = value;
     guides = [];
     guideError = '';
-    verifier = value.verification?.verifier || '';
-    verificationDate = value.verification?.date || '';
-    publication = { verified: false, published: false, error: null, path: null, withdrawn: null };
+    statusMessage = '';
+    publication = draftPublication();
     tags = value.tags.join(', ');
     authors = value.authors.join(', ');
     selected = value.steps[0]?.id || '';
@@ -620,7 +619,8 @@
   function changed(record = true, typing = '', next?: Content) {
     if (editingBlocked) return;
     editingImage = null;
-    publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
+    statusMessage = '';
+    publication = draftPublication(publication.withdrawn, publication.previous_versions);
     const now = performance.now();
     if (record) {
       if (!typing || typing !== typingGroup || now - typedAt > 500) {
@@ -1149,24 +1149,6 @@
     return () => { ++previewSequence; clearTimeout(refresh); };
   });
 
-  $effect(() => {
-    const dialogOpen = publicationOpen;
-    const person = verifier;
-    const date = verificationDate;
-    const revision = project?.revision;
-    const waiting = blocked;
-    let current = true;
-    blockers = ['Controlli in corso o salvataggio da completare'];
-    if (!dialogOpen || !revision || waiting) return;
-    const refresh = setTimeout(async () => {
-      try {
-        const result = await invoke<{ blockers: string[]; warnings: string[] }>('publication_readiness', { verifier: person, date });
-        if (current) blockers = result.blockers;
-      } catch (cause) { if (current) blockers = [String(cause)]; }
-    }, 80);
-    return () => { current = false; clearTimeout(refresh); };
-  });
-
   async function refreshGuides(session = projectSession, projectId = project?.id) {
     const sequence = ++guidesSequence;
     try {
@@ -1191,7 +1173,7 @@
         if (session !== projectSession || project?.id !== projectId) return;
         publication = edit === startEdit
           ? status
-          : { verified: false, published: false, error: null, path: null, withdrawn: status.withdrawn };
+          : draftPublication(status.withdrawn, status.previous_versions);
         publicationReady = true;
       } catch (cause) {
         if (session !== projectSession || project?.id !== projectId) return;
@@ -1202,37 +1184,50 @@
   }
 
   async function publish() {
-    if (!project || blocked) return;
-    const retry = publication.verified && verifier === project.verification?.verifier && verificationDate === project.verification?.date;
+    if (!project || actionBlocked) return;
+    statusMessage = '';
+    if (dirty) {
+      await save();
+      if (dirty || error || !project || editingBlocked) return;
+    }
     busy = true;
     error = '';
     publication.error = null;
     try {
-      const result = await invoke<{ project: Project; status: PublicationStatus }>(retry ? 'retry_publication' : 'confirm_and_publish', retry ? {} : { verifier, date: verificationDate, independentlyTested: true });
+      if (isTauri()) await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+      const result = await invoke<{ project: Project; status: PublicationStatus }>('publish_project');
       project.revision = result.project.revision;
       project.schema_version = result.project.schema_version;
-      project.verification = result.project.verification;
       publication = result.status;
+      if (result.status.published && !result.status.error) {
+        statusMessage = 'Guida pubblicata';
+      }
     } catch (cause) { error = String(cause); }
-    finally { busy = false; publicationDialog?.close(); }
+    finally { busy = false; }
   }
 
   async function withdraw() {
     if (!project || blocked || !window.confirm('Ritirare questa guida dal catalogo operativo? La destinazione precedente mostrerà un avviso. Sorgenti e tutte le versioni saranno conservati; le copie offline già distribuite non sono revocate.')) return;
+    statusMessage = '';
     busy = true;
     error = '';
     try { publication = await invoke<PublicationStatus>('withdraw_project', { confirmed: true }); }
     catch (cause) { error = String(cause); }
-    finally { busy = false; publicationDialog?.close(); }
+    finally { busy = false; }
   }
 
   async function cleanup() {
-    if (!project || blocked || !window.confirm('Eliminare soltanto le versioni precedenti e le relative risorse? Le eliminazioni vengono sincronizzate da OneDrive e possono arrivare sugli altri PC prima delle nuove risorse, riducendo le possibilità di recupero: OneDrive non è un backup. La pubblicazione corrente, le sue risorse e i sorgenti sono protetti.')) return;
+    if (!project || actionBlocked || !window.confirm('Eliminare soltanto le versioni precedenti e le relative risorse? Le eliminazioni vengono sincronizzate da OneDrive e possono arrivare sugli altri PC prima delle nuove risorse, riducendo le possibilità di recupero: OneDrive non è un backup. La pubblicazione corrente, le sue risorse e i sorgenti sono protetti.')) return;
+    const startEdit = edit;
+    statusMessage = '';
     busy = true;
     error = '';
     try {
       await invoke('cleanup_project_publications', { confirmed: true });
-      publication = await invoke<PublicationStatus>('project_publication_status');
+      const status = await invoke<PublicationStatus>('project_publication_status');
+      publication = (dirty || edit !== startEdit)
+        ? draftPublication(status.withdrawn, status.previous_versions)
+        : status;
     }
     catch (cause) { error = String(cause); }
     finally { busy = false; }
@@ -1248,7 +1243,7 @@
       const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
       project.revision = saved.revision;
       project.schema_version = saved.schema_version;
-      project.verification = saved.verification;
+      publication = draftPublication(publication.withdrawn, publication.previous_versions);
       if (edit === revision) {
         dirty = false;
         sessionStorage.removeItem(localKey);
@@ -1314,7 +1309,7 @@
         dirty = false;
         hasLocalEdits = false;
         error = '';
-        publication = { verified: false, published: false, error: null, path: null, withdrawn: publication.withdrawn };
+        publication = draftPublication(publication.withdrawn, publication.previous_versions);
       } else load(value);
       sessionStorage.removeItem(localKey);
       protectClose(false);
@@ -1388,9 +1383,11 @@
 
   $effect(() => {
     const failure = error || publication.error;
+    const status = statusMessage;
     notice = failure ? { text: `Errore: ${failure}. Il lavoro locale resta conservato.`, error: true }
-      : savePending ? { text: 'Salvataggio…', error: false } : null;
-    const timeout = setTimeout(() => notice = null, 5000);
+      : savePending ? { text: 'Salvataggio…', error: false }
+      : status ? { text: status, error: false } : null;
+    const timeout = setTimeout(() => { notice = null; if (statusMessage === status) statusMessage = ''; }, 5000);
     return () => clearTimeout(timeout);
   });
 
@@ -1399,7 +1396,7 @@
 
 <svelte:window onbeforeunload={event => { if (blocked) { event.preventDefault(); event.returnValue = ''; } }}
   onkeydown={event => {
-    if (!project || publicationOpen || editingBlocked || editingImage !== null || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (!project || editingBlocked || editingImage !== null || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     if (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') {
       event.preventDefault();
       history(event.shiftKey || event.key.toLowerCase() === 'y');
@@ -1438,7 +1435,7 @@
   {#if archive}
     <p>{archive}</p>
   {/if}
-  {#if !publicationOpen}{@render notification()}{/if}
+  {@render notification()}
   {#if error && project && dirty && !recovery.conflict}
     <button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>
   {/if}
@@ -1454,8 +1451,8 @@
     {/if}
     <button disabled={blocked} onclick={list}>Elenco progetti</button>
     <h3>{project.title || 'Nuova guida — bozza'}</h3>
-    <div class="verification-status">
-      {#if !dirty && publication.verified}<p>Versione verificata: ogni modifica crea una bozza.</p>{/if}
+    <div class="publication-status">
+      {#if !dirty && publication.published}<p>Versione pubblicata: ogni modifica crea una bozza.</p>{/if}
     </div>
     <details>
       <summary>Contenuti e metadati</summary>
@@ -1588,7 +1585,7 @@
       {#if showPreview}
         {@render panelBorder('preview', 'Ridimensiona editor e anteprima')}
         <aside aria-label="Anteprima">
-          <h3>Anteprima — non è una verifica</h3>
+          <h3>Anteprima</h3>
           {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
           <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={onPreviewLoad}></iframe>
         </aside>
@@ -1597,8 +1594,9 @@
     {@render panelBorder('right', 'Ridimensiona bordo esterno destro')}
     </div>
     <div aria-label="Azioni pubblicazione">
-      <button disabled={blocked || !publicationReady} onclick={() => { publicationOpen = true; publicationDialog?.showModal(); }}>Pubblica</button>
-      <button disabled={blocked || !publication.verified} onclick={cleanup}>Pulisci versioni precedenti</button>
+      <button disabled={actionBlocked || !publicationReady || (dirty && !!error)} onclick={publish}>Pubblica</button>
+      <button disabled={blocked || publication.withdrawn !== false} onclick={withdraw}>Ritira guida</button>
+      <button disabled={actionBlocked || !publication.previous_versions} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
     {#if pathProblems.length}
       <section aria-label="Problemi dei percorsi">
@@ -1606,19 +1604,6 @@
         <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
       </section>
     {/if}
-    <dialog class="publication" bind:this={publicationDialog} aria-label="Verifica e pubblicazione" onclose={() => publicationOpen = false} oncancel={event => { if (busy) event.preventDefault(); }}
-      onpointerdown={event => {
-        if (busy || event.target !== event.currentTarget) return;
-        const bounds = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) publicationDialog?.close();
-      }}>
-      <fieldset disabled={blocked}>
-        <label>Verificatore <input bind:value={verifier} /></label>
-        <label>Data verifica <input type="date" bind:value={verificationDate} /></label>
-        <button disabled={blockers.length > 0} title={blockers.join('\n')} onclick={publish}>Conferma verifica e pubblica</button>
-        <button disabled={publication.withdrawn !== false} onclick={withdraw}>Ritira guida</button>
-      </fieldset>
-    </dialog>
   {:else if archive}
     <h3>Progetti</h3>
     <button disabled={busy} onclick={list}>Aggiorna elenco</button>
@@ -1710,9 +1695,8 @@
 
 <style>
   section { padding-bottom: 2rem; }
-  .verification-status { min-height: 1.5rem; margin: .25rem 0; }
-  .verification-status p { margin: 0; line-height: 1.5rem; }
-  .publication { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
+  .publication-status { min-height: 1.5rem; margin: .25rem 0; }
+  .publication-status p { margin: 0; line-height: 1.5rem; }
   .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: 1rem; background: var(--surface); color: var(--text); }
   .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
   .preview-lightbox img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; }

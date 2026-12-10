@@ -25,11 +25,6 @@ fn incomplete_incoherent_and_active_content_never_produces_a_publication() {
     let cases = [
         ("/schema_version", json!(4)),
         ("/revision", json!(0)),
-        ("/verification", Value::Null),
-        ("/verification/revision", json!(2)),
-        ("/verification/verifier", json!("autore-campione")),
-        ("/verification/verifier", json!(" AUTORE-CAMPIONE ")),
-        ("/verification/date", json!("2026-02-30")),
         ("/maintainer", json!("")),
         ("/authors", json!([])),
         ("/title", json!("  ")),
@@ -86,24 +81,20 @@ fn person_names_allow_capitals_and_spaces() {
     ).unwrap();
     data["authors"] = json!(["Mario Rossi"]);
     data["maintainer"] = json!("Anna Bianchi");
-    data["verification"]["verifier"] = json!("Luigi Verdi");
     fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
     let path = publish(&project, &root.path().join("published")).unwrap();
     let html = fs::read_to_string(path).unwrap();
-    for name in ["Mario Rossi", "Anna Bianchi", "Luigi Verdi"] {
+    for name in ["Mario Rossi", "Anna Bianchi", "Pubblicata: "] {
         assert!(html.contains(name));
     }
 }
 
 #[test]
-fn person_names_reject_self_verification_duplicates_and_control_characters() {
+fn person_names_reject_duplicates_and_control_characters() {
     for (pointer, replacement) in [
-        ("/verification/verifier", json!(" mario  ROSSI ")),
         ("/authors", json!(["Mario Rossi", " mario  ROSSI "])),
         ("/authors", json!(["Mario\nRossi"])),
         ("/maintainer", json!("Anna\tBianchi")),
-        ("/verification/verifier", json!("Luigi\nVerdi")),
-        ("/verification/verifier", json!("   ")),
     ] {
         let root = TempDir::new().unwrap();
         let project = project_copy(root.path());
@@ -112,7 +103,6 @@ fn person_names_reject_self_verification_duplicates_and_control_characters() {
         ).unwrap();
         data["authors"] = json!(["Mario Rossi"]);
         data["maintainer"] = json!("Anna Bianchi");
-        data["verification"]["verifier"] = json!("Luigi Verdi");
         *data.pointer_mut(pointer).unwrap() = replacement.clone();
         fs::write(project.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
         assert!(publish(&project, &root.path().join("published")).is_err(), "{pointer}: {replacement}");
@@ -381,7 +371,7 @@ fn verified_project_becomes_an_offline_guide_without_changing_sources() {
         "Leggere prima di agire",
         "echo Esempio offline",
         "manutentore-campione",
-        "verificatore-campione",
+        "Pubblicata: ",
         "Revisione 1",
     ] {
         assert!(html.contains(text), "Missing {text}");

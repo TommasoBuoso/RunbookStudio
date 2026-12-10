@@ -322,36 +322,6 @@ pub async fn guide_options(
     }).await.map_err(|e| e.to_string())?
 }
 
-#[derive(Serialize)]
-pub struct PublicationReadiness {
-    blockers: Vec<String>,
-    warnings: Vec<String>,
-}
-
-#[tauri::command]
-pub async fn publication_readiness(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    verifier: String,
-    date: String,
-) -> Result<PublicationReadiness, String> {
-    controller(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Projects>();
-        let session = state.0.lock().map_err(|e| e.to_string())?;
-        let opened = session.opened.as_ref().ok_or("Aprire un progetto")?;
-        let blockers: Vec<String> = if session.dirty {
-            vec!["Salvare la bozza prima della verifica".into()]
-        } else {
-            opened.readiness(&verifier, &date)
-        };
-        Ok(PublicationReadiness {
-            blockers,
-            warnings: runbook_publisher::publication_warnings(opened.project()),
-        })
-    }).await.map_err(|e| e.to_string())?
-}
-
 #[tauri::command]
 pub async fn project_publication_status(
     app: tauri::AppHandle,
@@ -366,37 +336,7 @@ pub async fn project_publication_status(
 }
 
 #[tauri::command]
-pub async fn confirm_and_publish(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    verifier: String,
-    date: String,
-    independently_tested: bool,
-) -> Result<PublicationView, String> {
-    controller(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<Projects>();
-        let mut session = state
-            .inner()
-            .0
-            .try_lock()
-            .map_err(|_| "Operazione in corso")?;
-        if session.dirty {
-            return Err("Salvare la bozza prima della verifica".into());
-        }
-        let opened = session.opened.as_mut().ok_or("Aprire un progetto")?;
-        let status = opened.confirm_and_publish(&verifier, &date, independently_tested)?;
-        Ok(PublicationView {
-            project: opened.project().clone(),
-            status,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn retry_publication(
+pub async fn publish_project(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<PublicationView, String> {
@@ -412,7 +352,7 @@ pub async fn retry_publication(
             return Err("Salvare la bozza prima della pubblicazione".into());
         }
         let opened = session.opened.as_mut().ok_or("Aprire un progetto")?;
-        let status = opened.retry_publication()?;
+        let status = opened.publish()?;
         Ok(PublicationView {
             project: opened.project().clone(),
             status,
@@ -463,9 +403,6 @@ pub async fn cleanup_project_publications(
             .0
             .try_lock()
             .map_err(|_| "Operazione in corso")?;
-        if session.dirty {
-            return Err("Salvare la bozza prima della pulizia".into());
-        }
         let id = &session
             .opened
             .as_ref()

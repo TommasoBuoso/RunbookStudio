@@ -25,21 +25,15 @@ Elemento di contenuto usato per comporre una guida: testo, immagine, video, coma
 **Percorso alternativo**:
 Prosecuzione esplicita verso un altro punto o un'altra guida, scelta dal lettore sulla base dell'esito osservato.
 
-**Verifica**:
-Prova indipendente della guida da parte di un collega, registrata con verificatore e data; per procedure delicate avviene in ambiente sicuro o mediante revisione guidata senza azioni distruttive.
-
 **Bozza**:
-Versione di lavoro non ancora verificata, anche quando deriva dalla modifica di una guida già verificata.
+Versione di lavoro non ancora pubblicata, anche quando deriva dalla modifica di una guida già pubblicata.
 
 **Anteprima**:
-Resa locale della bozza corrente consultabile durante la modifica; non sostituisce la verifica né garantisce la validità finale della pubblicazione.
-_Avoid_: Guida pubblicata, verifica
-
-**Versione verificata**:
-Versione della guida che ha superato la verifica indipendente.
+Resa locale della bozza corrente consultabile durante la modifica; non sostituisce la validazione completa eseguita alla pubblicazione.
+_Avoid_: Guida pubblicata
 
 **Pubblicazione**:
-Atto esplicito con cui il responsabile rende disponibile una versione verificata ai lettori e aggiorna il catalogo.
+Atto esplicito con cui si rende disponibile una guida ai lettori e si aggiorna il catalogo.
 
 **Archivio**:
 Raccolta di progetti della guida e delle relative pubblicazioni, gestita come un insieme.
@@ -49,9 +43,3 @@ Elenco delle guide pubblicate, ricercabile per titolo e tag.
 
 **Autore**:
 Persona che crea o modifica il progetto di una guida.
-
-**Verificatore**:
-Collega diverso dall'autore che verifica l'eseguibilità della guida.
-
-**Responsabile della pubblicazione**:
-Unica persona incaricata di pubblicare le guide e aggiornare il catalogo condiviso nella prima versione.

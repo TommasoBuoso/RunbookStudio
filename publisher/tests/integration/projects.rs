@@ -61,13 +61,7 @@ fn author_creates_edits_and_reopens_an_incomplete_draft() {
         archive.list().unwrap()[0].title,
         "Ripristino <script>alert(1)</script>"
     );
-    assert!(reopened.project().verification.is_none());
     assert_eq!(reopened.project().steps[0].expected, "");
-    assert!(runbook_publisher::publish(
-        &root.path().join("progetti").join(&id),
-        &root.path().join("no-publication")
-    )
-    .is_err());
     assert_eq!(
         fs::read_dir(root.path().join("pubblicato"))
             .unwrap()
@@ -159,8 +153,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
     opened.save(serde_json::from_value(draft).unwrap()).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
-    assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
-    assert!(reopened.confirm_and_publish("collega", "2026-06-01", true).is_err());
+    assert!(reopened.publish().is_err());
     assert!(fs::read_dir(root.path().join("pubblicato")).unwrap().next().is_none());
 
     let mut complete = serde_json::to_value(reopened.project()).unwrap();
@@ -172,8 +165,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
         incomplete["steps"][0]["blocks"][block][field] = json!("  \n");
         incomplete["revision"] = json!(reopened.project().revision);
         reopened.save(serde_json::from_value(incomplete).unwrap()).unwrap();
-        assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
-        assert!(reopened.confirm_and_publish("collega", "2026-06-01", true).is_err());
+        assert!(reopened.publish().is_err());
         assert_eq!(archive.open_project(&opened.project().id).unwrap().project(), reopened.project());
     }
     complete["revision"] = json!(reopened.project().revision);
@@ -186,7 +178,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
     assert!(preview.contains("echo &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot; &amp;&amp; exit\nseconda riga"));
     assert!(!preview.contains("<script"));
     assert!(!preview.contains("<img"));
-    let status = reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    let status = reopened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let path = root.path().join("pubblicato/catalogo/guides").join(&opened.project().id)
         .join(format!("versions/r{}-v1/index.html", reopened.project().revision));
@@ -198,7 +190,7 @@ fn author_roundtrips_commands_and_warnings_as_incomplete_then_publishable_blocks
     let mut edited = reopened.project().clone();
     edited.steps[0].blocks.reverse();
     reopened.save(edited).unwrap();
-    assert!(reopened.project().verification.is_none());
+    assert!(!reopened.publication_status().unwrap().published);
     assert_eq!(archive.open_project(&opened.project().id).unwrap().project(), reopened.project());
     assert_eq!(fs::read(path).unwrap(), published);
 }
@@ -220,7 +212,6 @@ fn author_roundtrips_formatted_subheadings_and_legacy_inline_code() {
     let html = strip_preview_sync_attrs(&runbook_publisher::render_preview(reopened.project()).unwrap());
     assert!(html.contains("<h2><em><strong>Controllo</strong></em></h2>"));
     assert!(html.contains("<p><code>&lt;legacy&gt;</code></p><p></p>"));
-    assert!(reopened.project().verification.is_none());
 }
 
 #[test]
@@ -254,20 +245,19 @@ fn author_roundtrips_lists_links_and_simple_tables_through_publication() {
         "<table><tbody><tr><th><p>Nome</p></th><th><p>Valore</p></th></tr><tr><td><p>Stato</p></td><td><p>OK</p></td></tr></tbody></table>"] {
         assert!(preview.contains(expected), "Missing {expected}");
     }
-    let status = reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    let status = reopened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let published = fs::read_to_string(root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join(format!("versions/r{}-v1/index.html", reopened.project().revision))).unwrap();
     let body = |html: &str| html[html.find("<nav ").unwrap()..html.find("</main>").unwrap() + 7].to_owned();
     assert_eq!(body(&preview), body(&published));
-    let verified = reopened.project().clone();
-    let mut changed = serde_json::to_value(&verified).unwrap();
+    let previous = reopened.project().clone();
+    let mut changed = serde_json::to_value(&previous).unwrap();
     changed["steps"][0]["blocks"][0]["document"]["content"][0]["attrs"]["level"] = json!(2);
     reopened.save(serde_json::from_value(changed).unwrap()).unwrap();
-    assert!(reopened.project().verification.is_none());
-    assert!(reopened.project().revision > verified.revision);
-    assert!(!reopened.publication_status().unwrap().verified);
+    assert!(reopened.project().revision > previous.revision);
+    assert!(!reopened.publication_status().unwrap().published);
     assert_eq!(archive.open_project(&opened.project().id).unwrap().project(), reopened.project());
-    let preserved = fs::read_to_string(root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join(format!("versions/r{}-v1/index.html", verified.revision))).unwrap();
+    let preserved = fs::read_to_string(root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join(format!("versions/r{}-v1/index.html", previous.revision))).unwrap();
     assert_eq!(preserved, published);
 }
 
@@ -285,10 +275,10 @@ fn incomplete_rich_text_with_editor_default_cell_attributes_is_persistible() {
         ]}]}
     ]});
     opened.save(serde_json::from_value(draft).unwrap()).unwrap();
-    let reopened = archive.open_project(&opened.project().id).unwrap();
+    let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
     assert!(strip_preview_sync_attrs(&runbook_publisher::render_preview(reopened.project()).unwrap()).contains("<table><tbody><tr><th><p></p></th><td><p></p></td></tr></tbody></table>"));
-    assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
+    assert!(reopened.publish().is_err());
 }
 
 #[test]
@@ -357,7 +347,7 @@ fn legacy(root: &Path, fixture: &str) -> PathBuf {
 }
 
 #[test]
-fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_verification() {
+fn legacy_fixtures_load_without_rewriting_and_drop_verification_on_save() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
@@ -367,7 +357,6 @@ fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_ve
     assert_eq!(archive.list().unwrap().len(), 2);
     let mut opened = archive.open_project("offline-sample").unwrap();
     assert_eq!(opened.project().schema_version, 1);
-    assert!(opened.project().verification.is_some());
     opened.save(opened.project().clone()).unwrap();
     assert_eq!(fs::read(source.join("progetto.json")).unwrap(), original);
     archive.open_project("cartella-completa").unwrap();
@@ -412,10 +401,9 @@ fn legacy_fixtures_load_without_rewriting_and_editing_invalidates_only_source_ve
     let reopened = archive.open_project("offline-sample").unwrap();
     assert_eq!(reopened.project().schema_version, 3);
     assert_eq!(reopened.project().revision, 2);
-    assert!(reopened.project().verification.is_none());
+    assert!(!fs::read_to_string(source.join("progetto.json")).unwrap().contains("\"verification\""));
     assert_eq!(reopened.project().steps, previous_steps);
     assert_eq!(tree(&publication), before);
-    assert!(runbook_publisher::publish(&source, &root.path().join("rejected")).is_err());
 }
 
 fn tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
@@ -583,7 +571,7 @@ fn unchanged_save_does_not_report_saved_after_an_external_change() {
 }
 
 #[test]
-fn save_boundary_refuses_identity_verification_and_unsafe_media_changes_without_data_loss() {
+fn save_boundary_refuses_identity_and_unsafe_media_changes_without_data_loss() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -593,13 +581,6 @@ fn save_boundary_refuses_identity_verification_and_unsafe_media_changes_without_
     assert!(opened.save(changed).is_err());
     let mut changed = original.clone();
     changed.schema_version = 999;
-    assert!(opened.save(changed).is_err());
-    let mut changed = original.clone();
-    changed.verification = Some(runbook_publisher::Verification {
-        revision: 1,
-        verifier: "someone".into(),
-        date: "2026-06-01".into(),
-    });
     assert!(opened.save(changed).is_err());
     let mut changed = original.clone();
     changed.steps[0].blocks.push(Block::Image {
@@ -655,7 +636,7 @@ fn filesystem_links_cannot_redirect_archive_writes() {
 }
 
 #[test]
-fn author_confirms_independent_test_and_publishes_real_text_offline() {
+fn author_publishes_real_text_offline_directly() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -670,11 +651,9 @@ fn author_confirms_independent_test_and_publishes_real_text_offline() {
         label: "Non eseguire automaticamente".into(),
     }];
     opened.save(p).unwrap();
-    assert!(opened.readiness("collega", "2026-06-01").is_empty());
-    let result = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let result = opened.publish().unwrap();
     assert!(result.error.is_none(), "{:?}", result.error);
+    assert!(result.published);
     let html = fs::read_to_string(
         root.path()
             .join("pubblicato/catalogo/guides")
@@ -683,7 +662,8 @@ fn author_confirms_independent_test_and_publishes_real_text_offline() {
     )
     .unwrap();
     assert!(html.contains("Guida &lt;sicura&gt;"));
-    assert!(html.contains("Verifica: collega (2026-06-01)"));
+    assert!(html.contains("Pubblicata: "));
+    assert!(!html.contains("Verifica:"));
     assert!(html.contains("echo controllo"));
     assert!(
         archive
@@ -696,49 +676,33 @@ fn author_confirms_independent_test_and_publishes_real_text_offline() {
 }
 
 #[test]
-fn failed_publication_keeps_attestation_for_reopen_retry_but_edits_need_a_new_test() {
+fn failed_publication_preserves_previous_catalog_and_allows_retry_after_reopen() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    assert!(
-        !opened.publication_status().unwrap().verified,
-        "legacy revision-only verification cannot grant retry"
-    );
-    assert!(opened.retry_publication().is_err());
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    assert!(!opened.publication_status().unwrap().published);
+    opened.publish().unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     let previous = tree(&catalog);
     let mut p = opened.project().clone();
     p.title = "Nuova versione".into();
     opened.save(p).unwrap();
-    assert!(!opened.publication_status().unwrap().verified);
+    assert!(!opened.publication_status().unwrap().published);
     assert_eq!(tree(&catalog), previous);
     fs::write(catalog.join("estraneo.txt"), "non cancellare").unwrap();
-    let result = opened
-        .confirm_and_publish("indipendente", "2026-06-02", true)
-        .unwrap();
-    assert!(result.verified);
-    assert!(!result.published);
-    assert!(result.error.is_some());
+    assert!(opened.publish().is_err());
     drop(opened);
     let mut reopened = archive.open_project("offline-sample").unwrap();
     assert!(reopened.publication_status().unwrap().error.is_some());
-    assert_eq!(
-        reopened.project().verification.as_ref().unwrap().date,
-        "2026-06-02"
-    );
     fs::remove_file(catalog.join("estraneo.txt")).unwrap();
     assert_eq!(tree(&catalog), previous);
-    assert!(reopened.retry_publication().unwrap().published);
+    assert!(reopened.publish().unwrap().published);
     let published = tree(&catalog);
     let mut edited = reopened.project().clone();
     edited.title = "Ancora bozza".into();
     reopened.save(edited).unwrap();
-    assert!(reopened.project().verification.is_none());
-    assert!(reopened.retry_publication().is_err());
+    assert!(!reopened.publication_status().unwrap().published);
     assert_eq!(tree(&catalog), published);
     let persisted: Value =
         serde_json::from_slice(&fs::read(source.join("progetto.json")).unwrap()).unwrap();
@@ -746,24 +710,11 @@ fn failed_publication_keeps_attestation_for_reopen_retry_but_edits_need_a_new_te
 }
 
 #[test]
-fn confirmation_blocks_all_authors_invalid_dates_content_and_missing_attestation() {
+fn publication_allows_incomplete_steps_with_warnings_and_blocks_incomplete_guide_metadata() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    let mut p = opened.project().clone();
-    p.authors.push("secondo-autore".into());
-    opened.save(p).unwrap();
-    let source = root.path().join("progetti/offline-sample/progetto.json");
-    let before = fs::read(&source).unwrap();
-    for (verifier, date, tested) in [
-        ("secondo-autore", "2026-06-01", true),
-        ("collega", "2026-02-30", true),
-        ("collega", "2026-06-01", false),
-    ] {
-        assert!(opened.confirm_and_publish(verifier, date, tested).is_err());
-        assert_eq!(fs::read(&source).unwrap(), before);
-    }
     let mut p = opened.project().clone();
     p.steps[0].blocks.clear();
     p.steps[0].title.clear();
@@ -772,13 +723,12 @@ fn confirmation_blocks_all_authors_invalid_dates_content_and_missing_attestation
     opened.save(p).unwrap();
     assert_eq!(archive.open_project("offline-sample").unwrap().project(), opened.project());
     assert_eq!(runbook_publisher::publication_warnings(opened.project()).len(), 1);
-    assert!(opened.readiness("collega", "2026-06-01").is_empty());
-    let status = opened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
 }
 
 #[test]
-fn confirmation_still_blocks_incomplete_guide_metadata() {
+fn publication_still_blocks_incomplete_guide_metadata() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "sample");
@@ -786,36 +736,24 @@ fn confirmation_still_blocks_incomplete_guide_metadata() {
     let mut p = opened.project().clone();
     p.title.clear();
     opened.save(p).unwrap();
-    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
-    assert!(opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(opened.publish().is_err());
     assert!(!root.path().join("pubblicato/catalogo").exists());
 }
 
 #[test]
-fn missing_guide_references_block_confirmation_and_cleanup_preserves_current() {
+fn missing_guide_references_block_publication_and_cleanup_preserves_current() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "linked-sample");
     let mut linked = archive.open_project("cartella-completa").unwrap();
-    assert!(!linked.readiness("indipendente", "2026-06-01").is_empty());
-    assert!(linked
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .is_err());
+    assert!(linked.publish().is_err());
     legacy(root.path(), "sample");
     archive
         .open_project("offline-sample")
         .unwrap()
-        .confirm_and_publish("indipendente", "2026-06-01", true)
+        .publish()
         .unwrap();
-    assert!(linked.readiness("indipendente", "2026-06-01").is_empty());
-    assert!(
-        linked
-            .confirm_and_publish("indipendente", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(linked.publish().unwrap().published);
     let catalog = root.path().join("pubblicato/catalogo");
     let before = tree(&catalog);
     archive.cleanup_previous("offline-sample", false).unwrap();
@@ -849,9 +787,7 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
     let mut opened = archive.open_project("offline-sample").unwrap();
     let mut other = archive.open_project("offline-sample").unwrap();
     if withdrawing {
-        opened
-            .confirm_and_publish("indipendente", "2026-06-01", true)
-            .unwrap();
+        opened.publish().unwrap();
     }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     std::env::set_var(
@@ -862,7 +798,7 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
         if withdrawing {
             opened.withdraw(true)
         } else {
-            opened.confirm_and_publish("indipendente", "2026-06-01", true)
+            opened.publish()
         }
     });
     let (mut gate, _) = listener.accept().unwrap();
@@ -875,16 +811,13 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
         archive.list().is_err(),
         Archive::open(root.path()).is_err(),
         archive.cleanup_previous("offline-sample", true).is_err(),
-        other.retry_publication().is_err(),
         other.withdraw(true).is_err(),
-        other
-            .confirm_and_publish("altro", "2026-06-01", true)
-            .is_err(),
+        other.publish().is_err(),
     ];
     fs::write(source.join("risorse/schermata.png"), b"hostile replacement").unwrap();
     let mut changed: Value =
         serde_json::from_slice(&fs::read(source.join("progetto.json")).unwrap()).unwrap();
-    changed["title"] = json!("Testo esterno non verificato");
+    changed["title"] = json!("Testo esterno non pubblicato");
     fs::write(
         source.join("progetto.json"),
         serde_json::to_vec(&changed).unwrap(),
@@ -902,146 +835,32 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
         .path()
         .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
     let html = fs::read_to_string(revision.join("index.html")).unwrap();
-    assert!(!html.contains("Testo esterno non verificato"));
+    assert!(!html.contains("Testo esterno non pubblicato"));
     support::assert_sample_pixels(&fs::read(revision.join("risorse/immagine-0-1.png")).unwrap());
-    assert!(
-        !archive
-            .open_project("offline-sample")
-            .unwrap()
-            .publication_status()
-            .unwrap()
-            .verified
-    );
+    if !withdrawing {
+        assert!(result.error.is_some());
+    }
 }
 
 #[test]
-fn retry_binds_exact_json_and_resource_bytes_and_never_trusts_snapshot_html_or_scripts() {
+fn legacy_verifica_files_on_disk_are_ignored_during_open_and_publish() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
+    fs::write(source.join(".verifica.json"), b"{not-valid-json").unwrap();
+    fs::create_dir(source.join(".verifica-old")).unwrap();
+    fs::write(source.join(".verifica-old/index.html"), b"<script>hostile()</script>").unwrap();
     let mut opened = archive.open_project("offline-sample").unwrap();
-    let catalog = root.path().join("pubblicato/catalogo");
-    fs::write(&catalog, b"foreign destination").unwrap();
-    assert!(
-        opened
-            .confirm_and_publish("indipendente", "2026-06-01", true)
-            .unwrap()
-            .verified
-    );
-    let captured_json = fs::read(source.join("progetto.json")).unwrap();
-    let metadata: Value =
-        serde_json::from_slice(&fs::read(source.join(".verifica.json")).unwrap()).unwrap();
-    let snapshot = source.join(metadata["directory"].as_str().unwrap());
-    let resource = source.join("risorse/schermata.png");
-    let original = fs::read(&resource).unwrap();
-    fs::write(&resource, b"not verified").unwrap();
-    assert!(!opened.publication_status().unwrap().verified);
-    assert!(opened.retry_publication().is_err());
-    assert_eq!(fs::read(&catalog).unwrap(), b"foreign destination");
-    fs::write(&resource, &original).unwrap();
-    assert!(opened.publication_status().unwrap().verified);
-    let mut whitespace = captured_json.clone();
-    whitespace.push(b' ');
-    fs::write(source.join("progetto.json"), &whitespace).unwrap();
-    let mut external = archive.open_project("offline-sample").unwrap();
-    assert!(external.retry_publication().is_err());
-    fs::write(source.join("progetto.json"), &captured_json).unwrap();
-    fs::write(snapshot.join("progetto.json"), b"{}").unwrap();
-    assert!(opened.retry_publication().is_err());
-    fs::write(snapshot.join("progetto.json"), &captured_json).unwrap();
-    fs::write(snapshot.join("index.html"), b"<script>hostile()</script>").unwrap();
-    fs::write(snapshot.join("reader.js"), b"hostile()").unwrap();
-    fs::remove_file(&catalog).unwrap();
-    assert!(opened.retry_publication().unwrap().published);
-    let revision = catalog.join("guides/offline-sample/versions/r1-v1");
+    assert!(!opened.publication_status().unwrap().published);
+    let status = opened.publish().unwrap();
+    assert!(status.published, "{:?}", status.error);
+    let revision = root
+        .path()
+        .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
     assert!(!fs::read_to_string(revision.join("index.html"))
         .unwrap()
         .contains("hostile()"));
-    assert!(!fs::read_to_string(revision.join("reader.js"))
-        .unwrap()
-        .contains("hostile()"));
     support::assert_sample_pixels(&fs::read(revision.join("risorse/immagine-0-1.png")).unwrap());
-    let published = tree(&catalog);
-    let mut hostile = metadata;
-    hostile["directory"] = json!("../outside");
-    fs::write(
-        source.join(".verifica.json"),
-        serde_json::to_vec(&hostile).unwrap(),
-    )
-    .unwrap();
-    assert!(opened.retry_publication().is_err());
-    assert_eq!(tree(&catalog), published);
-}
-
-#[cfg(windows)]
-#[test]
-fn live_and_snapshot_resource_junctions_cannot_grant_retry_even_with_identical_bytes() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = Archive::open(root.path()).unwrap();
-    let source = legacy(root.path(), "sample");
-    let mut opened = archive.open_project("offline-sample").unwrap();
-    let catalog = root.path().join("pubblicato/catalogo");
-    fs::write(&catalog, b"foreign").unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
-    let metadata: Value =
-        serde_json::from_slice(&fs::read(source.join(".verifica.json")).unwrap()).unwrap();
-    let snapshot = source.join(metadata["directory"].as_str().unwrap());
-    for parent in [&source, &snapshot] {
-        let resource = parent.join("risorse");
-        let safe = parent.join("original-resources");
-        fs::rename(&resource, &safe).unwrap();
-        let output = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&resource)
-            .arg(&safe)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert!(!opened.publication_status().unwrap().verified);
-        assert!(opened.retry_publication().is_err());
-        assert_eq!(fs::read(&catalog).unwrap(), b"foreign");
-        fs::remove_dir(&resource).unwrap();
-        fs::rename(&safe, &resource).unwrap();
-    }
-    fs::remove_file(&catalog).unwrap();
-    assert!(opened.retry_publication().unwrap().published);
-}
-
-#[cfg(windows)]
-#[test]
-fn failed_attestation_write_preserves_the_previous_valid_attestation_and_publication() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = Archive::open(root.path()).unwrap();
-    let source = legacy(root.path(), "sample");
-    let mut opened = archive.open_project("offline-sample").unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
-    let catalog = root.path().join("pubblicato/catalogo");
-    let published = tree(&catalog);
-    let before = fs::read(source.join("progetto.json")).unwrap();
-    let path = source.join("progetto.json");
-    let mut permissions = fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&path, permissions).unwrap();
-    let failure = opened.confirm_and_publish("indipendente", "2026-06-02", true);
-    let mut permissions = fs::metadata(&path).unwrap().permissions();
-    permissions.set_readonly(false);
-    fs::set_permissions(&path, permissions).unwrap();
-    assert!(failure.is_err());
-    assert_eq!(fs::read(&path).unwrap(), before);
-    assert_eq!(tree(&catalog), published);
-    assert!(opened.publication_status().unwrap().verified);
-    assert!(
-        archive
-            .open_project("offline-sample")
-            .unwrap()
-            .publication_status()
-            .unwrap()
-            .published
-    );
 }
 
 #[test]
@@ -1050,10 +869,8 @@ fn manual_withdrawal_preserves_sources_versions_and_republishes_after_reopening(
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
-    opened.retry_publication().unwrap();
+    opened.publish().unwrap();
+    opened.publish().unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     assert!(!fs::read_to_string(catalog.join("catalog-state.json"))
         .unwrap()
@@ -1078,7 +895,7 @@ fn manual_withdrawal_preserves_sources_versions_and_republishes_after_reopening(
     assert!(!warning.contains("http-equiv=\"refresh\""));
     let mut reopened = archive.open_project("offline-sample").unwrap();
     assert_eq!(reopened.publication_status().unwrap().withdrawn, Some(true));
-    assert!(reopened.retry_publication().unwrap().published);
+    assert!(reopened.publish().unwrap().published);
     assert_eq!(
         tree(&source)
             .into_iter()
@@ -1113,13 +930,9 @@ fn published_inbound_references_block_withdrawal_without_changing_any_bytes() {
     legacy(root.path(), "sample");
     legacy(root.path(), "linked-sample");
     let mut target = archive.open_project("offline-sample").unwrap();
-    target
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    target.publish().unwrap();
     let mut caller = archive.open_project("cartella-completa").unwrap();
-    caller
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    caller.publish().unwrap();
     let before = tree(root.path());
     let error = target.withdraw(true).err().unwrap();
     assert!(error.contains("cartella-completa"));
@@ -1128,11 +941,7 @@ fn published_inbound_references_block_withdrawal_without_changing_any_bytes() {
     assert_eq!(target.withdraw(true).unwrap().withdrawn, Some(true));
     let source = root.path().join("progetti/cartella-completa");
     let before = tree(&source);
-    assert!(!caller.readiness("indipendente", "2026-06-02").is_empty());
-    assert!(caller
-        .confirm_and_publish("indipendente", "2026-06-02", true)
-        .is_err());
-    assert!(caller.retry_publication().unwrap().error.is_some());
+    assert!(caller.publish().is_err());
     assert_eq!(
         tree(&source)
             .into_iter()
@@ -1143,12 +952,12 @@ fn published_inbound_references_block_withdrawal_without_changing_any_bytes() {
             .filter(|(p, _)| p.file_name().unwrap() == "progetto.json")
             .collect::<Vec<_>>()
     );
-    target.retry_publication().unwrap();
-    assert!(caller.retry_publication().unwrap().published);
+    target.publish().unwrap();
+    assert!(caller.publish().unwrap().published);
 }
 
 #[test]
-fn a_state_entry_without_valid_current_publication_cannot_receive_new_attestation() {
+fn a_state_entry_without_valid_current_publication_cannot_be_referenced_by_new_publication() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "sample");
@@ -1156,7 +965,7 @@ fn a_state_entry_without_valid_current_publication_cannot_receive_new_attestatio
     archive
         .open_project("offline-sample")
         .unwrap()
-        .confirm_and_publish("indipendente", "2026-06-01", true)
+        .publish()
         .unwrap();
     let mut caller = archive.open_project("cartella-completa").unwrap();
     let source = root.path().join("progetti/cartella-completa");
@@ -1177,16 +986,7 @@ fn a_state_entry_without_valid_current_publication_cannot_receive_new_attestatio
         } else {
             fs::write(&path, b"corrotto").unwrap();
         }
-        assert!(
-            !caller.readiness("indipendente", "2026-06-01").is_empty(),
-            "{name}"
-        );
-        assert!(
-            caller
-                .confirm_and_publish("indipendente", "2026-06-01", true)
-                .is_err(),
-            "{name}"
-        );
+        assert!(caller.publish().is_err(), "{name}");
         assert_eq!(tree(&source), before);
         fs::write(path, valid).unwrap();
     }
@@ -1218,10 +1018,8 @@ fn withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_
         let archive = Archive::open(root.path()).unwrap();
         legacy(root.path(), "sample");
         let mut opened = archive.open_project("offline-sample").unwrap();
-        opened
-            .confirm_and_publish("indipendente", "2026-06-01", true)
-            .unwrap();
-        opened.retry_publication().unwrap();
+        opened.publish().unwrap();
+        opened.publish().unwrap();
         let before = tree(root.path());
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "projects::withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_on_reopen", "--nocapture"])
@@ -1249,7 +1047,7 @@ fn withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_
             Some(false)
         );
         restored.withdraw(true).unwrap();
-        assert!(restored.retry_publication().unwrap().published);
+        assert!(restored.publish().unwrap().published);
     }
 }
 
@@ -1259,9 +1057,7 @@ fn withdrawal_refuses_unknown_catalog_files_without_modifying_sources_or_publica
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    opened.publish().unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     for path in [
         catalog.join("estraneo.txt"),
@@ -1283,9 +1079,7 @@ fn withdrawal_refuses_junctions_and_rolls_back_filesystem_write_failure() {
     let archive = Archive::open(root.path()).unwrap();
     legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
+    opened.publish().unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     let external = tempfile::tempdir().unwrap();
     let versions = root
@@ -1347,7 +1141,7 @@ fn interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery() {
         archive
             .open_project("offline-sample")
             .unwrap()
-            .retry_publication()
+            .publish()
             .unwrap();
         panic!("republication should have been interrupted");
     }
@@ -1356,9 +1150,7 @@ fn interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery() {
         let archive = Archive::open(root.path()).unwrap();
         let source = legacy(root.path(), "sample");
         let mut opened = archive.open_project("offline-sample").unwrap();
-        opened
-            .confirm_and_publish("indipendente", "2026-06-01", true)
-            .unwrap();
+        opened.publish().unwrap();
         opened.withdraw(true).unwrap();
         let json = fs::read(source.join("progetto.json")).unwrap();
         let first = root
@@ -1384,19 +1176,19 @@ fn interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery() {
             project.publication_status().unwrap().withdrawn,
             Some(boundary == "copy")
         );
-        assert!(project.retry_publication().unwrap().published);
+        assert!(project.publish().unwrap().published);
         assert_eq!(project.publication_status().unwrap().withdrawn, Some(false));
     }
 }
 
 #[test]
-fn reopen_reports_missing_or_corrupt_publication_without_losing_valid_verification() {
+fn reopen_reports_missing_or_corrupt_publication_without_overwriting_corrupt_catalog() {
     for damage in ["missing", "state", "html"] {
         let root = tempfile::tempdir().unwrap();
         let archive = Archive::open(root.path()).unwrap();
         legacy(root.path(), "sample");
         let mut opened = archive.open_project("offline-sample").unwrap();
-        assert!(opened.confirm_and_publish("indipendente", "2026-06-01", true).unwrap().published);
+        assert!(opened.publish().unwrap().published);
         let catalog = root.path().join("pubblicato/catalogo");
         match damage {
             "missing" => fs::remove_dir_all(&catalog).unwrap(),
@@ -1408,15 +1200,15 @@ fn reopen_reports_missing_or_corrupt_publication_without_losing_valid_verificati
         let archive = Archive::open(root.path()).unwrap();
         let mut reopened = archive.open_project("offline-sample").unwrap();
         let status = reopened.publication_status().unwrap();
-        assert!(status.verified, "{damage}: verification remains valid");
         assert!(!status.published, "{damage}: unavailable publication must not claim success");
-        assert!(status.error.is_some(), "{damage}");
         assert!(status.path.is_none(), "{damage}");
         if damage == "missing" {
-            assert!(reopened.retry_publication().unwrap().published);
+            assert!(status.error.is_none(), "{damage}");
+            assert!(reopened.publish().unwrap().published);
         } else {
+            assert!(status.error.is_some(), "{damage}");
             let before = tree(&catalog);
-            assert!(!reopened.retry_publication().unwrap().published);
+            assert!(reopened.publish().is_err());
             assert_eq!(tree(&catalog), before, "never overwrite corrupt catalog");
         }
     }
@@ -1428,11 +1220,11 @@ fn confirmed_multiversion_cleanup_protects_current_publication_and_all_sources()
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    opened.confirm_and_publish("indipendente", "2026-06-01", true).unwrap();
+    opened.publish().unwrap();
     let mut draft = opened.project().clone();
     draft.title = "Seconda revisione".into();
     opened.save(draft).unwrap();
-    let status = opened.confirm_and_publish("indipendente", "2026-06-02", true).unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.previous_versions);
     let catalog = root.path().join("pubblicato/catalogo");
     let versions = catalog.join("guides/offline-sample/versions");
@@ -1457,11 +1249,11 @@ fn cleanup_of_readonly_publication_directories_preserves_current_and_sources() {
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
     let mut opened = archive.open_project("offline-sample").unwrap();
-    assert!(opened.confirm_and_publish("indipendente", "2026-06-01", true).unwrap().published);
+    assert!(opened.publish().unwrap().published);
     let mut draft = opened.project().clone();
     draft.title = "Seconda revisione".into();
     opened.save(draft).unwrap();
-    assert!(opened.confirm_and_publish("indipendente", "2026-06-02", true).unwrap().published);
+    assert!(opened.publish().unwrap().published);
     assert_eq!(opened.withdraw(true).unwrap().withdrawn, Some(true));
     let catalog = root.path().join("pubblicato/catalogo");
     let versions = catalog.join("guides/offline-sample/versions");
@@ -1517,15 +1309,15 @@ fn republishing_target_lists_operational_callers_for_review_without_invalidating
     legacy(root.path(), "sample");
     legacy(root.path(), "linked-sample");
     let mut target = archive.open_project("offline-sample").unwrap();
-    target.confirm_and_publish("indipendente", "2026-06-01", true).unwrap();
+    target.publish().unwrap();
     let mut caller = archive.open_project("cartella-completa").unwrap();
-    assert!(caller.confirm_and_publish("indipendente", "2026-06-01", true).unwrap().published);
+    assert!(caller.publish().unwrap().published);
     let caller_source = tree(&root.path().join("progetti/cartella-completa"));
     let caller_publication = tree(&root.path().join("pubblicato/catalogo/guides/cartella-completa"));
     let mut draft = target.project().clone();
     draft.title = "Destinazione aggiornata".into();
     target.save(draft).unwrap();
-    let status = target.confirm_and_publish("indipendente", "2026-06-02", true).unwrap();
+    let status = target.publish().unwrap();
     let status = serde_json::to_value(status).unwrap();
     assert_eq!(status["coherence_review"], json!(["Verificare la cartella del catalogo (cartella-completa)"]));
     assert_eq!(tree(&root.path().join("progetti/cartella-completa")), caller_source);
@@ -1537,7 +1329,7 @@ fn republishing_target_lists_operational_callers_for_review_without_invalidating
 }
 
 #[test]
-fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_paths_still_validate() {
+fn publication_status_reads_catalog_without_recomposing_media_while_publish_still_validates() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let source = legacy(root.path(), "sample");
@@ -1571,18 +1363,7 @@ fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_
         },
     };
     opened.save(edited).unwrap();
-
-    let catalog = root.path().join("pubblicato/catalogo");
-    fs::write(&catalog, b"foreign destination").unwrap();
-    let confirmed = opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap();
-    assert!(confirmed.verified);
-    assert!(!confirmed.published);
-
-    let metadata: Value =
-        serde_json::from_slice(&fs::read(source.join(".verifica.json")).unwrap()).unwrap();
-    let snapshot = source.join(metadata["directory"].as_str().unwrap());
+    assert!(opened.publish().unwrap().published);
 
     for (relative, corrupt_bytes) in [
         ("risorse/schermata.png", b"not-a-valid-png".as_slice()),
@@ -1590,172 +1371,23 @@ fn publication_status_verifies_snapshot_without_recomposing_media_while_publish_
         ("risorse/esempio.mp4", b"not-a-valid-mp4".as_slice()),
     ] {
         let live_file = source.join(relative);
-        let snapshot_file = snapshot.join(relative);
         let original = fs::read(&live_file).unwrap();
 
         fs::write(&live_file, corrupt_bytes).unwrap();
-        fs::write(&snapshot_file, corrupt_bytes).unwrap();
 
         assert!(
-            opened.publication_status().unwrap().verified,
+            opened.publication_status().unwrap().published,
             "publication_status should not decode/recompose {relative}"
         );
         assert!(
-            !opened.readiness("indipendente", "2026-06-02").is_empty(),
-            "readiness must still reject invalid {relative}"
-        );
-        assert!(
-            opened
-                .confirm_and_publish("indipendente", "2026-06-02", true)
-                .is_err(),
-            "confirm_and_publish must still reject invalid {relative}"
-        );
-        assert!(
-            opened.retry_publication().is_err(),
-            "retry_publication must still reject invalid {relative}"
+            opened.publish().is_err(),
+            "publish must still reject invalid {relative}"
         );
 
         fs::write(&live_file, &original).unwrap();
-        fs::write(&snapshot_file, &original).unwrap();
     }
 
-    fs::remove_file(&catalog).unwrap();
-    assert!(opened.retry_publication().unwrap().published);
-}
-
-#[test]
-fn publication_status_detects_live_metadata_and_snapshot_tampering() {
-    let root = tempfile::tempdir().unwrap();
-    let archive = Archive::open(root.path()).unwrap();
-    let source = legacy(root.path(), "sample");
-    let mut opened = archive.open_project("offline-sample").unwrap();
-
-    let original_png = fs::read(source.join("risorse/schermata.png")).unwrap();
-    let objects = vec![runbook_publisher::ImageObject {
-        id: "nota-1".into(),
-        kind: runbook_publisher::ImageObjectKind::Rectangle,
-        direction: None,
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-        text: None,
-    }];
-    let layer_path = opened
-        .create_annotation_layer(&objects, &original_png)
-        .unwrap();
-    let mut edited = opened.project().clone();
-    edited.schema_version = 3;
-    edited.steps[0].blocks[1] = Block::Editedimage {
-        path: "risorse/schermata.png".into(),
-        alt: "Schermata annotata".into(),
-        edit: runbook_publisher::ImageEdit {
-            version: 1,
-            objects,
-            layer: Some(layer_path.clone()),
-            crop: None,
-            masks: vec![],
-        },
-    };
-    opened.save(edited).unwrap();
-    assert!(opened
-        .confirm_and_publish("indipendente", "2026-06-01", true)
-        .unwrap()
-        .published);
-    assert!(opened.publication_status().unwrap().verified);
-
-    let metadata_bytes = fs::read(source.join(".verifica.json")).unwrap();
-    let metadata: Value = serde_json::from_slice(&metadata_bytes).unwrap();
-    let snapshot = source.join(metadata["directory"].as_str().unwrap());
-    let verified_json = fs::read(source.join("progetto.json")).unwrap();
-
-    let mut whitespace = verified_json.clone();
-    whitespace.push(b' ');
-    fs::write(source.join("progetto.json"), &whitespace).unwrap();
-    assert!(!opened.publication_status().unwrap().verified);
-    assert!(!archive
-        .open_project("offline-sample")
-        .unwrap()
-        .publication_status()
-        .unwrap()
-        .verified);
-    fs::write(source.join("progetto.json"), &verified_json).unwrap();
-    assert!(opened.publication_status().unwrap().verified);
-
-    fs::write(snapshot.join("progetto.json"), b"{}").unwrap();
-    assert!(!opened.publication_status().unwrap().verified);
-    fs::write(snapshot.join("progetto.json"), &verified_json).unwrap();
-    assert!(opened.publication_status().unwrap().verified);
-
-    for tampered_meta in [
-        Some(serde_json::to_vec(&json!({"directory": "../outside", "status": metadata["status"]})).unwrap()),
-        Some(serde_json::to_vec(&json!({"directory": ".verifica-", "status": metadata["status"]})).unwrap()),
-        Some(b"{not-json".to_vec()),
-        None,
-    ] {
-        if let Some(bytes) = tampered_meta {
-            fs::write(source.join(".verifica.json"), bytes).unwrap();
-        } else {
-            fs::remove_file(source.join(".verifica.json")).unwrap();
-        }
-        assert!(!opened.publication_status().unwrap().verified);
-    }
-    fs::write(source.join(".verifica.json"), &metadata_bytes).unwrap();
-    assert!(opened.publication_status().unwrap().verified);
-
-    for relative in ["risorse/schermata.png", layer_path.as_str(), "risorse/esempio.mp4"] {
-        let live_file = source.join(relative);
-        let snapshot_file = snapshot.join(relative);
-        let original = fs::read(&live_file).unwrap();
-
-        fs::write(&live_file, b"live-tampered").unwrap();
-        assert!(
-            !opened.publication_status().unwrap().verified,
-            "live divergence must invalidate verification for {relative}"
-        );
-        fs::write(&live_file, &original).unwrap();
-
-        fs::write(&snapshot_file, b"snapshot-tampered").unwrap();
-        assert!(
-            !opened.publication_status().unwrap().verified,
-            "snapshot divergence must invalidate verification for {relative}"
-        );
-
-        fs::remove_file(&snapshot_file).unwrap();
-        assert!(
-            !opened.publication_status().unwrap().verified,
-            "missing snapshot resource must invalidate verification for {relative}"
-        );
-
-        fs::write(&snapshot_file, &original).unwrap();
-        assert!(opened.publication_status().unwrap().verified);
-    }
-
-    for (pointer, replacement) in [
-        ("/verification", Value::Null),
-        ("/verification/revision", json!(999)),
-        ("/verification/verifier", json!("autore-campione")),
-        ("/verification/date", json!("2026-02-30")),
-    ] {
-        let mut tampered: Value = serde_json::from_slice(&verified_json).unwrap();
-        *tampered.pointer_mut(pointer).unwrap() = replacement.clone();
-        let bytes = serde_json::to_vec_pretty(&tampered).unwrap();
-        fs::write(source.join("progetto.json"), &bytes).unwrap();
-        fs::write(snapshot.join("progetto.json"), &bytes).unwrap();
-        let reopened = archive.open_project("offline-sample").unwrap();
-        assert!(
-            !reopened.publication_status().unwrap().verified,
-            "tampered verification metadata {pointer}={replacement} must not be treated as verified"
-        );
-    }
-    fs::write(source.join("progetto.json"), &verified_json).unwrap();
-    fs::write(snapshot.join("progetto.json"), &verified_json).unwrap();
-    assert!(archive
-        .open_project("offline-sample")
-        .unwrap()
-        .publication_status()
-        .unwrap()
-        .verified);
+    assert!(opened.publish().unwrap().published);
 }
 
 #[test]

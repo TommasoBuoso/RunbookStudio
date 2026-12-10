@@ -70,7 +70,7 @@ fn capture_replaces_only_the_chosen_image_and_publishes_through_the_import_flow(
     assert_ne!(captured, &path);
     assert_eq!(alt, "Descrizione conservata");
     let captured = captured.clone();
-    let status = opened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let published = root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join("versions/r3-v1");
     assert!(!published.join(captured).exists());
@@ -187,11 +187,8 @@ fn image_import_and_publication_refuse_junctions() {
     assert!(opened
         .import_image_file(&resources.join("external.png"))
         .is_err());
-    assert!(opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(opened.publish().is_err());
     assert!(opened.preview_image("risorse/external.png", None).is_err());
-    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     assert_eq!(
         fs::read(outside.path().join("external.png")).unwrap(),
@@ -225,7 +222,7 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
         },
     );
     opened.save(p).unwrap();
-    assert!(!opened.readiness("collega", "2026-06-01").is_empty());
+    assert!(opened.publish().is_err());
     let mut p = opened.project().clone();
     if let Block::Image { alt, .. } = &mut p.steps[0].blocks[0] {
         *alt = "Punto di controllo".into();
@@ -236,9 +233,7 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     assert!(!html.contains("data:image/png"));
     assert!(html.contains("data-preview-media=\"image\""));
     assert_eq!(reopened.preview_image(&path, None).unwrap(), image());
-    let status = reopened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = reopened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     assert!(
         archive
@@ -246,21 +241,8 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
             .unwrap()
             .publication_status()
             .unwrap()
-            .verified
+            .published
     );
-    let source = root.path().join("progetti").join(&opened.project().id);
-    let mut replacement = Vec::new();
-    {
-        let mut writer = png::Encoder::new(&mut replacement, 2, 1)
-            .write_header()
-            .unwrap();
-        writer.write_image_data(&[0, 255]).unwrap();
-    }
-    fs::write(source.join(&path), replacement).unwrap();
-    assert!(!reopened.publication_status().unwrap().verified);
-    assert!(reopened.retry_publication().is_err());
-    fs::write(source.join(&path), image()).unwrap();
-    assert!(reopened.publication_status().unwrap().verified);
     let publication = root
         .path()
         .join("pubblicato/catalogo/guides")
@@ -289,7 +271,7 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     let mut deleted = restored.clone();
     deleted.steps[0].blocks.remove(0);
     reopened.save(deleted).unwrap();
-    assert!(!reopened.publication_status().unwrap().verified);
+    assert!(!reopened.publication_status().unwrap().published);
     let mut undo = reopened.project().clone();
     undo.steps = restored.steps;
     reopened.save(undo).unwrap();

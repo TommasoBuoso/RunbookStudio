@@ -32,7 +32,7 @@ fn main() -> Result<(), String> {
     opened.save(p)?;
     opened.trim_video(&step, 0, 500, 1500)?;
     let mut reopened = archive.open_project(&opened.project().id)?;
-    let status = reopened.confirm_and_publish("collega", "2026-06-01", true)?;
+    let status = reopened.publish()?;
     if !status.published {
         return Err(status.error.unwrap_or("Pubblicazione incompleta".into()));
     }

@@ -255,17 +255,9 @@ pub struct PublicationStatus {
     pub previous_versions: bool,
     #[serde(default)]
     pub coherence_review: Vec<String>,
-    pub verified: bool,
     pub published: bool,
     pub error: Option<String>,
     pub path: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedVerification {
-    directory: String,
-    status: PublicationStatus,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -384,7 +376,7 @@ impl Archive {
             tags: vec![],
             authors: vec![],
             maintainer: String::new(),
-            verification: None,
+            _legacy_verification: LegacyVerification,
             steps: vec![Step {
                 id: "primo".into(),
                 title: String::new(),
@@ -941,8 +933,7 @@ impl OpenProject {
             != self.original
         {
             return Err(
-                "Progetto modificato esternamente: riaprire e verificare la revisione corrente"
-                    .into(),
+                "Progetto modificato esternamente: riaprire la revisione corrente".into(),
             );
         }
         Ok(())
@@ -982,113 +973,48 @@ impl OpenProject {
         Ok(())
     }
 
-    pub fn readiness(&self, verifier: &str, date: &str) -> Vec<String> {
-        let _operation = match self.operation() {
-            Ok(guard) => guard,
-            Err(e) => return vec![e],
-        };
-        let mut candidate = self.project.clone();
-        candidate.verification = Some(Verification {
-            revision: candidate.revision,
-            verifier: verifier.into(),
-            date: date.into(),
-        });
-        self.unchanged()
-            .and_then(|_| self.check_references(&candidate))
-            .and_then(|_| {
-                prepare_project(candidate, &self.path, true)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            })
-            .err()
-            .into_iter()
-            .collect()
-    }
-
-    fn saved_verification_snapshot(&self) -> Result<(SavedVerification, PathBuf)> {
-        self.unchanged()?;
-        validate(&self.project)?;
-        let saved: SavedVerification = serde_json::from_slice(
-            &read_source(&self.path.join(".verifica.json"), LIMIT).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        let suffix = saved
-            .directory
-            .strip_prefix(".verifica-")
-            .ok_or("Snapshot verifica non valido")?;
-        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            return Err("Snapshot verifica non valido".into());
-        }
-        let snapshot = self.path.join(&saved.directory);
-        if read_source(&snapshot.join("progetto.json"), LIMIT).map_err(|e| e.to_string())?
-            != self.original
-        {
-            return Err("Serve una nuova conferma: revisione diversa dalla verifica".into());
-        }
-        for name in images::input_paths(&self.project) {
-            let captured = read_source(&snapshot.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
-            if read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())? != captured {
-                return Err("Risorse modificate: serve una nuova conferma della verifica".into());
-            }
-        }
-        Ok((saved, snapshot))
-    }
-
-    fn saved_verification(
-        &self,
-    ) -> Result<(SavedVerification, Project, BTreeMap<String, Vec<u8>>)> {
-        let (saved, snapshot) = self.saved_verification_snapshot()?;
-        let (p, artifacts) = prepare_project(self.project.clone(), &snapshot, true).map_err(|e| e.to_string())?;
-        Ok((saved, p, artifacts))
-    }
-
     pub fn publication_status(&self) -> Result<PublicationStatus> {
         let _operation = self.operation()?;
         Ok(self.publication_status_unlocked())
     }
 
     fn publication_status_unlocked(&self) -> PublicationStatus {
-        let mut status = match self.saved_verification_snapshot() {
-            Ok((mut saved, _)) => {
-                saved.status.verified = true;
-                saved.status
+        let mut status = PublicationStatus::default();
+        let catalog = self.catalog();
+        match fs::symlink_metadata(&catalog) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return status,
+            Err(e) => {
+                status.error = Some(format!("Pubblicazione non disponibile: {e}"));
+                return status;
             }
-            Err(_) => PublicationStatus::default(),
-        };
-        self.refresh_catalog_status(&mut status);
-        status
-    }
-
-    fn refresh_catalog_status(&self, status: &mut PublicationStatus) {
-        status.previous_versions = false;
-        status.coherence_review.clear();
-        match read_catalog(&self.catalog()) {
+            Ok(_) => {}
+        }
+        match read_catalog(&catalog) {
             Ok(state) => {
-                status.withdrawn = state.guides.get(&self.project.id).map(|guide| guide.withdrawn);
-                status.previous_versions = state.guides.get(&self.project.id).is_some_and(|guide| guide.versions.len() > 1);
-                if status.published && status.withdrawn == Some(false) {
-                    status.coherence_review = state.guides.iter()
-                        .filter(|(id, guide)| *id != &self.project.id && !guide.withdrawn && guide.references.contains(&self.project.id))
-                        .map(|(id, guide)| format!("{} ({id})", guide.title))
-                        .collect();
-                }
-                if status.withdrawn == Some(true) {
-                    status.published = false;
-                    status.path = None;
-                } else if status.published && status.withdrawn.is_none() {
-                    status.published = false;
-                    status.path = None;
-                    status.error = Some("Pubblicazione non disponibile nel catalogo operativo".into());
+                if let Some(guide) = state.guides.get(&self.project.id) {
+                    status.withdrawn = Some(guide.withdrawn);
+                    status.previous_versions = guide.versions.len() > 1;
+                    if !guide.withdrawn && published_revision(&guide.current) == Some(self.project.revision) {
+                        status.published = true;
+                        status.path = Some(catalog.join("index.html").display().to_string());
+                        status.coherence_review = state
+                            .guides
+                            .iter()
+                            .filter(|(id, other)| {
+                                *id != &self.project.id
+                                    && !other.withdrawn
+                                    && other.references.contains(&self.project.id)
+                            })
+                            .map(|(id, other)| format!("{} ({id})", other.title))
+                            .collect();
+                    }
                 }
             }
             Err(error) => {
-                if status.published {
-                    status.error = Some(format!("Pubblicazione non disponibile: {error}"));
-                }
-                status.published = false;
-                status.path = None;
+                status.error = Some(format!("Pubblicazione non disponibile: {error}"));
             }
         }
+        status
     }
 
     pub fn withdraw(&mut self, confirmed: bool) -> Result<PublicationStatus> {
@@ -1101,132 +1027,34 @@ impl OpenProject {
         Ok(self.publication_status_unlocked())
     }
 
-    pub fn confirm_and_publish(
-        &mut self,
-        verifier: &str,
-        date: &str,
-        independently_tested: bool,
-    ) -> Result<PublicationStatus> {
+    pub fn publish(&mut self) -> Result<PublicationStatus> {
         let _operation = self.operation()?;
-        if !independently_tested {
-            return Err("Confermare la prova indipendente della guida".into());
-        }
         self.unchanged()?;
-        let mut candidate = self.project.clone();
-        candidate.verification = Some(Verification {
-            revision: candidate.revision,
-            verifier: verifier.into(),
-            date: date.into(),
-        });
-        self.check_references(&candidate)?;
-        validate(&candidate).map_err(|e| e.to_string())?;
-        let bytes = serde_json::to_vec_pretty(&candidate).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > LIMIT {
-            return Err("Progetto oltre il limite di 1 MiB".into());
-        }
+        self.check_references(&self.project)?;
+        validate(&self.project).map_err(|e| e.to_string())?;
         let snapshot = tempfile::Builder::new()
-            .prefix(".verifica-")
+            .prefix(".pubblicazione-")
             .tempdir_in(checked_existing(&self.path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         fs::create_dir(snapshot.path().join("risorse")).map_err(|e| e.to_string())?;
-        for name in images::input_paths(&candidate) {
-            let captured = read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
+        for name in images::input_paths(&self.project) {
+            let captured =
+                read_source(&self.path.join(&name), 64 * 1024 * 1024).map_err(|e| e.to_string())?;
             write_new(&snapshot.path().join(name), &captured)?;
         }
-        prepare_project(candidate.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
-        write_new(&snapshot.path().join("progetto.json"), &bytes)?;
-        let directory = snapshot
-            .path()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let _ = snapshot.keep();
-        let saved = SavedVerification {
-            directory,
-            status: PublicationStatus {
-                verified: true,
-                error: Some("Pubblicazione non completata; riprovare".into()),
-                ..Default::default()
-            },
-        };
-        let metadata = self.path.join(".verifica.json");
-        let previous = match fs::symlink_metadata(&metadata) {
-            Ok(_) => Some(read_source(&metadata, LIMIT).map_err(|e| e.to_string())?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        self.persist_verification(&saved)?;
-        let commit = self.unchanged().and_then(|_| {
-            replace_file(&self.path.join("progetto.json"), &bytes).map_err(|e| e.to_string())
-        });
-        if let Err(error) = commit {
-            let rollback = match previous {
-                Some(previous) => replace_file(&metadata, &previous).map_err(|e| e.to_string()),
-                None => fs::remove_file(&metadata).map_err(|e| e.to_string()),
-            };
-            rollback.map_err(|e| {
-                format!("{error}. Ripristino verifica precedente non riuscito: {e}")
-            })?;
-            return Err(error);
-        }
-        self.original = bytes;
-        self.project = candidate;
-        match self.publish_verified() {
-            Ok(status) => Ok(status),
-            Err(error) => {
-                let mut status = self.publication_status_unlocked();
-                status.error = Some(error);
-                Ok(status)
-            }
-        }
-    }
-
-    fn persist_verification(&self, saved: &SavedVerification) -> Result<()> {
-        checked_existing(&self.path).map_err(|e| e.to_string())?;
-        let path = self.path.join(".verifica.json");
-        if fs::symlink_metadata(&path).is_ok() {
-            checked_existing(&path).map_err(|e| e.to_string())?;
-        }
-        replace_file(
-            &path,
-            &serde_json::to_vec_pretty(saved).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())
-    }
-
-    pub fn retry_publication(&mut self) -> Result<PublicationStatus> {
-        let _operation = self.operation()?;
-        self.publish_verified()
-    }
-
-    fn publish_verified(&mut self) -> Result<PublicationStatus> {
-        let (mut saved, p, artifacts) = self
-            .saved_verification()
-            .map_err(|e| format!("Serve una nuova conferma della verifica: {e}"))?;
+        write_new(&snapshot.path().join("progetto.json"), &self.original)?;
+        let (p, artifacts) =
+            prepare_project(self.project.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
         #[cfg(debug_assertions)]
         operation_test_gate()?;
-        let result = catalog_artifacts(&self.catalog(), p, artifacts).map_err(|e| e.to_string());
-        saved.status.verified = true;
-        saved.status.published = result.is_ok();
-        saved.status.path = result.as_ref().ok().map(|p| p.display().to_string());
-        saved.status.error = result.err();
-        self.refresh_catalog_status(&mut saved.status);
-        if let Err(error) = self.persist_verification(&saved) {
-            saved.status.error = Some(format!(
-                "Stato pubblicazione non salvato: {error}. {}",
-                saved
-                    .status
-                    .error
-                    .as_deref()
-                    .unwrap_or("Pubblicazione locale completata")
-            ));
+        let published_path =
+            catalog_artifacts(&self.catalog(), p, artifacts).map_err(|e| e.to_string())?;
+        let mut status = self.publication_status_unlocked();
+        status.path = Some(published_path.display().to_string());
+        if self.unchanged().is_err() {
+            status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire la bozza. La pubblicazione contiene soltanto gli artefatti dello snapshot catturato.".into());
         }
-        if self.saved_verification_snapshot().is_err() {
-            saved.status.verified = false;
-            saved.status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire e verificare la bozza. La pubblicazione contiene soltanto gli artefatti verificati.".into());
-        }
-        Ok(saved.status)
+        Ok(status)
     }
 
     pub fn project(&self) -> &Project {
@@ -1292,7 +1120,6 @@ impl OpenProject {
             .revision
             .checked_add(1)
             .ok_or("Revisioni esaurite")?;
-        project.verification = None;
         validate_draft(&project)?;
         let bytes = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > LIMIT {
@@ -1405,7 +1232,6 @@ impl OpenProject {
             .max(selected.revision)
             .checked_add(1)
             .ok_or("Revisioni esaurite")?;
-        selected.verification = None;
         validate_draft(&selected)?;
         recovery.archive = archive_snapshot;
         let bytes = serde_json::to_vec_pretty(&selected).map_err(|e| e.to_string())?;
@@ -1454,9 +1280,8 @@ impl OpenProject {
         if project.id != self.project.id
             || !(project.schema_version == self.project.schema_version || project.schema_version == 3)
             || project.revision != self.project.revision
-            || project.verification != self.project.verification
         {
-            return Err("Identità, schema e verifica non modificabili dal salvataggio".into());
+            return Err("Identità e schema non modificabili dal salvataggio".into());
         }
         validate_draft(&project)?;
         for block in project.steps.iter().flat_map(|step| &step.blocks) {
@@ -1480,7 +1305,6 @@ impl OpenProject {
             .revision
             .checked_add(1)
             .ok_or("Revisioni esaurite")?;
-        project.verification = None;
         let bytes = serde_json::to_vec_pretty(&project).map_err(|e| e.to_string())?;
         if bytes.len() as u64 > LIMIT {
             return Err("Progetto oltre il limite di 1 MiB".into());
@@ -1515,6 +1339,10 @@ impl OpenProject {
         }
         Ok(())
     }
+}
+
+fn published_revision(version: &str) -> Option<u32> {
+    version.strip_prefix('r')?.split_once("-v")?.0.parse().ok()
 }
 
 fn recovery_resource(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -1596,9 +1424,6 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 pub(super) fn validate_draft(p: &Project) -> Result<()> {
     if !matches!(p.schema_version, 1 | 2 | 3) {
         return Err("Versione schema non supportata; progetto non modificato".into());
-    }
-    if p.schema_version == 1 && p.verification.is_none() {
-        return Err("Schema legacy richiede la verifica; usare schema 2 per le bozze".into());
     }
     if p.revision == 0 || !identity(&p.id) {
         return Err("Identità o revisione non valida".into());

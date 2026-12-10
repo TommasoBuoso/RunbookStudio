@@ -23,16 +23,25 @@ pub struct Project {
     pub tags: Vec<String>,
     pub authors: Vec<String>,
     pub maintainer: String,
-    pub verification: Option<Verification>,
+    #[serde(default, skip_serializing, rename = "verification")]
+    _legacy_verification: LegacyVerification,
     pub steps: Vec<Step>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Verification {
-    pub revision: u32,
-    pub verifier: String,
-    pub date: String,
+#[derive(Clone, Debug, Default)]
+struct LegacyVerification;
+
+impl PartialEq for LegacyVerification {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl<'de> Deserialize<'de> for LegacyVerification {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,39 +217,23 @@ fn normalized_person_name(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn valid_date(date: &str) -> bool {
-    let parts: Vec<_> = date.split('-').collect();
-    if parts.len() != 3
-        || parts[0].len() != 4
-        || parts[1].len() != 2
-        || parts[2].len() != 2
-        || !date.bytes().all(|c| c.is_ascii_digit() || c == b'-')
-    {
-        return false;
-    }
-    let (Ok(year), Ok(month), Ok(day)) = (
-        parts[0].parse::<u32>(),
-        parts[1].parse::<usize>(),
-        parts[2].parse::<u32>(),
-    ) else {
-        return false;
-    };
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    year > 0 && (1..=12).contains(&month) && day > 0 && day <= days[month - 1]
+fn today_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn valid_document(document: &Document) -> bool {
@@ -350,17 +343,6 @@ fn validate(p: &Project) -> Result<(), String> {
         || !p.tags.iter().all(|tag| nonempty(tag))
     {
         return Err("Dati della guida incompleti o formato non supportato".into());
-    }
-    let verification = p.verification.as_ref().ok_or("Serve una verifica indipendente della revisione esatta, con data valida")?;
-    if verification.revision != p.revision
-        || !person_name(&verification.verifier)
-        || p.authors.iter().any(|author|
-            normalized_person_name(author) == normalized_person_name(&verification.verifier))
-        || !valid_date(&verification.date)
-    {
-        return Err(
-            "Serve una verifica indipendente della revisione esatta, con data valida".into(),
-        );
     }
     let ids: std::collections::HashSet<_> = p.steps.iter().map(|s| &s.id).collect();
     if p.steps.is_empty() {
@@ -588,8 +570,8 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
             }
         }
     }
-    let verification = p.verification.as_ref().ok_or("Verifica mancante")?;
-    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Verifica: {} ({})</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&verification.verifier), escape(&verification.date), escape(&p.tags.join(", ")));
+    let published_date = today_iso();
+    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Pubblicata: {}</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&published_date), escape(&p.tags.join(", ")));
     html.push_str(&content_html(&p, false));
     html.push_str("<script src=\"reader.js\" defer></script></body></html>");
     artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());

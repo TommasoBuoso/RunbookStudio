@@ -36,11 +36,7 @@ fn nested_guide_paths_use_latest_publication_and_all_catalog_guards() {
             .join("progetto.json"),
     )
     .unwrap();
-    assert!(!caller.readiness("collega", "2026-06-01").is_empty());
-    assert!(caller
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
-    assert!(caller.project().verification.is_none());
+    assert!(caller.publish().is_err());
     assert_eq!(
         bytes,
         std::fs::read(
@@ -51,21 +47,10 @@ fn nested_guide_paths_use_latest_publication_and_all_catalog_guards() {
         )
         .unwrap()
     );
-    assert!(
-        target
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(target.publish().unwrap().published);
     assert_eq!(caller.guide_options().unwrap()[0].id, target_id);
     assert!(target.guide_options().unwrap().is_empty());
-    assert!(caller.readiness("collega", "2026-06-01").is_empty());
-    assert!(
-        caller
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(caller.publish().unwrap().published);
     let catalog = root.path().join("pubblicato/catalogo");
     let state: Value =
         serde_json::from_slice(&std::fs::read(catalog.join("catalog-state.json")).unwrap())
@@ -87,9 +72,7 @@ fn nested_guide_paths_use_latest_publication_and_all_catalog_guards() {
     assert_eq!(manifest["references"], json!([target_id]));
     assert!(target.withdraw(true).is_err());
     complete(&mut target, "Soccorso aggiornato");
-    let status = target
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = target.publish().unwrap();
     assert!(status.published);
     assert!(status
         .coherence_review
@@ -107,32 +90,18 @@ fn nested_guide_paths_use_latest_publication_and_all_catalog_guards() {
         text: "Solo errore".into(),
     }];
     caller.save(changed).unwrap();
-    assert!(
-        caller
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(caller.publish().unwrap().published);
     assert!(target.withdraw(true).is_err());
     let mut changed = caller.project().clone();
     changed.steps[0].error_path = None;
     caller.save(changed).unwrap();
-    assert!(
-        caller
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(caller.publish().unwrap().published);
     assert_eq!(target.withdraw(true).unwrap().withdrawn, Some(true));
     assert!(caller.guide_options().unwrap().is_empty());
     let mut changed = caller.project().clone();
     changed.steps[0].error_path = Some(runbook_publisher::Target::Guide { id: target_id });
     caller.save(changed).unwrap();
-    assert!(!caller.readiness("collega", "2026-06-01").is_empty());
-    assert!(caller
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
-    assert!(caller.project().verification.is_none());
+    assert!(caller.publish().is_err());
 }
 
 #[test]
@@ -151,7 +120,6 @@ fn incomplete_and_deleted_destinations_save_but_never_attest_and_undo_restores_i
     ]}]);
     value["steps"][0]["error_path"] = json!({"type":"step","id":"destinazione"});
     opened.save(serde_json::from_value(value).unwrap()).unwrap();
-    assert!(opened.readiness("collega", "2026-06-01").is_empty());
     let intact = opened.project().clone();
     for alternative in [
         json!({"label":"", "target":{"type":"step","id":"destinazione"}}),
@@ -162,11 +130,7 @@ fn incomplete_and_deleted_destinations_save_but_never_attest_and_undo_restores_i
         value["revision"] = json!(opened.project().revision);
         value["steps"][0]["blocks"][0]["alternatives"][0] = alternative;
         opened.save(serde_json::from_value(value).unwrap()).unwrap();
-        assert!(!opened.readiness("collega", "2026-06-01").is_empty());
-        assert!(opened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .is_err());
-        assert!(opened.project().verification.is_none());
+        assert!(opened.publish().is_err());
     }
     let mut deleted = intact.clone();
     deleted.revision = opened.project().revision;
@@ -180,25 +144,17 @@ fn incomplete_and_deleted_destinations_save_but_never_attest_and_undo_restores_i
             .count()
             >= 2
     );
-    assert!(reopened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .is_err());
+    assert!(reopened.publish().is_err());
     let mut undo = intact;
     undo.revision = reopened.project().revision;
     undo.steps[1].title = "Rinominata".into();
     reopened.save(undo).unwrap();
     assert_eq!(reopened.project().steps[1].id, "destinazione");
-    assert!(reopened.readiness("collega", "2026-06-01").is_empty());
-    assert!(
-        reopened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(reopened.publish().unwrap().published);
 }
 
 #[test]
-fn choices_and_legacy_paths_survive_verification_recovery_without_rewriting_on_open() {
+fn choices_and_legacy_paths_survive_publication_recovery_without_rewriting_on_open() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -211,21 +167,16 @@ fn choices_and_legacy_paths_survive_verification_recovery_without_rewriting_on_o
     ]);
     value["steps"][0]["error_path"] = json!({"type":"step","id":"primo"});
     opened.save(serde_json::from_value(value).unwrap()).unwrap();
-    assert!(
-        opened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(opened.publish().unwrap().published);
     let path = root
         .path()
         .join("progetti")
         .join(&opened.project().id)
         .join("progetto.json");
-    let verified = std::fs::read(&path).unwrap();
+    let published_bytes = std::fs::read(&path).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
-    assert!(reopened.publication_status().unwrap().verified);
-    assert_eq!(verified, std::fs::read(&path).unwrap());
+    assert!(reopened.publication_status().unwrap().published);
+    assert_eq!(published_bytes, std::fs::read(&path).unwrap());
     let mut local = reopened.project().clone();
     local.steps[0].title = "Recuperata".into();
     reopened.preserve_local(local).unwrap();
@@ -239,8 +190,7 @@ fn choices_and_legacy_paths_survive_verification_recovery_without_rewriting_on_o
         recovered.steps[0].error_path,
         reopened.project().steps[0].error_path
     );
-    assert!(recovered.verification.is_none());
-    assert_eq!(verified, std::fs::read(&path).unwrap());
+    assert_eq!(published_bytes, std::fs::read(&path).unwrap());
     reopened.resolve_recovery(true).unwrap();
     let restored = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(restored.project().steps[0].title, "Recuperata");
@@ -321,7 +271,7 @@ fn author_composes_reorders_edits_and_reopens_choices_and_error_paths() {
     opened
         .save(serde_json::from_value(edited).unwrap())
         .unwrap();
-    let reopened = archive.open_project(&opened.project().id).unwrap();
+    let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert_eq!(reopened.project(), opened.project());
     let html = render_preview(reopened.project()).unwrap();
     assert!(html.contains("Scelta condizionale"));
@@ -329,6 +279,5 @@ fn author_composes_reorders_edits_and_reopens_choices_and_error_paths() {
     assert!(html.contains("Destinazione mancante"));
     assert!(html.contains("../../../soccorso/index.html"));
     assert!(html.contains("In caso di errore"));
-    assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
-    assert!(reopened.project().verification.is_none());
+    assert!(reopened.publish().is_err());
 }

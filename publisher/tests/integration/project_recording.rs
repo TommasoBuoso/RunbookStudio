@@ -43,7 +43,7 @@ fn recorded_video_returns_to_immutable_origin_then_reopens_trims_and_publishes()
     if let Block::Editedvideo { alt, .. } = &mut p.steps[0].blocks[0] { *alt = "Dimostrazione".into(); }
     reopened.save(p).unwrap();
     reopened.trim_video(&step, 0, 500, 1500).unwrap();
-    assert!(reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap().published);
+    assert!(reopened.publish().unwrap().published);
     let Block::Editedvideo { path, original, .. } = &reopened.project().steps[0].blocks[0] else { panic!() };
     let publication = root.path().join("pubblicato/catalogo/guides").join(&id)
         .join(format!("versions/r{}-v1", reopened.project().revision));
@@ -68,7 +68,7 @@ fn stale_project_step_block_and_unfinalized_or_corrupt_recordings_preserve_files
     p.steps[0].title = "Osserva".into(); p.steps[0].expected = "Visibile".into();
     p.steps[0].blocks = vec![Block::Warning { text: "Prima".into() }];
     author.save(p).unwrap();
-    assert!(author.confirm_and_publish("collega", "2026-06-01", true).unwrap().published);
+    assert!(author.publish().unwrap().published);
     let id = author.project().id.clone();
     let step = author.project().steps[0].id.clone();
     let publication = root.path().join("pubblicato/catalogo/guides").join(&id)

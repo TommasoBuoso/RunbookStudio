@@ -29,7 +29,7 @@ fn synthetic_aac_survives_import_trim_reopen_and_publication() {
     let info = runbook_recorder::inspect(&root.path().join("progetti").join(&opened.project().id).join(&path)).unwrap();
     assert_eq!(info.audio_codec.as_deref(), Some("AAC"));
     assert!(info.duration_ms.abs_diff(1000) <= 100);
-    let status = reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap();
+    let status = reopened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let version = root.path().join("pubblicato/catalogo/guides").join(&opened.project().id)
         .join(format!("versions/r{}-v1", reopened.project().revision));
@@ -196,7 +196,7 @@ fn video_import_and_playback_reject_junctions_and_traversal_without_external_wri
 }
 
 #[test]
-fn failed_video_publication_retains_exact_verification_and_retries_after_reopen() {
+fn failed_video_publication_can_be_retried_after_reopen() {
     let root = tempfile::tempdir().unwrap();
     let archive = Archive::open(root.path()).unwrap();
     let mut opened = archive.create().unwrap();
@@ -217,25 +217,21 @@ fn failed_video_publication_retains_exact_verification_and_retries_after_reopen(
     opened.trim_video(&step, 0, 500, 1500).unwrap();
     let catalog = root.path().join("pubblicato/catalogo");
     fs::write(&catalog, b"destination blocked").unwrap();
-    let status = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
-    assert!(status.verified && !status.published && status.error.is_some());
+    assert!(opened.publish().is_err());
     assert_eq!(fs::read(&catalog).unwrap(), b"destination blocked");
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
-    assert!(reopened.publication_status().unwrap().verified);
     let source = root.path().join("progetti").join(&opened.project().id);
     let Block::Editedvideo { path, original, .. } = reopened.project().steps[0].blocks[0].clone()
     else {
         panic!()
     };
     let selected = fs::read(source.join(&path)).unwrap();
-    fs::write(source.join(&path), b"changed after verification").unwrap();
-    assert!(reopened.retry_publication().is_err());
+    fs::write(source.join(&path), b"changed after trim").unwrap();
+    assert!(reopened.publish().is_err());
     fs::write(source.join(&path), &selected).unwrap();
     fs::remove_file(&catalog).unwrap();
-    let status = reopened.retry_publication().unwrap();
-    assert!(status.verified && status.published, "{:?}", status.error);
+    let status = reopened.publish().unwrap();
+    assert!(status.published, "{:?}", status.error);
     assert_eq!(fs::read(source.join(original)).unwrap(), fixture());
     assert_eq!(fs::read(source.join(path)).unwrap(), selected);
 }
@@ -313,12 +309,12 @@ fn changed_video_range_cannot_reuse_full_length_selection() {
     }
     assert!(opened.preview(&changed).is_ok());
     assert!(opened.preview_video(&changed.steps[0].blocks[0]).is_err(), "stale full-length selection was previewed as a trim");
-    assert!(opened.confirm_and_publish("collega", "2026-06-01", true).is_err());
+    assert!(opened.publish().is_err());
     opened.trim_video(&step, 0, 500, 1500).unwrap();
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     assert!(reopened.preview(reopened.project()).is_ok());
     assert!(reopened.preview_video(&reopened.project().steps[0].blocks[0]).is_ok());
-    assert!(reopened.confirm_and_publish("collega", "2026-06-01", true).unwrap().published);
+    assert!(reopened.publish().unwrap().published);
     let source = root.path().join("progetti").join(&reopened.project().id);
     let Block::Editedvideo { path, original, .. } = &reopened.project().steps[0].blocks[0] else { panic!() };
     let mut legacy = reopened.project().clone();
@@ -441,14 +437,12 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
     };
     let full_bytes = fs::read(source.join(full)).unwrap();
     let original_bytes = fs::read(source.join(original)).unwrap();
-    let status = opened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let start = duration / 4;
     let end = duration * 3 / 4;
     opened.trim_video(&step, 0, start, end).unwrap();
-    assert!(!opened.publication_status().unwrap().verified);
+    assert!(!opened.publication_status().unwrap().published);
     let mut reopened = archive.open_project(&opened.project().id).unwrap();
     let trimmed = reopened.project().steps.clone();
     let Block::Editedvideo {
@@ -472,9 +466,7 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
     assert_eq!(fs::read(source.join(full)).unwrap(), full_bytes);
     assert!(reopened.video_source(path).is_ok());
     assert!(reopened.video_source(original).is_err());
-    let status = reopened
-        .confirm_and_publish("collega", "2026-06-01", true)
-        .unwrap();
+    let status = reopened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
     let publication = root
         .path()
@@ -499,25 +491,19 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
         *end_ms = duration + 1;
     }
     reopened.save(invalid).unwrap();
-    assert!(!reopened.readiness("collega", "2026-06-01").is_empty());
+    assert!(reopened.publish().is_err());
     let mut restore = reopened.project().clone();
     restore.steps = trimmed.clone();
     reopened.save(restore).unwrap();
-    assert!(
-        reopened
-            .confirm_and_publish("collega", "2026-06-01", true)
-            .unwrap()
-            .published
-    );
+    assert!(reopened.publish().unwrap().published);
     fs::write(
         source.join(original),
         b"externally modified private original",
     )
     .unwrap();
-    assert!(!reopened.publication_status().unwrap().verified);
-    assert!(reopened.retry_publication().is_err());
+    assert!(reopened.publish().is_err());
     fs::write(source.join(original), &original_bytes).unwrap();
-    assert!(reopened.publication_status().unwrap().verified);
+    assert!(reopened.publication_status().unwrap().published);
     for steps in [before.clone(), trimmed.clone()] {
         let mut p = reopened.project().clone();
         p.steps = steps;
@@ -530,7 +516,7 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
                 .preview_video(&reopened.project().steps[0].blocks[0])
                 .is_ok()
         );
-        assert!(!reopened.publication_status().unwrap().verified);
+        assert!(!reopened.publication_status().unwrap().published);
     }
     reopened.preserve_local(reopened.project().clone()).unwrap();
     fs::remove_file(source.join(path)).unwrap();
