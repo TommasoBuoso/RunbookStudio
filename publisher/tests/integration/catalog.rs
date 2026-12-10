@@ -682,6 +682,8 @@ fn legacy_id_ordered_catalog_can_be_recovered_cleaned_republished_and_migrated()
         ("guida-b", "Alfa", &["assistenza", "offline"]),
     ]);
     fs::write(catalog.join("index.html"), &legacy).unwrap();
+    fs::write(catalog.join("catalog.js"), include_bytes!("../../src/catalog.legacy.js")).unwrap();
+    fs::remove_file(catalog.join("catalog.css")).unwrap();
     assert_eq!(catalog_guide_ids(&catalog), vec!["guida-a", "guida-b"]);
 
     recover_catalog(&catalog).unwrap();
@@ -697,4 +699,81 @@ fn legacy_id_ordered_catalog_can_be_recovered_cleaned_republished_and_migrated()
     assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
     assert!(publish_to_catalog(&c, &catalog).is_err());
     assert_eq!(snapshot(&catalog), tampered);
+}
+
+#[test]
+fn published_catalog_links_stylesheet_and_validates_theme_assets() {
+    let root = TempDir::new().unwrap();
+    let source = project(root.path(), "guida-a", "Guida");
+    let catalog = root.path().join("catalogo");
+    publish_to_catalog(&source, &catalog).unwrap();
+    let html = fs::read_to_string(catalog.join("index.html")).unwrap();
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"catalog.css\">"));
+    assert_eq!(fs::read(catalog.join("catalog.css")).unwrap(), include_bytes!("../../src/reader.css"));
+    assert_eq!(fs::read(catalog.join("catalog.js")).unwrap(), include_bytes!("../../src/catalog.js"));
+
+    let valid = snapshot(&catalog);
+    for (script, style) in [
+        (include_str!("../../src/catalog.legacy.js").to_owned(), Some(include_str!("../../src/reader.css").to_owned())),
+        (include_str!("../../src/catalog.js").to_owned(), None),
+        (include_str!("../../src/catalog.js").to_owned(), Some(format!("{}\nbody {{ display: none; }}", include_str!("../../src/reader.css")))),
+        (format!("{}\nalert('foreign')", include_str!("../../src/catalog.js")), Some(include_str!("../../src/reader.css").to_owned())),
+    ] {
+        fs::write(catalog.join("catalog.js"), script).unwrap();
+        match style {
+            Some(css) => fs::write(catalog.join("catalog.css"), css).unwrap(),
+            None => { let _ = fs::remove_file(catalog.join("catalog.css")); }
+        }
+        let invalid = snapshot(&catalog);
+        assert!(publish_to_catalog(&source, &catalog).is_err());
+        assert_eq!(snapshot(&catalog), invalid);
+    }
+    fs::write(catalog.join("catalog.js"), &valid[Path::new("catalog.js")]).unwrap();
+    fs::write(catalog.join("catalog.css"), &valid[Path::new("catalog.css")]).unwrap();
+
+    let unthemed = legacy_id_ordered_index(&[("guida-a", "Guida", &["assistenza", "offline"])]);
+    fs::write(catalog.join("index.html"), &unthemed).unwrap();
+    let mixed_unthemed_html = snapshot(&catalog);
+    assert!(publish_to_catalog(&source, &catalog).is_err());
+    assert_eq!(snapshot(&catalog), mixed_unthemed_html);
+
+    fs::write(catalog.join("index.html"), &valid[Path::new("index.html")]).unwrap();
+    fs::write(catalog.join("catalog.js"), include_bytes!("../../src/catalog.legacy.js")).unwrap();
+    fs::remove_file(catalog.join("catalog.css")).unwrap();
+    let mixed_themed_html = snapshot(&catalog);
+    assert!(publish_to_catalog(&source, &catalog).is_err());
+    assert_eq!(snapshot(&catalog), mixed_themed_html);
+
+    fs::write(catalog.join("catalog.js"), &valid[Path::new("catalog.js")]).unwrap();
+    fs::write(catalog.join("catalog.css"), &valid[Path::new("catalog.css")]).unwrap();
+    publish_to_catalog(&source, &catalog).unwrap();
+}
+
+#[test]
+fn legacy_unthemed_catalog_recovers_cleans_and_migrates_on_publish() {
+    for ending in ["\n", "\r\n"] {
+        let root = TempDir::new().unwrap();
+        let catalog = root.path().join("catalogo");
+        let a = project(root.path(), "guida-a", "Alfa");
+        publish_to_catalog(&a, &catalog).unwrap();
+        publish_to_catalog(&a, &catalog).unwrap();
+        let legacy_html = legacy_id_ordered_index(&[("guida-a", "Alfa", &["assistenza", "offline"])]);
+        fs::write(catalog.join("index.html"), &legacy_html).unwrap();
+        fs::write(
+            catalog.join("catalog.js"),
+            include_str!("../../src/catalog.legacy.js").replace("\r\n", "\n").replace('\n', ending),
+        ).unwrap();
+        fs::remove_file(catalog.join("catalog.css")).unwrap();
+
+        recover_catalog(&catalog).unwrap();
+        cleanup_previous(&catalog, "guida-a", true).unwrap();
+        assert!(!catalog.join("catalog.css").exists());
+
+        let b = project(root.path(), "guida-b", "Beta");
+        publish_to_catalog(&b, &catalog).unwrap();
+        let migrated_html = fs::read_to_string(catalog.join("index.html")).unwrap();
+        assert!(migrated_html.contains("<link rel=\"stylesheet\" href=\"catalog.css\">"));
+        assert_eq!(fs::read(catalog.join("catalog.css")).unwrap(), include_bytes!("../../src/reader.css"));
+        assert_eq!(fs::read(catalog.join("catalog.js")).unwrap(), include_bytes!("../../src/catalog.js"));
+    }
 }

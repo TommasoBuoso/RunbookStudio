@@ -1099,6 +1099,57 @@ test('published command copies offline in Edge and falls back to literal selecti
   }
 });
 
+test('published catalog toggles dark mode offline, persists, and shares theme with guides', async ({ page, context }) => {
+  const stdout = await runPublisherExample('publish_sample');
+  const catalog = stdout.trim();
+  const temporary = dirname(dirname(catalog));
+  expect(basename(temporary)).toMatch(/^runbook-sample-/);
+  try {
+    await context.setOffline(true);
+    const catalogUrl = pathToFileURL(catalog).href;
+    await page.goto(catalogUrl);
+    const themeToggle = page.getByRole('button', { name: 'Modalità scura', exact: true });
+    await expect(themeToggle).toHaveText('☾');
+    await expect(themeToggle).toHaveAttribute('aria-pressed', 'false');
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: 800 });
+      const heading = await page.locator('h1').boundingBox();
+      const toggle = await themeToggle.boundingBox();
+      expect(heading).not.toBeNull();
+      expect(toggle).not.toBeNull();
+      expect(Math.abs(heading!.y - toggle!.y)).toBeLessThan(1);
+      expect(toggle!.x).toBeGreaterThanOrEqual(heading!.x + heading!.width - 56);
+      expect(toggle!.x + toggle!.width).toBeLessThanOrEqual(width);
+    }
+    await themeToggle.click();
+    await expect(themeToggle).toHaveText('☀');
+    await expect(themeToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+    await expect(page.locator('body')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await expect(page.locator('#search')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+    await expect(page.locator('#search')).toHaveCSS('color', 'rgb(255, 255, 255)');
+
+    await page.reload();
+    await expect(themeToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+
+    await page.locator('#guides a').first().click();
+    await expect(page.locator('h1')).not.toHaveText('Catalogo');
+    const guideToggle = page.getByRole('button', { name: 'Modalità scura', exact: true });
+    await expect(guideToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+
+    await guideToggle.click();
+    await expect(guideToggle).toHaveAttribute('aria-pressed', 'false');
+    await page.goto(catalogUrl);
+    await expect(themeToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  } finally {
+    await page.goto('about:blank');
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
 test('author imported and trimmed publication plays actual local MP4 offline in Edge', async ({ page, context }) => {
   test.slow();
   const stdout = await runPublisherExample('video_sample');

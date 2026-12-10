@@ -909,8 +909,9 @@ fn active_guides(state: &CatalogState) -> impl Iterator<Item = (&str, &CatalogGu
         .map(|(id, guide)| (id.as_str(), guide))
 }
 
-fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a CatalogGuide)>) -> String {
-    let mut html = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
+fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a CatalogGuide)>, themed: bool) -> String {
+    let style = if themed { "<link rel=\"stylesheet\" href=\"catalog.css\">" } else { "" };
+    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\">{style}<title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
     for (id, guide) in guides {
         html.push_str(&format!("<li data-title=\"{}\" data-tags=\"{}\"><a href=\"guides/{}/index.html\">{}</a></li>", escape(&guide.title), escape(&guide.tags.join(" ")), id, escape(&guide.title)));
     }
@@ -918,18 +919,23 @@ fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a Catalo
     html
 }
 
-fn catalog_html(state: &CatalogState) -> String {
+fn sorted_catalog_html(state: &CatalogState, themed: bool) -> String {
     let mut guides: Vec<_> = active_guides(state).collect();
     guides.sort_by_cached_key(|(id, guide)| guide_sort_key(&guide.title, id));
-    render_catalog_html(guides)
+    render_catalog_html(guides, themed)
 }
 
-fn legacy_catalog_html(state: &CatalogState) -> String {
-    render_catalog_html(active_guides(state))
+fn catalog_html(state: &CatalogState) -> String {
+    sorted_catalog_html(state, true)
+}
+
+fn legacy_catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
+    actual == sorted_catalog_html(state, false).as_bytes()
+        || actual == render_catalog_html(active_guides(state), false).as_bytes()
 }
 
 fn catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
-    actual == catalog_html(state).as_bytes() || actual == legacy_catalog_html(state).as_bytes()
+    actual == catalog_html(state).as_bytes() || legacy_catalog_html_matches(actual, state)
 }
 
 fn pointer(version: &str) -> String {
@@ -1007,16 +1013,45 @@ fn catalog_artifacts(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec
 
 fn read_catalog(catalog: &Path) -> Result<CatalogState, Box<dyn std::error::Error>> {
     let state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
-    if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) { return Err("Stato del catalogo incoerente".into()); }
-    validate_catalog_files(catalog, &state, None)?;
+    if state.schema_version != 1 { return Err("Stato del catalogo incoerente".into()); }
+    validate_catalog_files(catalog, &state, None, false)?;
     Ok(state)
 }
 
-fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: Option<&str>, migrating_assets: bool) -> Result<(), Box<dyn std::error::Error>> {
         checked_existing(&catalog)?;
         if !fs::metadata(&catalog)?.is_dir() { return Err("Catalogo non regolare".into()); }
-        only_entries(&catalog, &["catalog-state.json", "catalog.js", "index.html", "guides"])?;
-        if !generated_text_matches(&read_source(&catalog.join("catalog.js"), 1024 * 1024)?, include_bytes!("catalog.js")) { return Err("Catalogo non riconosciuto".into()); }
+        let has_style = match fs::symlink_metadata(catalog.join("catalog.css")) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let index_html = read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?;
+        let expected_entries: &[&str] = if has_style {
+            &["catalog-state.json", "catalog.css", "catalog.js", "index.html", "guides"]
+        } else {
+            &["catalog-state.json", "catalog.js", "index.html", "guides"]
+        };
+        only_entries(&catalog, expected_entries)?;
+        let script = read_source(&catalog.join("catalog.js"), 1024 * 1024)?;
+        let assets_ok = if has_style {
+            let style = read_source(&catalog.join("catalog.css"), 1024 * 1024)?;
+            let script_ok = generated_text_matches(&script, include_bytes!("catalog.js"))
+                || (migrating_assets && generated_text_matches(&script, include_bytes!("catalog.legacy.js")));
+            script_ok && generated_text_matches(&style, include_bytes!("reader.css"))
+        } else {
+            generated_text_matches(&script, include_bytes!("catalog.legacy.js"))
+                || (migrating_assets && generated_text_matches(&script, include_bytes!("catalog.js")))
+        };
+        if !assets_ok { return Err("Catalogo non riconosciuto".into()); }
+        if transitioning.is_none() {
+            let html_ok = if has_style {
+                index_html == catalog_html(state).as_bytes()
+            } else {
+                legacy_catalog_html_matches(&index_html, state)
+            };
+            if !html_ok { return Err("Stato del catalogo incoerente".into()); }
+        }
         if state.guides.values().filter(|guide| !guide.withdrawn).flat_map(|guide| &guide.references).any(|id| !state.guides.get(id).is_some_and(|target| !target.withdrawn)) {
             return Err("Destinazione pubblicata mancante".into());
         }
@@ -1096,11 +1131,14 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
     let previous_index = if existing { Some(fs::read(catalog.join("index.html"))?) } else { None };
     let previous_state = if existing { Some(fs::read(catalog.join("catalog-state.json"))?) } else { None };
     let revision_dir = guide.join("versions").join(&version);
-    let updates = [
+    let mut updates = vec![
         (stable, pointer(&version).into_bytes(), previous_pointer),
         (catalog.join("index.html"), html.into_bytes(), previous_index),
         (catalog.join("catalog-state.json"), state_bytes, previous_state),
     ];
+    if existing {
+        append_catalog_asset_migration(&catalog, &mut updates)?;
+    }
     let record = Operation {
         catalog: catalog.to_path_buf(), guide: p.id.clone(), version: version.clone(),
         old: updates.iter().map(|(_, _, old)| old.clone()).collect(),
@@ -1121,6 +1159,9 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
         }
         script.write_all(include_bytes!("catalog.js"))?;
         script.sync_all()?;
+        let mut style = fs::OpenOptions::new().write(true).create_new(true).open(catalog.join("catalog.css"))?;
+        style.write_all(include_bytes!("reader.css"))?;
+        style.sync_all()?;
     }
     if new_guide {
         fs::create_dir(&guide)?;
@@ -1173,9 +1214,42 @@ fn apply_controls(updates: &[ControlUpdate], applied: &mut usize) -> Result<(), 
 
 fn rollback_controls(updates: &[ControlUpdate], applied: usize) -> Result<(), Box<dyn std::error::Error>> {
     for (path, _, previous) in updates[..applied].iter().rev() {
-        if let Some(bytes) = previous { replace_file(path, bytes)?; } else { fs::remove_file(path)?; }
+        if let Some(bytes) = previous {
+            replace_file(path, bytes)?;
+        } else if let Err(error) = fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound { return Err(error.into()); }
+        }
     }
     Ok(())
+}
+
+fn append_catalog_asset_migration(catalog: &Path, updates: &mut Vec<ControlUpdate>) -> Result<(), Box<dyn std::error::Error>> {
+    if fs::symlink_metadata(catalog.join("catalog.css")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        let previous_script = read_source(&catalog.join("catalog.js"), 1024 * 1024)?;
+        updates.push((catalog.join("catalog.js"), include_bytes!("catalog.js").to_vec(), Some(previous_script)));
+        updates.push((catalog.join("catalog.css"), include_bytes!("reader.css").to_vec(), None));
+    }
+    Ok(())
+}
+
+fn catalog_control_paths(catalog: &Path, guide: &str, count: usize) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut paths = vec![catalog.join("guides").join(guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    if count == 5 {
+        paths.push(catalog.join("catalog.js"));
+        paths.push(catalog.join("catalog.css"));
+    } else if count != 3 {
+        return Err("Operazione locale non valida".into());
+    }
+    Ok(paths)
+}
+
+fn catalog_asset_migration_valid(operation: &Operation) -> bool {
+    if operation.new.len() == 3 { return true; }
+    operation.new.len() == 5
+        && operation.old[3].as_deref().is_some_and(|js| generated_text_matches(js, include_bytes!("catalog.legacy.js")))
+        && operation.old[4].is_none()
+        && generated_text_matches(&operation.new[3], include_bytes!("catalog.js"))
+        && generated_text_matches(&operation.new[4], include_bytes!("reader.css"))
 }
 
 fn withdraw_catalog(catalog: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1191,11 +1265,20 @@ fn withdraw_catalog(catalog: &Path, id: &str) -> Result<(), Box<dyn std::error::
     let paths = [catalog.join("guides").join(id).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
     let old = paths.iter().map(|path| read_source(path, 8 * 1024 * 1024).map(Some)).collect::<Result<Vec<_>, _>>()?;
     state.guides.get_mut(id).unwrap().withdrawn = true;
-    let new = vec![guide_pointer(&state.guides[id]).into_bytes(), catalog_html(&state).into_bytes(), serde_json::to_vec_pretty(&state)?];
+    let new = [guide_pointer(&state.guides[id]).into_bytes(), catalog_html(&state).into_bytes(), serde_json::to_vec_pretty(&state)?];
     if new[2].len() > 1024 * 1024 { return Err("Catalogo oltre il limite di lettura supportato".into()); }
-    let record = Operation { catalog: catalog.clone(), guide: id.into(), version, old, new, artifacts: BTreeMap::new(), withdrawal: true };
+    let mut updates: Vec<_> = paths.into_iter().zip(new).zip(old).map(|((path, new), old)| (path, new, old)).collect();
+    append_catalog_asset_migration(&catalog, &mut updates)?;
+    let record = Operation {
+        catalog: catalog.clone(),
+        guide: id.into(),
+        version,
+        old: updates.iter().map(|(_, _, old)| old.clone()).collect(),
+        new: updates.iter().map(|(_, new, _)| new.clone()).collect(),
+        artifacts: BTreeMap::new(),
+        withdrawal: true,
+    };
     let journal = write_operation(&record)?;
-    let updates: Vec<_> = paths.into_iter().zip(record.new.iter().cloned()).zip(record.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
     let mut applied = 0;
     let result = apply_controls(&updates, &mut applied).and_then(|_| fs::remove_file(&journal).map_err(Into::into));
     if let Err(error) = result {
@@ -1275,7 +1358,7 @@ fn clear_cleanup_pending(catalog: &Path) -> Result<(), Box<dyn std::error::Error
         Ok(_) => {}
     }
     checked_existing(catalog)?;
-    known_entries(catalog, &["catalog.js", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
+    known_entries(catalog, &["catalog.js", "catalog.css", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
     let mut state: CatalogState = serde_json::from_slice(&read_source(&state_path, 1024 * 1024)?)?;
     if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) {
         return Err("Catalogo non riconosciuto".into());
@@ -1315,18 +1398,23 @@ fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> 
         || operation.old[0].as_deref() != Some(guide_pointer(old).as_bytes())
         || operation.old[1].as_deref().is_none_or(|html| !catalog_html_matches(html, &before))
         || operation.new[0] != guide_pointer(&expected.guides[&operation.guide]).as_bytes()
-        || !catalog_html_matches(&operation.new[1], &expected) {
+        || !catalog_html_matches(&operation.new[1], &expected)
+        || !catalog_asset_migration_valid(operation) {
         return Err("Operazione di ritiro locale non riconosciuta".into());
     }
-    let paths = [catalog.join("guides").join(&operation.guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    let paths = catalog_control_paths(catalog, &operation.guide, operation.new.len())?;
     for (i, path) in paths.iter().enumerate() {
-        let actual = read_source(path, 8 * 1024 * 1024)?;
-        if Some(actual.as_slice()) != operation.old[i].as_deref() && actual != operation.new[i] {
+        let actual = match fs::symlink_metadata(path) {
+            Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if actual.as_deref() != operation.old[i].as_deref() && actual.as_deref() != Some(operation.new[i].as_slice()) {
             return Err("File operativo modificato: recupero del ritiro sospeso".into());
         }
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
-    validate_catalog_files(catalog, &before, Some(&operation.guide))?;
+    validate_catalog_files(catalog, &before, Some(&operation.guide), operation.new.len() == 5)?;
     let updates: Vec<_> = paths.into_iter().zip(operation.new.iter().cloned()).zip(operation.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
     rollback_controls(&updates, updates.len())?;
     fs::remove_file(journal)?;
@@ -1345,7 +1433,8 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     }
     let operation: Operation = serde_json::from_slice(&read_source(&journal, 1024 * 1024 * 1024)?)?;
     if operation.catalog != catalog || !identity(&operation.guide) || !identity(&operation.version)
-        || operation.old.len() != 3 || operation.new.len() != 3 {
+        || operation.old.len() != operation.new.len()
+        || !matches!(operation.new.len(), 3 | 5) {
         return Err("Operazione locale non valida".into());
     }
     if operation.withdrawal { return recover_withdrawal(&catalog, &journal, &operation); }
@@ -1360,7 +1449,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if revision_number.parse::<u32>().ok().filter(|n| *n > 0).is_none() || suffix != ordinal.to_string() {
         return Err("Numero versione non valido".into());
     }
-    let controls = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    let controls = catalog_control_paths(&catalog, &operation.guide, operation.new.len())?;
     for (i, path) in controls.iter().enumerate() {
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
@@ -1379,7 +1468,8 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             || operation.new[0] != pointer(&operation.version).as_bytes()
             || !catalog_html_matches(&operation.new[1], &state)
             || operation.old[1].as_ref().is_some_and(|html| !catalog_html_matches(html, &before))
-            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes())) {
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes()))
+            || !catalog_asset_migration_valid(&operation) {
             return Err("Operazione parziale incoerente".into());
         }
         expected.insert(operation.guide.clone(), guide.clone());
@@ -1387,8 +1477,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             || before.guides.get(&operation.guide).is_none() && guide.versions != [operation.version.clone()] {
             return Err("Versioni parziali incoerenti".into());
         }
-        let paths = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
-        for (i, path) in paths.iter().enumerate() {
+        for (i, path) in controls.iter().enumerate() {
             let actual = match fs::symlink_metadata(path) {
                 Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1431,15 +1520,26 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             checked_existing(&catalog)?;
             for entry in fs::read_dir(&catalog)? {
                 let entry = entry?;
-                if entry.file_name() != "catalog.js" && entry.file_name() != "guides" {
+                if entry.file_name() != "catalog.js" && entry.file_name() != "catalog.css" && entry.file_name() != "guides" {
                     return Err("File estraneo nel nuovo catalogo".into());
                 }
                 checked_existing(&entry.path())?;
             }
             let script = catalog.join("catalog.js");
             if fs::symlink_metadata(&script).is_ok() {
-                if !generated_text_prefix_matches(&fs::read(&script)?, include_bytes!("catalog.js")) { return Err("Script catalogo non riconosciuto".into()); }
+                let bytes = fs::read(&script)?;
+                if !generated_text_prefix_matches(&bytes, include_bytes!("catalog.js"))
+                    && !generated_text_prefix_matches(&bytes, include_bytes!("catalog.legacy.js")) {
+                    return Err("Script catalogo non riconosciuto".into());
+                }
                 fs::remove_file(script)?;
+            }
+            let style = catalog.join("catalog.css");
+            if fs::symlink_metadata(&style).is_ok() {
+                if !generated_text_prefix_matches(&fs::read(&style)?, include_bytes!("reader.css")) {
+                    return Err("Stile catalogo non riconosciuto".into());
+                }
+                fs::remove_file(style)?;
             }
             let guides = catalog.join("guides");
             if fs::symlink_metadata(&guides).is_ok() { fs::remove_dir(guides)?; }
@@ -1471,7 +1571,8 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if state.schema_version != 1 || guide.withdrawn || guide.current != operation.version
         || !guide.versions.contains(&operation.version)
         || operation.new[0] != pointer(&operation.version).as_bytes()
-        || !catalog_html_matches(&operation.new[1], &state) {
+        || !catalog_html_matches(&operation.new[1], &state)
+        || !catalog_asset_migration_valid(&operation) {
         return Err("Operazione locale incoerente".into());
     }
     let before = if let Some(old_state) = &operation.old[2] {
@@ -1500,8 +1601,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if expected != state.guides || manifest["references"] != serde_json::json!(guide.references) {
         return Err("Aggiornamento locale incoerente".into());
     }
-    let paths = [base.join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in controls.iter().enumerate() {
         let actual = match fs::symlink_metadata(path) {
             Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1511,7 +1611,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             return Err("File operativo modificato: recupero sospeso".into());
         }
     }
-    for (index, path) in paths.iter().enumerate() {
+    for (index, path) in controls.iter().enumerate() {
         if fs::read(path).ok().as_deref() != Some(operation.new[index].as_slice()) {
             replace_file(path, &operation.new[index])?;
         }
