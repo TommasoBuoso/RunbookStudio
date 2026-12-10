@@ -3,6 +3,14 @@
   "compilerOptions": {
     "types": ["bun"]
   },
-  "include": ["src/**/*.test.ts", "scripts/verify.ts", "scripts/verify-plan.ts", "scripts/verify-plan.test.ts"],
+  "include": [
+    "src/**/*.test.ts",
+    "scripts/verify.ts",
+    "scripts/verify-plan.ts",
+    "scripts/verify-plan.test.ts",
+    "scripts/third-party-notices.ts",
+    "scripts/third-party-notices.test.ts",
+    "scripts/generate-third-party-notices.ts"
+  ],
   "exclude": []
 }

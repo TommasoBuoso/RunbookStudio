@@ -2,6 +2,16 @@
 
 Editor desktop Windows per creare guide operative con testo, immagini annotate e video, e pubblicarle come HTML offline su cartelle sincronizzate SharePoint/OneDrive. Progetto modificabile e pubblicazione restano separati; la pubblicazione richiede verifica indipendente.
 
+## Download (rilascio Windows)
+
+Gli Autori possono scaricare l’ultima build portabile direttamente dalla pagina [GitHub Releases](https://github.com/TommasoBuoso/RunbookStudio/releases/latest), **senza account GitHub**:
+
+1. Scaricare `runbook-studio-<versione>-windows-x64.zip`.
+2. Estrarre il contenuto in una cartella locale e avviare `runbook-studio.exe` (richiede Microsoft Edge WebView2 già presente su Windows 10/11).
+3. Opzionale: verificare l’impronta SHA-256 con `SHA256SUMS.txt` (`Get-FileHash .\runbook-studio-<versione>-windows-x64.zip -Algorithm SHA256`).
+
+Il pacchetto include `LICENSE` ([MIT](LICENSE)) e `THIRD-PARTY-NOTICES.txt` generato dai lockfile. Il rilascio corrente non è firmato digitalmente: Windows SmartScreen può mostrare un avviso al primo avvio; seguire sempre le policy aziendali e non aggirare controlli di sicurezza.
+
 ## Documentazione
 
 - [Guida all’autore](docs/guida-creazione/index.html): aprire nel browser; per trasferirla copiare tutta `docs/guida-creazione/`.

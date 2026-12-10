@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag di rilascio (es. v0.1.0; vuoto = v<versione in tauri.conf.json>)'
+        required: false
+        default: ''
+      draft:
+        description: 'Crea release come draft'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows-toolchain
+        with:
+          rust-cache-key: win-release
+          install-frontend-deps: 'true'
+
+      - name: Validate release tag and versions
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          $tauriConf = Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          $pkgJson = Get-Content 'package.json' -Raw | ConvertFrom-Json
+          $cargoToml = Get-Content 'src-tauri/Cargo.toml' -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw 'Unable to read version from src-tauri/Cargo.toml'
+          }
+          $cargoVersion = $Matches[1]
+
+          if ($env:EVENT_NAME -eq 'push') {
+            $tag = $env:REF_NAME
+            $isDraft = 'false'
+          } else {
+            $inputTag = ("$env:INPUT_TAG").Trim()
+            $tag = if ($inputTag) { $inputTag } else { "v$($tauriConf.version)" }
+            $isDraft = if ($env:INPUT_DRAFT -eq 'true') { 'true' } else { 'false' }
+          }
+
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Invalid release tag format: $tag (expected vX.Y.Z)"
+          }
+          $tagVersion = $Matches[1]
+
+          if ($tauriConf.version -ne $tagVersion) {
+            throw "Version mismatch: tag=$tagVersion, src-tauri/tauri.conf.json=$($tauriConf.version)"
+          }
+          if ($pkgJson.version -ne $tagVersion) {
+            throw "Version mismatch: tag=$tagVersion, package.json=$($pkgJson.version)"
+          }
+          if ($cargoVersion -ne $tagVersion) {
+            throw "Version mismatch: tag=$tagVersion, src-tauri/Cargo.toml=$cargoVersion"
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$tagVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "draft=$isDraft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run unit tests and lint checks
+        run: |
+          bun run lint:comments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          bun run test:unit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build portable Windows executable
+        run: bun run tauri build --no-bundle -- --locked
+
+      - name: Verify lockfiles and PE GUI subsystem
+        run: |
+          git diff --exit-code -- Cargo.lock bun.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed during build' }
+          $exe = 'target/release/runbook-studio.exe'
+          if (!(Test-Path $exe)) { throw 'Executable missing' }
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'Invalid DOS header' }
+            $stream.Seek(0x3C, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $peOffset = $reader.ReadInt32()
+            $stream.Seek($peOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw 'Invalid PE signature' }
+            $stream.Seek($peOffset + 24 + 68, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $subsystem = $reader.ReadUInt16()
+            if ($subsystem -ne 2) { throw "Expected PE Subsystem 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI), got $subsystem" }
+          } finally {
+            $stream.Dispose()
+          }
+
+      - name: Package portable ZIP and SHA-256 checksums
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $stageDir = 'release-stage'
+          $distDir = 'dist-release'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageDir, $distDir
+          New-Item -ItemType Directory -Path $stageDir, $distDir | Out-Null
+
+          Copy-Item 'target/release/runbook-studio.exe' (Join-Path $stageDir 'runbook-studio.exe')
+          Copy-Item 'LICENSE' (Join-Path $stageDir 'LICENSE')
+          bun run scripts/generate-third-party-notices.ts --out (Join-Path $stageDir 'THIRD-PARTY-NOTICES.txt')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $zipName = "runbook-studio-$tag-windows-x64.zip"
+          $zipPath = Join-Path $distDir $zipName
+          Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Set-Content -Path (Join-Path $distDir 'SHA256SUMS.txt') -Encoding ascii
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_DRAFT: ${{ steps.meta.outputs.draft }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $isDraft = $env:RELEASE_DRAFT
+          $zipName = "runbook-studio-$tag-windows-x64.zip"
+          $zipPath = "dist-release/$zipName"
+          $sumsPath = 'dist-release/SHA256SUMS.txt'
+          $notesPath = 'dist-release/RELEASE-NOTES.md'
+
+          $notes = @(
+            "## RunbookStudio $tag (Windows x64 portabile)"
+            ""
+            "### Download e avvio"
+            "1. Scaricare ``$zipName`` dagli asset di questo rilascio (non è richiesto un account GitHub)."
+            "2. Estrarre il pacchetto ZIP in una cartella locale."
+            "3. Avviare ``runbook-studio.exe`` (richiede Microsoft Edge WebView2 già presente su Windows 10/11)."
+            ""
+            "### Contenuto del pacchetto"
+            "- ``runbook-studio.exe``"
+            "- ``LICENSE`` (MIT)"
+            "- ``THIRD-PARTY-NOTICES.txt``"
+            ""
+            "### Verifica integrità (SHA-256)"
+            '```powershell'
+            "Get-FileHash .\$zipName -Algorithm SHA256"
+            '```'
+            "Confrontare il valore con ``SHA256SUMS.txt``."
+            ""
+            "### Nota su Windows SmartScreen"
+            "Questo rilascio è compilato senza firma digitale Authenticode: al primo avvio Windows SmartScreen può mostrare un avviso di sicurezza. Seguire sempre le policy aziendali vigenti e non aggirare controlli di sicurezza."
+          ) -join "`n"
+          $notes | Set-Content -Path $notesPath -Encoding utf8
+
+          $ghArgs = @(
+            'release', 'create', $tag,
+            $zipPath, $sumsPath,
+            '--title', "RunbookStudio $tag",
+            '--notes-file', $notesPath,
+            '--target', $env:RELEASE_SHA
+          )
+          if ($isDraft -eq 'true') {
+            $ghArgs += '--draft'
+          }
+          gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
