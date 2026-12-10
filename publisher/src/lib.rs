@@ -874,13 +874,62 @@ fn guide_pointer(guide: &CatalogGuide) -> String {
     } else { pointer(&guide.current) }
 }
 
-fn catalog_html(state: &CatalogState) -> String {
+fn fold_title_char(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'ç' => 'c',
+        'è' | 'é' | 'ê' | 'ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' => 'i',
+        'ñ' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' => 'u',
+        'ý' | 'ÿ' => 'y',
+        other => other,
+    }
+}
+
+fn title_sort_key(title: &str) -> String {
+    title
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|ch| !('\u{0300}'..='\u{036f}').contains(ch))
+        .map(fold_title_char)
+        .collect()
+}
+
+pub(crate) fn guide_sort_key(title: &str, id: &str) -> (String, String, String) {
+    (title_sort_key(title), title.to_owned(), id.to_owned())
+}
+
+fn active_guides(state: &CatalogState) -> impl Iterator<Item = (&str, &CatalogGuide)> {
+    state
+        .guides
+        .iter()
+        .filter(|(_, guide)| !guide.withdrawn)
+        .map(|(id, guide)| (id.as_str(), guide))
+}
+
+fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a CatalogGuide)>) -> String {
     let mut html = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
-    for (id, guide) in state.guides.iter().filter(|(_, guide)| !guide.withdrawn) {
+    for (id, guide) in guides {
         html.push_str(&format!("<li data-title=\"{}\" data-tags=\"{}\"><a href=\"guides/{}/index.html\">{}</a></li>", escape(&guide.title), escape(&guide.tags.join(" ")), id, escape(&guide.title)));
     }
     html.push_str("</ul><script src=\"catalog.js\" defer></script></body></html>");
     html
+}
+
+fn catalog_html(state: &CatalogState) -> String {
+    let mut guides: Vec<_> = active_guides(state).collect();
+    guides.sort_by_cached_key(|(id, guide)| guide_sort_key(&guide.title, id));
+    render_catalog_html(guides)
+}
+
+fn legacy_catalog_html(state: &CatalogState) -> String {
+    render_catalog_html(active_guides(state))
+}
+
+fn catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
+    actual == catalog_html(state).as_bytes() || actual == legacy_catalog_html(state).as_bytes()
 }
 
 fn pointer(version: &str) -> String {
@@ -958,7 +1007,7 @@ fn catalog_artifacts(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec
 
 fn read_catalog(catalog: &Path) -> Result<CatalogState, Box<dyn std::error::Error>> {
     let state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
-    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() { return Err("Stato del catalogo incoerente".into()); }
+    if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) { return Err("Stato del catalogo incoerente".into()); }
     validate_catalog_files(catalog, &state, None)?;
     Ok(state)
 }
@@ -1228,7 +1277,7 @@ fn clear_cleanup_pending(catalog: &Path) -> Result<(), Box<dyn std::error::Error
     checked_existing(catalog)?;
     known_entries(catalog, &["catalog.js", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
     let mut state: CatalogState = serde_json::from_slice(&read_source(&state_path, 1024 * 1024)?)?;
-    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() {
+    if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) {
         return Err("Catalogo non riconosciuto".into());
     }
     let bytes = read_source(&pending, 1024 * 1024)?;
@@ -1264,9 +1313,9 @@ fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> 
         || !operation.artifacts.is_empty() || expected.guides != after.guides
         || before.guides.iter().any(|(id, guide)| id != &operation.guide && !guide.withdrawn && guide.references.contains(&operation.guide))
         || operation.old[0].as_deref() != Some(guide_pointer(old).as_bytes())
-        || operation.old[1].as_deref() != Some(catalog_html(&before).as_bytes())
+        || operation.old[1].as_deref().is_none_or(|html| !catalog_html_matches(html, &before))
         || operation.new[0] != guide_pointer(&expected.guides[&operation.guide]).as_bytes()
-        || operation.new[1] != catalog_html(&expected).as_bytes() {
+        || !catalog_html_matches(&operation.new[1], &expected) {
         return Err("Operazione di ritiro locale non riconosciuta".into());
     }
     let paths = [catalog.join("guides").join(&operation.guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
@@ -1328,8 +1377,8 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             || operation.old[2].is_some() != operation.old[1].is_some()
             || operation.old[2].is_some() != operation.old[0].is_some() && before.guides.contains_key(&operation.guide)
             || operation.new[0] != pointer(&operation.version).as_bytes()
-            || operation.new[1] != catalog_html(&state).as_bytes()
-            || operation.old[1].as_ref().is_some_and(|html| html != catalog_html(&before).as_bytes())
+            || !catalog_html_matches(&operation.new[1], &state)
+            || operation.old[1].as_ref().is_some_and(|html| !catalog_html_matches(html, &before))
             || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes())) {
             return Err("Operazione parziale incoerente".into());
         }
@@ -1422,12 +1471,12 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if state.schema_version != 1 || guide.withdrawn || guide.current != operation.version
         || !guide.versions.contains(&operation.version)
         || operation.new[0] != pointer(&operation.version).as_bytes()
-        || operation.new[1] != catalog_html(&state).as_bytes() {
+        || !catalog_html_matches(&operation.new[1], &state) {
         return Err("Operazione locale incoerente".into());
     }
     let before = if let Some(old_state) = &operation.old[2] {
         let before: CatalogState = serde_json::from_slice(old_state)?;
-        if before.schema_version != 1 || operation.old[1].as_ref().is_none_or(|html| html != catalog_html(&before).as_bytes())
+        if before.schema_version != 1 || operation.old[1].as_ref().is_none_or(|html| !catalog_html_matches(html, &before))
             || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|pointer_bytes| pointer_bytes != guide_pointer(old).as_bytes())) {
             return Err("Stato precedente incoerente".into());
         }
@@ -1506,7 +1555,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
     recover_inner(catalog)?;
     let catalog = checked_existing(catalog)?;
     let mut state: CatalogState = serde_json::from_slice(&read_source(&catalog.join("catalog-state.json"), 1024 * 1024)?)?;
-    if state.schema_version != 1 || read_source(&catalog.join("index.html"), 8 * 1024 * 1024)? != catalog_html(&state).as_bytes() {
+    if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) {
         return Err("Catalogo incoerente".into());
     }
     let guide = state.guides.get(guide_id).ok_or("Guida non pubblicata")?;

@@ -39,7 +39,7 @@ Atto esplicito con cui si rende disponibile una guida ai lettori e si aggiorna i
 Raccolta di progetti della guida e delle relative pubblicazioni, gestita come un insieme.
 
 **Catalogo**:
-Elenco delle guide pubblicate, ricercabile per titolo e tag.
+Elenco alfabetico per titolo delle guide pubblicate, ricercabile per titolo e tag.
 
 **Autore**:
 Persona che crea o modifica il progetto di una guida.

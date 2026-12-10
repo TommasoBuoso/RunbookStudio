@@ -1536,3 +1536,96 @@ fn archive_lock_excludes_concurrent_local_processes_and_releases_on_exit() {
         String::from_utf8_lossy(&after_kill.stderr)
     );
 }
+
+fn publish_titled_guide(archive: &Archive, title: &str) -> runbook_publisher::OpenProject {
+    let mut opened = archive.create().unwrap();
+    let mut draft = opened.project().clone();
+    draft.title = title.into();
+    draft.tags = vec!["assistenza".into()];
+    draft.authors = vec!["autore".into()];
+    draft.maintainer = "manutentore".into();
+    draft.steps[0].title = "Passaggio".into();
+    draft.steps[0].blocks = vec![Block::Warning { text: "Nota".into() }];
+    opened.save(draft).unwrap();
+    opened.publish().unwrap();
+    opened
+}
+
+#[test]
+fn archive_list_and_guide_options_sort_titles_alphabetically_with_italian_accents() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let titles = [
+        "Zebra",
+        "guida 2",
+        "Guida 10",
+        "È ora",
+        "esempio",
+        "Àncora",
+        "albero",
+        "backup",
+        "Backup",
+    ];
+    for title in titles {
+        publish_titled_guide(&archive, title);
+    }
+    let expected = vec![
+        "albero",
+        "Àncora",
+        "Backup",
+        "backup",
+        "È ora",
+        "esempio",
+        "Guida 10",
+        "guida 2",
+        "Zebra",
+    ];
+
+    let list_titles: Vec<_> = archive
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.title)
+        .collect();
+    assert_eq!(list_titles, expected);
+
+    let caller = archive.create().unwrap();
+    let option_titles: Vec<_> = caller
+        .guide_options()
+        .unwrap()
+        .into_iter()
+        .map(|option| option.title)
+        .collect();
+    assert_eq!(option_titles, expected);
+}
+
+#[test]
+fn withdrawing_from_legacy_id_ordered_catalog_migrates_index_to_title_order() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut guides: Vec<_> = ["Zebra", "Alfa", "Omega"]
+        .into_iter()
+        .map(|title| publish_titled_guide(&archive, title))
+        .collect();
+
+    let catalog = root.path().join("pubblicato/catalogo");
+    let state: Value =
+        serde_json::from_slice(&fs::read(catalog.join("catalog-state.json")).unwrap()).unwrap();
+    let mut legacy = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
+    for (id, guide) in state["guides"].as_object().unwrap() {
+        let title = guide["title"].as_str().unwrap();
+        legacy.push_str(&format!(
+            "<li data-title=\"{title}\" data-tags=\"assistenza\"><a href=\"guides/{id}/index.html\">{title}</a></li>"
+        ));
+    }
+    legacy.push_str("</ul><script src=\"catalog.js\" defer></script></body></html>");
+    fs::write(catalog.join("index.html"), &legacy).unwrap();
+
+    let status = guides[2].withdraw(true).unwrap();
+    assert_eq!(status.withdrawn, Some(true));
+    let html = fs::read_to_string(catalog.join("index.html")).unwrap();
+    let alfa = html.find(">Alfa<").unwrap();
+    let zebra = html.find(">Zebra<").unwrap();
+    assert!(alfa < zebra);
+    assert!(!html.contains(">Omega<"));
+}

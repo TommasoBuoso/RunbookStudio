@@ -610,3 +610,91 @@ fn shipped_samples_publish_as_a_complete_catalog_without_source_changes() {
     assert!(current_guide(&catalog, "offline-sample").parent().unwrap().join("risorse/esempio.mp4").is_file());
     assert_eq!(snapshot(&fixtures), before);
 }
+
+fn catalog_guide_ids(catalog: &Path) -> Vec<String> {
+    let html = fs::read_to_string(catalog.join("index.html")).unwrap();
+    html.split("href=\"guides/")
+        .skip(1)
+        .map(|part| part.split("/index.html\"").next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn catalog_lists_guides_alphabetically_by_title_with_italian_accents_and_tie_breakers() {
+    let root = TempDir::new().unwrap();
+    let catalog = root.path().join("catalogo");
+    let cases = [
+        ("guida-a", "Zebra"),
+        ("guida-b", "guida 2"),
+        ("guida-c", "Guida 10"),
+        ("guida-d", "È ora"),
+        ("guida-e", "esempio"),
+        ("guida-f", "Àncora"),
+        ("guida-g", "albero"),
+        ("guida-h", "backup"),
+        ("guida-i", "Backup"),
+        ("guida-j", "Backup"),
+    ];
+    for (id, title) in cases {
+        let source = project(root.path(), id, title);
+        publish_to_catalog(&source, &catalog).unwrap();
+    }
+    assert_eq!(
+        catalog_guide_ids(&catalog),
+        vec![
+            "guida-g",
+            "guida-f",
+            "guida-i",
+            "guida-j",
+            "guida-h",
+            "guida-d",
+            "guida-e",
+            "guida-c",
+            "guida-b",
+            "guida-a",
+        ]
+    );
+}
+
+fn legacy_id_ordered_index(guides: &[(&str, &str, &[&str])]) -> String {
+    let mut html = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
+    for (id, title, tags) in guides {
+        html.push_str(&format!(
+            "<li data-title=\"{title}\" data-tags=\"{}\"><a href=\"guides/{id}/index.html\">{title}</a></li>",
+            tags.join(" ")
+        ));
+    }
+    html.push_str("</ul><script src=\"catalog.js\" defer></script></body></html>");
+    html
+}
+
+#[test]
+fn legacy_id_ordered_catalog_can_be_recovered_cleaned_republished_and_migrated() {
+    let root = TempDir::new().unwrap();
+    let catalog = root.path().join("catalogo");
+    let a = project(root.path(), "guida-a", "Zebra");
+    let b = project(root.path(), "guida-b", "Alfa");
+    publish_to_catalog(&a, &catalog).unwrap();
+    publish_to_catalog(&a, &catalog).unwrap();
+    publish_to_catalog(&b, &catalog).unwrap();
+    let legacy = legacy_id_ordered_index(&[
+        ("guida-a", "Zebra", &["assistenza", "offline"]),
+        ("guida-b", "Alfa", &["assistenza", "offline"]),
+    ]);
+    fs::write(catalog.join("index.html"), &legacy).unwrap();
+    assert_eq!(catalog_guide_ids(&catalog), vec!["guida-a", "guida-b"]);
+
+    recover_catalog(&catalog).unwrap();
+    cleanup_previous(&catalog, "guida-a", true).unwrap();
+    assert_eq!(catalog_guide_ids(&catalog), vec!["guida-a", "guida-b"]);
+
+    let c = project(root.path(), "guida-c", "Beta");
+    publish_to_catalog(&c, &catalog).unwrap();
+    assert_eq!(catalog_guide_ids(&catalog), vec!["guida-b", "guida-c", "guida-a"]);
+
+    fs::write(catalog.join("index.html"), "<!doctype html><html><body>tampered</body></html>").unwrap();
+    let tampered = snapshot(&catalog);
+    assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+    assert!(publish_to_catalog(&c, &catalog).is_err());
+    assert_eq!(snapshot(&catalog), tampered);
+}

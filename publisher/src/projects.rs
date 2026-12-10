@@ -350,7 +350,7 @@ impl Archive {
                 },
             });
         }
-        projects.sort_by(|a, b| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
+        projects.sort_by_cached_key(|project| guide_sort_key(&project.title, &project.id));
         Ok(projects)
     }
 
@@ -948,10 +948,12 @@ impl OpenProject {
             Ok(_) => {}
         }
         let state = read_catalog(&catalog).map_err(|e| e.to_string())?;
-        Ok(state.guides.into_iter()
+        let mut options: Vec<_> = state.guides.into_iter()
             .filter(|(id, guide)| id != &self.project.id && !guide.withdrawn)
             .map(|(id, guide)| GuideOption { id, title: guide.title })
-            .collect())
+            .collect();
+        options.sort_by_cached_key(|option| guide_sort_key(&option.title, &option.id));
+        Ok(options)
     }
 
     fn check_references(&self, p: &Project) -> Vec<String> {
