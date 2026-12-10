@@ -2013,6 +2013,15 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
     let current_dir = versions.join(&guide.current);
     let current_manifest: serde_json::Value = serde_json::from_slice(&read_source(&current_dir.join("manifest.json"), 1024 * 1024)?)?;
     let current_parsed = parse_manifest(&current_manifest, guide_id, Some(&guide.references))?;
+    let media_dir = base.join("media");
+    let has_media_dir = match fs::symlink_metadata(&media_dir) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if has_media_dir {
+        validate_media_directory(&media_dir)?;
+    }
     if current_parsed.schema_version == 1 {
         only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
         let media: Vec<_> = current_parsed.files.iter().filter_map(|name| name.strip_prefix("risorse/")).collect();
@@ -2022,7 +2031,6 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json"])?;
         validate_current_artifacts(&current_dir, &current_parsed.files)?;
         if !current_parsed.media.is_empty() {
-            let media_dir = base.join("media");
             checked_existing(&media_dir)?;
             for pool_name in &current_parsed.media {
                 validate_pool_media_file(&media_dir, pool_name)?;
@@ -2085,6 +2093,23 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         remove_publication_directory(&revision)?;
         state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
         replace_file(&catalog.join("catalog-state.json"), &serde_json::to_vec_pretty(&state)?)?;
+    }
+    if has_media_dir {
+        validate_media_directory(&media_dir)?;
+        let referenced: HashSet<&str> = current_parsed.media.iter().copied().collect();
+        for entry in fs::read_dir(&media_dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Err("File estraneo nel pool media".into());
+            };
+            if !referenced.contains(name) {
+                remove_publication_file(&entry.path())?;
+            }
+        }
+        if fs::read_dir(&media_dir)?.next().is_none() {
+            remove_publication_directory(&media_dir)?;
+        }
     }
     Ok(())
 }

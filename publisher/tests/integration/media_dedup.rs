@@ -1,4 +1,4 @@
-use runbook_publisher::{publish, publish_to_catalog, recover_catalog};
+use runbook_publisher::{cleanup_previous, publish, publish_to_catalog, recover_catalog, Archive};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -505,4 +505,249 @@ fn recover_catalog_rolls_forward_completed_v2_publish() {
         .unwrap()
         .contains("Controllo stato servizio completato"));
     publish_to_catalog(&project, &catalog).unwrap();
+}
+
+#[test]
+fn cleanup_previous_removes_v1_and_v2_versions_and_garbage_collects_orphan_pool_media() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    let v1_dir = build_legacy_v1_catalog(&project, &catalog);
+    assert!(v1_dir.is_dir());
+
+    update_project(&project, |data| {
+        data["revision"] = json!(2);
+        data["title"] = json!("Controllo stato servizio v2");
+    });
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let media_dir = catalog.join("guides/offline-sample/media");
+    let v2_entries = pool_entries(&media_dir);
+    assert_eq!(v2_entries.len(), 2);
+    let shared_video = v2_entries
+        .iter()
+        .find(|n| n.ends_with(".mp4"))
+        .unwrap()
+        .clone();
+    let orphan_png = v2_entries
+        .iter()
+        .find(|n| n.ends_with(".png"))
+        .unwrap()
+        .clone();
+
+    update_project(&project, |data| {
+        data["schema_version"] = json!(3);
+        data["revision"] = json!(3);
+        let blocks = data["steps"][0]["blocks"].as_array_mut().unwrap();
+        let img = blocks.iter_mut().find(|b| b["type"] == "image").unwrap();
+        *img = json!({
+            "type": "editedimage",
+            "path": "risorse/schermata.png",
+            "alt": "Schermata ritagliata",
+            "edit": {
+                "version": 1,
+                "objects": [],
+                "layer": null,
+                "crop": {"x": 0, "y": 0, "width": 320, "height": 180},
+                "masks": []
+            }
+        });
+    });
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v3_index = current_guide(&catalog, "offline-sample");
+    let v3_dir = v3_index.parent().unwrap().to_path_buf();
+    let before_cleanup_entries = pool_entries(&media_dir);
+    assert_eq!(before_cleanup_entries.len(), 3);
+    let current_png = before_cleanup_entries
+        .difference(&v2_entries)
+        .next()
+        .unwrap()
+        .clone();
+    let current_png_bytes = fs::read(media_dir.join(&current_png)).unwrap();
+    let shared_video_bytes = fs::read(media_dir.join(&shared_video)).unwrap();
+
+    cleanup_previous(&catalog, "offline-sample", true).unwrap();
+
+    assert!(!v1_dir.exists());
+    assert!(!v2_dir.exists());
+    assert!(v3_dir.is_dir());
+    assert_eq!(current_guide(&catalog, "offline-sample"), v3_index);
+
+    let state: Value =
+        serde_json::from_slice(&fs::read(catalog.join("catalog-state.json")).unwrap()).unwrap();
+    assert_eq!(
+        state["guides"]["offline-sample"]["versions"],
+        json!(["r3-v3"])
+    );
+
+    let after_cleanup_entries = pool_entries(&media_dir);
+    let expected_entries: BTreeSet<String> =
+        [current_png.clone(), shared_video.clone()].into_iter().collect();
+    assert_eq!(after_cleanup_entries, expected_entries);
+    assert!(!media_dir.join(&orphan_png).exists());
+    assert_eq!(fs::read(media_dir.join(&current_png)).unwrap(), current_png_bytes);
+    assert_eq!(fs::read(media_dir.join(&shared_video)).unwrap(), shared_video_bytes);
+
+    recover_catalog(&catalog).unwrap();
+    publish_to_catalog(&project, &catalog).unwrap();
+}
+
+#[test]
+fn cleanup_previous_removes_empty_media_pool_and_rejects_foreign_pool_files() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v1_dir = current_guide(&catalog, "offline-sample")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let media_dir = catalog.join("guides/offline-sample/media");
+    assert_eq!(pool_entries(&media_dir).len(), 2);
+
+    update_project(&project, |data| {
+        data["revision"] = json!(2);
+        let blocks = data["steps"][0]["blocks"].as_array_mut().unwrap();
+        blocks.retain(|b| b["type"] != "image" && b["type"] != "video");
+    });
+    publish_to_catalog(&project, &catalog).unwrap();
+    let v2_index = current_guide(&catalog, "offline-sample");
+    assert!(media_dir.is_dir());
+
+    cleanup_previous(&catalog, "offline-sample", true).unwrap();
+    assert!(!v1_dir.exists());
+    assert!(!media_dir.exists());
+    assert_eq!(current_guide(&catalog, "offline-sample"), v2_index);
+    recover_catalog(&catalog).unwrap();
+
+    let project_with_media = copy_sample_project(root.path(), "sample-2");
+    update_project(&project_with_media, |data| {
+        data["revision"] = json!(3);
+    });
+    publish_to_catalog(&project_with_media, &catalog).unwrap();
+    assert_eq!(pool_entries(&media_dir).len(), 2);
+
+    let foreign = media_dir.join("estraneo.txt");
+    fs::write(&foreign, b"non eliminare").unwrap();
+    let before = snapshot(&catalog);
+    assert!(cleanup_previous(&catalog, "offline-sample", true).is_err());
+    assert_eq!(snapshot(&catalog), before);
+    assert_eq!(fs::read(&foreign).unwrap(), b"non eliminare");
+}
+
+#[test]
+fn cleanup_previous_without_confirmation_preserves_versions_and_media_pool() {
+    let root = TempDir::new().unwrap();
+    let project = copy_sample_project(root.path(), "sample");
+    let catalog = root.path().join("catalogo");
+
+    build_legacy_v1_catalog(&project, &catalog);
+    update_project(&project, |data| {
+        data["revision"] = json!(2);
+    });
+    publish_to_catalog(&project, &catalog).unwrap();
+    update_project(&project, |data| {
+        data["schema_version"] = json!(3);
+        data["revision"] = json!(3);
+        let blocks = data["steps"][0]["blocks"].as_array_mut().unwrap();
+        let img = blocks.iter_mut().find(|b| b["type"] == "image").unwrap();
+        *img = json!({
+            "type": "editedimage",
+            "path": "risorse/schermata.png",
+            "alt": "Schermata ritagliata",
+            "edit": {
+                "version": 1,
+                "objects": [],
+                "layer": null,
+                "crop": {"x": 0, "y": 0, "width": 320, "height": 180},
+                "masks": []
+            }
+        });
+    });
+    publish_to_catalog(&project, &catalog).unwrap();
+
+    let before = snapshot(&catalog);
+    cleanup_previous(&catalog, "offline-sample", false).unwrap();
+    assert_eq!(snapshot(&catalog), before);
+}
+
+#[test]
+fn withdraw_preserves_versions_and_media_pool_and_manual_cleanup_updates_previous_versions() {
+    let root = TempDir::new().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    copy_sample_project(&root.path().join("progetti"), "offline-sample");
+
+    let mut opened = archive.open_project("offline-sample").unwrap();
+    let first_status = opened.publish().unwrap();
+    assert!(first_status.published);
+    assert!(!first_status.previous_versions);
+
+    let catalog = root.path().join("pubblicato/catalogo");
+    let media_dir = catalog.join("guides/offline-sample/media");
+    let first_entries = pool_entries(&media_dir);
+    assert_eq!(first_entries.len(), 2);
+    let shared_video = first_entries
+        .iter()
+        .find(|n| n.ends_with(".mp4"))
+        .unwrap()
+        .clone();
+    let orphan_png = first_entries
+        .iter()
+        .find(|n| n.ends_with(".png"))
+        .unwrap()
+        .clone();
+
+    let mut edited = serde_json::to_value(opened.project()).unwrap();
+    edited["schema_version"] = json!(3);
+    let blocks = edited["steps"][0]["blocks"].as_array_mut().unwrap();
+    let img = blocks.iter_mut().find(|b| b["type"] == "image").unwrap();
+    *img = json!({
+        "type": "editedimage",
+        "path": "risorse/schermata.png",
+        "alt": "Schermata ritagliata",
+        "edit": {
+            "version": 1,
+            "objects": [],
+            "layer": null,
+            "crop": {"x": 0, "y": 0, "width": 320, "height": 180},
+            "masks": []
+        }
+    });
+    opened.save(serde_json::from_value(edited).unwrap()).unwrap();
+    let second_status = opened.publish().unwrap();
+    assert!(second_status.published);
+    assert!(second_status.previous_versions);
+
+    let versions_dir = catalog.join("guides/offline-sample/versions");
+    let versions_before_withdraw = snapshot(&versions_dir);
+    let media_before_withdraw = snapshot(&media_dir);
+    assert_eq!(pool_entries(&media_dir).len(), 3);
+
+    let withdrawn_status = opened.withdraw(true).unwrap();
+    assert_eq!(withdrawn_status.withdrawn, Some(true));
+    assert!(withdrawn_status.previous_versions);
+    assert_eq!(snapshot(&versions_dir), versions_before_withdraw);
+    assert_eq!(snapshot(&media_dir), media_before_withdraw);
+
+    archive.cleanup_previous("offline-sample", false).unwrap();
+    assert_eq!(snapshot(&versions_dir), versions_before_withdraw);
+    assert_eq!(snapshot(&media_dir), media_before_withdraw);
+    assert!(opened.publication_status().unwrap().previous_versions);
+
+    archive.cleanup_previous("offline-sample", true).unwrap();
+    let status_after_cleanup = opened.publication_status().unwrap();
+    assert!(!status_after_cleanup.previous_versions);
+    assert_eq!(status_after_cleanup.withdrawn, Some(true));
+    assert!(!versions_dir.join("r1-v1").exists());
+    assert!(versions_dir.join("r2-v2").is_dir());
+
+    let remaining_media = pool_entries(&media_dir);
+    assert_eq!(remaining_media.len(), 2);
+    assert!(!remaining_media.contains(&orphan_png));
+    assert!(remaining_media.contains(&shared_video));
 }
