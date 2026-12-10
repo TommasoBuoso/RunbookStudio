@@ -1064,3 +1064,95 @@ fn auto_cleanup_error_does_not_fail_publish_and_reports_non_blocking_warning() {
     );
     recover_catalog(&catalog).unwrap();
 }
+
+#[test]
+fn auto_cleanup_foreign_file_in_eligible_version_does_not_fail_publish_and_reports_warning() {
+    let root = TempDir::new().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    copy_sample_project(&root.path().join("progetti"), "offline-sample");
+    let catalog = root.path().join("pubblicato/catalogo");
+    let versions_dir = catalog.join("guides/offline-sample/versions");
+    let media_dir = catalog.join("guides/offline-sample/media");
+
+    let mut opened = archive.open_project("offline-sample").unwrap();
+    let first = opened.publish().unwrap();
+    assert!(first.published);
+    assert!(first.error.is_none());
+    assert!(first.cleanup_warning.is_none());
+    assert!(!first.previous_versions);
+
+    let v1_png = pool_entries(&media_dir)
+        .into_iter()
+        .find(|n| n.ends_with(".png"))
+        .unwrap();
+
+    let save_crop = |opened: &mut runbook_publisher::OpenProject, width: u32, height: u32| {
+        let mut edited = serde_json::to_value(opened.project()).unwrap();
+        edited["schema_version"] = json!(3);
+        let blocks = edited["steps"][0]["blocks"].as_array_mut().unwrap();
+        let img = blocks
+            .iter_mut()
+            .find(|b| b["type"] == "image" || b["type"] == "editedimage")
+            .unwrap();
+        *img = json!({
+            "type": "editedimage",
+            "path": "risorse/schermata.png",
+            "alt": format!("Schermata {width}x{height}"),
+            "edit": {
+                "version": 1,
+                "objects": [],
+                "layer": null,
+                "crop": {"x": 0, "y": 0, "width": width, "height": height},
+                "masks": []
+            }
+        });
+        opened.save(serde_json::from_value(edited).unwrap()).unwrap();
+    };
+
+    save_crop(&mut opened, 320, 180);
+    let second = opened.publish().unwrap();
+    assert!(second.published);
+    assert!(second.error.is_none());
+    assert!(second.cleanup_warning.is_none());
+    assert!(second.previous_versions);
+
+    let v1_dir = versions_dir.join("r1-v1");
+    backdate_manifest_published_at(&v1_dir, "2020-01-01T00:00:00Z");
+
+    let foreign = v1_dir.join("estraneo.txt");
+    fs::write(&foreign, b"non eliminare").unwrap();
+
+    save_crop(&mut opened, 220, 130);
+    let third = opened.publish().unwrap();
+    assert!(third.published);
+    assert!(third.error.is_none());
+    let warning = third.cleanup_warning.as_deref().unwrap();
+    assert!(warning.contains("r1-v1"));
+    assert!(third.previous_versions);
+    assert_eq!(
+        current_guide(&catalog, "offline-sample"),
+        versions_dir.join("r3-v3/index.html")
+    );
+    assert!(v1_dir.is_dir());
+    assert_eq!(fs::read(&foreign).unwrap(), b"non eliminare");
+    assert!(pool_entries(&media_dir).contains(&v1_png));
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r1-v1".to_string(), "r2-v2".to_string(), "r3-v3".to_string()]
+    );
+
+    fs::remove_file(&foreign).unwrap();
+    save_crop(&mut opened, 160, 100);
+    let fourth = opened.publish().unwrap();
+    assert!(fourth.published);
+    assert!(fourth.error.is_none());
+    assert!(fourth.cleanup_warning.is_none());
+    assert!(fourth.previous_versions);
+    assert!(!v1_dir.exists());
+    assert!(!pool_entries(&media_dir).contains(&v1_png));
+    assert_eq!(
+        catalog_guide_versions(&catalog, "offline-sample"),
+        vec!["r2-v2".to_string(), "r3-v3".to_string(), "r4-v4".to_string()]
+    );
+    recover_catalog(&catalog).unwrap();
+}

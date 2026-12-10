@@ -1051,11 +1051,11 @@ impl OpenProject {
             prepare_project(self.project.clone(), snapshot.path(), true).map_err(|e| e.to_string())?;
         #[cfg(debug_assertions)]
         operation_test_gate()?;
-        let (published_path, cleanup_warning) =
+        let outcome =
             catalog_artifacts(&self.catalog(), p, artifacts).map_err(|e| e.to_string())?;
         let mut status = self.publication_status_unlocked();
-        status.path = Some(published_path.display().to_string());
-        status.cleanup_warning = cleanup_warning;
+        status.path = Some(outcome.published_path.display().to_string());
+        status.cleanup_warning = outcome.cleanup_warning;
         if self.unchanged().is_err() {
             status.error = Some("Sorgenti modificate esternamente durante la pubblicazione: riaprire la bozza. La pubblicazione contiene soltanto gli artefatti dello snapshot catturato.".into());
         }
