@@ -836,7 +836,7 @@ fn publication_excludes_application_mutations_and_consumes_captured_not_live_art
         .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
     let html = fs::read_to_string(revision.join("index.html")).unwrap();
     assert!(!html.contains("Testo esterno non pubblicato"));
-    support::assert_sample_pixels(&fs::read(revision.join("risorse/immagine-0-1.png")).unwrap());
+    support::assert_sample_pixels(&fs::read(&support::published_img_paths(&revision)[0]).unwrap());
     if !withdrawing {
         assert!(result.error.is_some());
     }
@@ -860,7 +860,7 @@ fn legacy_verifica_files_on_disk_are_ignored_during_open_and_publish() {
     assert!(!fs::read_to_string(revision.join("index.html"))
         .unwrap()
         .contains("hostile()"));
-    support::assert_sample_pixels(&fs::read(revision.join("risorse/immagine-0-1.png")).unwrap());
+    support::assert_sample_pixels(&fs::read(&support::published_img_paths(&revision)[0]).unwrap());
 }
 
 #[test]
@@ -973,20 +973,20 @@ fn a_state_entry_without_valid_current_publication_cannot_be_referenced_by_new_p
     let revision = root
         .path()
         .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
-    for (name, missing) in [
-        ("index.html", true),
-        ("index.html", false),
-        ("reader.js", false),
-        ("risorse/immagine-0-1.png", false),
+    let img_path = support::published_img_paths(&revision)[0].clone();
+    for (path, missing) in [
+        (revision.join("index.html"), true),
+        (revision.join("index.html"), false),
+        (revision.join("reader.js"), false),
+        (img_path, false),
     ] {
-        let path = revision.join(name);
         let valid = fs::read(&path).unwrap();
         if missing {
             fs::remove_file(&path).unwrap();
         } else {
             fs::write(&path, b"corrotto").unwrap();
         }
-        assert!(caller.publish().is_err(), "{name}");
+        assert!(caller.publish().is_err(), "{}", path.display());
         assert_eq!(tree(&source), before);
         fs::write(path, valid).unwrap();
     }
@@ -1061,7 +1061,8 @@ fn withdrawal_refuses_unknown_catalog_files_without_modifying_sources_or_publica
     let catalog = root.path().join("pubblicato/catalogo");
     for path in [
         catalog.join("estraneo.txt"),
-        catalog.join("guides/offline-sample/versions/r1-v1/risorse/estraneo.txt"),
+        catalog.join("guides/offline-sample/media/estraneo.txt"),
+        catalog.join("guides/offline-sample/versions/r1-v1/estraneo.txt"),
     ] {
         fs::write(&path, b"do not delete").unwrap();
         let before = tree(root.path());
@@ -1260,12 +1261,10 @@ fn cleanup_of_readonly_publication_directories_preserves_current_and_sources() {
     let prior = versions.join("r1-v1");
     let current = tree(&versions.join("r2-v2"));
     let sources = tree(&source);
-    for directory in [&prior, &prior.join("risorse")] {
-        let mut permissions = fs::metadata(directory).unwrap().permissions();
-        permissions.set_readonly(true);
-        fs::set_permissions(directory, permissions).unwrap();
-    }
-    let foreign = prior.join("risorse/unrecognized.txt");
+    let mut permissions = fs::metadata(&prior).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&prior, permissions).unwrap();
+    let foreign = prior.join("unrecognized.txt");
     fs::write(&foreign, b"preserve").unwrap();
     let before = tree(&catalog);
     assert!(archive.cleanup_previous("offline-sample", true).is_err());
@@ -1283,11 +1282,9 @@ fn cleanup_of_readonly_publication_directories_preserves_current_and_sources() {
     fs::set_permissions(&protected, permissions).unwrap();
     use std::os::windows::fs::OpenOptionsExt;
     let lock = fs::OpenOptions::new().access_mode(1).share_mode(1)
-        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
-        .open(prior.join("risorse")).unwrap();
+        .open(prior.join("manifest.json")).unwrap();
     assert!(archive.cleanup_previous("offline-sample", true).is_err());
     assert!(prior.join("manifest.json").exists(), "partial cleanup remains recognizable");
-    assert!(prior.join("risorse").exists());
     assert_eq!(tree(&versions.join("r2-v2")), current);
     assert_eq!(tree(&source), sources);
     drop(lock);

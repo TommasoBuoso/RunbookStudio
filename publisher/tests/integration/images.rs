@@ -74,7 +74,7 @@ fn capture_replaces_only_the_chosen_image_and_publishes_through_the_import_flow(
     assert!(status.published, "{:?}", status.error);
     let published = root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join("versions/r3-v1");
     assert!(!published.join(captured).exists());
-    let output = fs::read(published.join("risorse/immagine-0-0.png")).unwrap();
+    let output = fs::read(&crate::support::published_img_paths(&published)[0]).unwrap();
     assert_eq!(png::Decoder::new(std::io::Cursor::new(output)).read_info().unwrap().info().color_type, png::ColorType::Rgb);
     assert!(!published.join(path).exists());
 }
@@ -243,10 +243,11 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
         .join(&opened.project().id)
         .join("versions/r2-v1");
     assert!(!publication.join(&path).exists());
-    let published_bytes = fs::read(publication.join("risorse/immagine-0-0.png")).unwrap();
+    let published_img = crate::support::published_img_paths(&publication)[0].clone();
+    let published_bytes = fs::read(&published_img).unwrap();
     assert!(!publication.join(unused).exists());
     assert_eq!(
-        fs::read_dir(publication.join("risorse")).unwrap().count(),
+        fs::read_dir(root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join("media")).unwrap().count(),
         1
     );
     let bytes = published_bytes.clone();
@@ -273,7 +274,7 @@ fn author_imports_owned_image_removes_external_source_and_publishes_offline() {
     assert!(!html.contains("data:image/png"));
     assert!(html.contains("data-preview-media=\"image\""));
     assert_eq!(reopened.preview_image(&path, None).unwrap(), image());
-    assert_eq!(fs::read(publication.join("risorse/immagine-0-0.png")).unwrap(), published_bytes);
+    assert_eq!(fs::read(&published_img).unwrap(), published_bytes);
     reopened.preserve_local(reopened.project().clone()).unwrap();
     let source = root.path().join("progetti").join(&opened.project().id);
     fs::remove_file(source.join(&path)).unwrap();

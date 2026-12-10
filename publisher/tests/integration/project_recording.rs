@@ -47,10 +47,11 @@ fn recorded_video_returns_to_immutable_origin_then_reopens_trims_and_publishes()
     let Block::Editedvideo { path, original, .. } = &reopened.project().steps[0].blocks[0] else { panic!() };
     let publication = root.path().join("pubblicato/catalogo/guides").join(&id)
         .join(format!("versions/r{}-v1", reopened.project().revision));
-    assert_eq!(fs::read(publication.join(path)).unwrap(), fs::read(source.join(path)).unwrap());
+    let published_video = crate::support::published_video_paths(&publication)[0].clone();
+    assert_eq!(fs::read(&published_video).unwrap(), fs::read(source.join(path)).unwrap());
     assert!(!publication.join(original).exists());
-    assert_eq!(fs::read_dir(publication.join("risorse")).unwrap().count(), 1);
-    let published = runbook_recorder::inspect(&publication.join(path)).unwrap();
+    assert_eq!(fs::read_dir(root.path().join("pubblicato/catalogo/guides").join(&id).join("media")).unwrap().count(), 1);
+    let published = runbook_recorder::inspect(&published_video).unwrap();
     assert_eq!(published.audio_codec.as_deref(), Some("AAC"));
     assert!(published.duration_ms.abs_diff(1000) <= 100);
     assert_eq!(fs::read(pending.output()).unwrap(), captured);

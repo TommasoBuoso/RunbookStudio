@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -224,12 +225,14 @@ fn normalized_person_name(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
-fn today_iso() -> String {
-    let secs = std::time::SystemTime::now()
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (secs / 86_400) as i64;
+        .unwrap_or(0)
+}
+
+fn civil_from_days(days: i64) -> (i64, u64, u64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -240,7 +243,75 @@ fn today_iso() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = y + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    (y, m, d)
+}
+
+fn days_from_civil(y: i64, m: u64, d: u64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn format_utc_rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn parse_utc_rfc3339(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return None;
+    }
+    let y: i64 = value[0..4].parse().ok()?;
+    let m: u64 = value[5..7].parse().ok()?;
+    let d: u64 = value[8..10].parse().ok()?;
+    let hour: u64 = value[11..13].parse().ok()?;
+    let min: u64 = value[14..16].parse().ok()?;
+    let sec: u64 = value[17..19].parse().ok()?;
+    if !(1..=12).contains(&m) || d == 0 || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let days = days_from_civil(y, m, d);
+    if days < 0 || civil_from_days(days) != (y, m, d) {
+        return None;
+    }
+    u64::try_from(days)
+        .ok()?
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + min * 60 + sec)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn valid_pool_media_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".png").or_else(|| name.strip_suffix(".mp4")) else {
+        return false;
+    };
+    stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn document_has_text(document: &Document) -> bool {
@@ -615,59 +686,94 @@ fn publish_inner(
     if destination.starts_with(&project) || project.starts_with(&destination) {
         return Err("Sorgenti e pubblicazione devono essere separati".into());
     }
-    let (_, artifacts) = prepare(&project, false)?;
+    let (_, prepared) = prepare(&project, false)?;
     fs::create_dir(&destination)?;
-    copy_artifacts(&destination, &artifacts)?;
+    copy_artifacts(&destination, &prepared.artifacts, true)?;
     Ok(destination.join("index.html"))
 }
 
-fn prepare(project: &Path, catalog: bool) -> Result<(Project, BTreeMap<String, Vec<u8>>), Box<dyn std::error::Error>> {
+struct PreparedPublication {
+    artifacts: BTreeMap<String, Vec<u8>>,
+    media: BTreeMap<String, Vec<u8>>,
+}
+
+fn prepare(project: &Path, catalog: bool) -> Result<(Project, PreparedPublication), Box<dyn std::error::Error>> {
     let p: Project = serde_json::from_slice(&read_source(&project.join("progetto.json"), 1024 * 1024)?)?;
     prepare_project(p, project, catalog)
 }
 
-fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project, BTreeMap<String, Vec<u8>>), Box<dyn std::error::Error>> {
+fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project, PreparedPublication), Box<dyn std::error::Error>> {
     validate(&p)?;
     if !catalog && !guide_references(&p).is_empty() {
         return Err("Riferimenti tra guide richiedono un catalogo".into());
     }
     let mut artifacts = BTreeMap::new();
+    let mut media = BTreeMap::new();
+    let mut media_urls = HashMap::new();
     for (s, step) in p.steps.iter().enumerate() {
         for (b, block) in step.blocks.iter().enumerate() {
             match block {
                 Block::Image { .. } | Block::Editedimage { .. } => {
-                    artifacts.insert(images::output_name(s,b), images::compose_block(block, project)?);
+                    let bytes = images::compose_block(block, project)?;
+                    if catalog {
+                        let pool_name = format!("{}.png", sha256_hex(&bytes));
+                        media_urls.insert((s, b), format!("../../media/{pool_name}"));
+                        media.entry(pool_name).or_insert(bytes);
+                    } else {
+                        artifacts.insert(images::output_name(s, b), bytes);
+                    }
                 }
                 Block::Video { path, .. } | Block::Editedvideo { path, .. } => {
                     let bytes = videos::selected(block, project)?;
-                    artifacts.insert(path.clone(), bytes);
+                    if catalog {
+                        let pool_name = format!("{}.mp4", sha256_hex(&bytes));
+                        media_urls.insert((s, b), format!("../../media/{pool_name}"));
+                        media.entry(pool_name).or_insert(bytes);
+                    } else {
+                        artifacts.insert(path.clone(), bytes);
+                    }
                 }
                 _ => {}
             }
         }
     }
-    let published_date = today_iso();
+    let now_secs = now_unix_secs();
+    let (y, m, d) = civil_from_days((now_secs / 86_400) as i64);
+    let published_date = format!("{y:04}-{m:02}-{d:02}");
     let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Pubblicata: {}</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&published_date), escape(&p.tags.join(", ")));
-    html.push_str(&content_html(&p, false));
+    let url_map = catalog.then_some(&media_urls);
+    html.push_str(&content_html(&p, false, url_map));
     html.push_str("<script src=\"reader.js\" defer></script></body></html>");
     artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());
     artifacts.insert("reader.css".into(), include_bytes!("reader.css").to_vec());
     artifacts.insert("index.html".into(), html.into_bytes());
     let references = guide_references(&p);
-    let manifest = serde_json::json!({"schema_version": 1, "guide_id": p.id, "revision": p.revision,
-        "references": references, "files": artifacts.keys().collect::<Vec<_>>()});
+    let manifest = if catalog {
+        serde_json::json!({
+            "schema_version": 2,
+            "guide_id": p.id,
+            "revision": p.revision,
+            "published_at": format_utc_rfc3339(now_secs),
+            "references": references,
+            "files": artifacts.keys().collect::<Vec<_>>(),
+            "media": media.keys().collect::<Vec<_>>()
+        })
+    } else {
+        serde_json::json!({"schema_version": 1, "guide_id": p.id, "revision": p.revision,
+            "references": references, "files": artifacts.keys().collect::<Vec<_>>()})
+    };
     artifacts.insert(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&manifest)?,
     );
-    Ok((p, artifacts))
+    Ok((p, PreparedPublication { artifacts, media }))
 }
 
 const PREVIEW_MEDIA_CSS: &str = "\n.preview-media-slot { min-height: 4rem; display: flex; align-items: center; justify-content: center; border: 1px dashed #889; background: #f5f7fa; color: #334; padding: 1rem; }\n.preview-media-error { border: 2px solid #900; background: #fff0f0; color: #600; padding: .75rem 1rem; }\nhtml[data-theme=\"dark\"] .preview-media-slot { border-color: #777; background: #181818; color: #ccc; }\nhtml[data-theme=\"dark\"] .preview-media-error { border-color: #ff8a8a; background: #260000; color: #ffd4d4; }\n";
 
 pub fn render_preview(project: &Project) -> Result<String, String> {
     projects::validate_draft(project)?;
-    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), PREVIEW_MEDIA_CSS, escape(&project.title), content_html(project, true)))
+    Ok(format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>{}{}</style><title>Anteprima</title></head><body><h1>{}</h1>{}</body></html>", include_str!("reader.css"), PREVIEW_MEDIA_CSS, escape(&project.title), content_html(project, true, None)))
 }
 
 fn target_html(target: Option<&Target>, label: &str, p: &Project, preview_block_index: Option<usize>) -> String {
@@ -680,7 +786,7 @@ fn target_html(target: Option<&Target>, label: &str, p: &Project, preview_block_
     }
 }
 
-fn content_html(p: &Project, preview_placeholders: bool) -> String {
+fn content_html(p: &Project, preview_placeholders: bool, media_urls: Option<&HashMap<(usize, usize), String>>) -> String {
     let mut html = String::from("<nav aria-label=\"Indice\"><ul>");
     for step in &p.steps {
         html.push_str(&format!(
@@ -728,7 +834,9 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
                             escape(alt_text),
                         ));
                     } else {
-                        let output = images::output_name(step_index, index);
+                        let output = media_urls
+                            .and_then(|urls| urls.get(&(step_index, index)).cloned())
+                            .unwrap_or_else(|| images::output_name(step_index, index));
                         html.push_str(&format!(
                             "<figure><a href=\"{output}\"><img src=\"{output}\" alt=\"{}\"></a><figcaption>{caption}</figcaption></figure>",
                             escape(alt_text),
@@ -748,17 +856,22 @@ fn content_html(p: &Project, preview_placeholders: bool) -> String {
                             escape(path),
                             escape(alt_text),
                         ));
-                    } else if alt_text.is_empty() {
-                        html.push_str(&format!(
-                            "<figure><video controls preload=\"metadata\" src=\"{}\"></video></figure>",
-                            escape(path),
-                        ));
                     } else {
-                        let escaped_alt = escape(alt_text);
-                        html.push_str(&format!(
-                            "<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{escaped_alt}\">{escaped_alt}</video><figcaption>{escaped_alt}</figcaption></figure>",
-                            escape(path),
-                        ));
+                        let video_src = media_urls
+                            .and_then(|urls| urls.get(&(step_index, index)).map(String::as_str))
+                            .unwrap_or(path.as_str());
+                        if alt_text.is_empty() {
+                            html.push_str(&format!(
+                                "<figure><video controls preload=\"metadata\" src=\"{}\"></video></figure>",
+                                escape(video_src),
+                            ));
+                        } else {
+                            let escaped_alt = escape(alt_text);
+                            html.push_str(&format!(
+                                "<figure><video controls preload=\"metadata\" src=\"{}\" aria-label=\"{escaped_alt}\">{escaped_alt}</video><figcaption>{escaped_alt}</figcaption></figure>",
+                                escape(video_src),
+                            ));
+                        }
                     }
                 }
                 Block::Stepref { step, label } => html.push_str(&target_html(Some(&Target::Step { id: step.clone() }), label, p, block_index)),
@@ -796,13 +909,17 @@ fn error_path_html(step: &Step, p: &Project, preview_block_index: Option<usize>)
     html
 }
 
-fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Result<(), Box<dyn std::error::Error>> {
+fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>, has_risorse: bool) -> Result<(), Box<dyn std::error::Error>> {
     let staging = tempfile::tempdir()?;
-    fs::create_dir(staging.path().join("risorse"))?;
+    if has_risorse {
+        fs::create_dir(staging.path().join("risorse"))?;
+    }
     for (name, bytes) in artifacts {
         fs::write(staging.path().join(name), bytes)?;
     }
-    fs::create_dir(destination.join("risorse"))?;
+    if has_risorse {
+        fs::create_dir(destination.join("risorse"))?;
+    }
     for (name, expected) in artifacts
         .iter()
         .filter(|(name, _)| name.as_str() != "index.html")
@@ -995,7 +1112,7 @@ fn catalog_inner(project: &Path, catalog: &Path) -> Result<PathBuf, Box<dyn std:
     catalog_artifacts(&catalog, p, artifacts)
 }
 
-fn catalog_artifacts(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec<u8>>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn catalog_artifacts(catalog: &Path, p: Project, prepared: PreparedPublication) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let catalog = absolute(catalog)?;
     checked_existing(catalog.parent().ok_or("Catalogo senza cartella padre")?)?;
     recover_inner(&catalog)?;
@@ -1008,7 +1125,145 @@ fn catalog_artifacts(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec
     let mut state = if existing { read_catalog(&catalog)? } else {
         CatalogState { schema_version: 1, guides: BTreeMap::new() }
     };
-    publish_catalog_state(&catalog, p, artifacts, references, existing, &mut state)
+    publish_catalog_state(&catalog, p, prepared, references, existing, &mut state)
+}
+
+struct ParsedManifest<'a> {
+    schema_version: u64,
+    files: Vec<&'a str>,
+    media: Vec<&'a str>,
+}
+
+fn parse_manifest<'a>(
+    manifest: &'a serde_json::Value,
+    expected_guide: &str,
+    expected_references: Option<&[String]>,
+) -> Result<ParsedManifest<'a>, Box<dyn std::error::Error>> {
+    if manifest["guide_id"] != expected_guide || !manifest["revision"].is_u64() {
+        return Err("Manifest non valido".into());
+    }
+    if let Some(references) = expected_references {
+        if manifest["references"] != serde_json::json!(references) {
+            return Err("Riferimenti incoerenti".into());
+        }
+    }
+    let schema_version = manifest["schema_version"].as_u64().ok_or("Manifest non valido")?;
+    let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.as_str().ok_or("Nome file non valido"))
+        .collect::<Result<_, _>>()?;
+    if !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") {
+        return Err("File del manifest non validi".into());
+    }
+    match schema_version {
+        1 => {
+            if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) {
+                return Err("File del manifest non validi".into());
+            }
+            Ok(ParsedManifest { schema_version, files: names, media: Vec::new() })
+        }
+        2 => {
+            let published_at = manifest["published_at"].as_str().ok_or("Manifest incompleto")?;
+            if parse_utc_rfc3339(published_at).is_none() {
+                return Err("Manifest non valido".into());
+            }
+            if names.len() != 3
+                || names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name))
+                || names.iter().collect::<HashSet<_>>().len() != names.len()
+            {
+                return Err("File del manifest non validi".into());
+            }
+            let media_array = manifest["media"].as_array().ok_or("Manifest incompleto")?;
+            let media: Vec<&str> = media_array
+                .iter()
+                .map(|m| m.as_str().ok_or("Nome file non valido"))
+                .collect::<Result<_, _>>()?;
+            if media.iter().any(|name| !valid_pool_media_name(name))
+                || media.iter().collect::<HashSet<_>>().len() != media.len()
+            {
+                return Err("Media del manifest non validi".into());
+            }
+            Ok(ParsedManifest { schema_version, files: names, media })
+        }
+        _ => Err("Manifest non valido".into()),
+    }
+}
+
+fn validate_media_directory(media_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    checked_existing(media_dir)?;
+    if !fs::metadata(media_dir)?.is_dir() {
+        return Err("Cartella media non regolare".into());
+    }
+    for entry in fs::read_dir(media_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Err("File estraneo nel pool media".into());
+        };
+        if !valid_pool_media_name(name) {
+            return Err("File estraneo nel pool media".into());
+        }
+        let path = entry.path();
+        checked_existing(&path)?;
+        if !fs::metadata(&path)?.is_file() {
+            return Err("Artefatto media non regolare".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_pool_media_file(media_dir: &Path, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    if !valid_pool_media_name(name) {
+        return Err("Nome media non valido".into());
+    }
+    let expected_hash = name.split('.').next().unwrap_or("");
+    let actual = read_source(&media_dir.join(name), 64 * 1024 * 1024)?;
+    if sha256_hex(&actual) != expected_hash {
+        return Err("File media nel pool corrotto o incoerente".into());
+    }
+    if name.ends_with(".png") {
+        validate_image(&actual)?;
+    } else {
+        videos::validate(&actual)?;
+    }
+    Ok(())
+}
+
+fn write_pool_media(
+    media_dir: &Path,
+    media: &BTreeMap<String, Vec<u8>>,
+    created_media: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if created_media.is_empty() {
+        return Ok(());
+    }
+    match fs::symlink_metadata(media_dir) {
+        Ok(_) => {
+            checked_existing(media_dir)?;
+            if !fs::metadata(media_dir)?.is_dir() {
+                return Err("Cartella media non regolare".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(media_dir)?;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for name in created_media {
+        let bytes = media.get(name).ok_or("Media mancante")?;
+        let target = media_dir.join(name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if fs::read(&target)? != *bytes {
+            return Err("Copia media nel pool non valida".into());
+        }
+    }
+    Ok(())
 }
 
 fn read_catalog(catalog: &Path) -> Result<CatalogState, Box<dyn std::error::Error>> {
@@ -1060,7 +1315,18 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
         for (id, guide) in &state.guides {
             if !identity(id) || guide.versions.is_empty() || !guide.versions.contains(&guide.current) || !nonempty(&guide.title) || !guide.tags.iter().all(|tag| nonempty(tag)) || guide.references.iter().any(|r| !identity(r)) { return Err("Stato della guida non valido".into()); }
             let dir = catalog.join("guides").join(id);
-            only_entries(&dir, &["index.html", "versions"])?;
+            let media_dir = dir.join("media");
+            let has_media_dir = match fs::symlink_metadata(&media_dir) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if has_media_dir {
+                only_entries(&dir, &["index.html", "versions", "media"])?;
+                validate_media_directory(&media_dir)?;
+            } else {
+                only_entries(&dir, &["index.html", "versions"])?;
+            }
             if transitioning != Some(id.as_str()) && read_source(&dir.join("index.html"), 4096)? != guide_pointer(guide).as_bytes() { return Err("Destinazione stabile incoerente".into()); }
             let versions: Vec<_> = guide.versions.iter().map(String::as_str).collect();
             if versions.iter().any(|v| !identity(v)) || versions.iter().collect::<HashSet<_>>().len() != versions.len() { return Err("Versioni non valide".into()); }
@@ -1078,20 +1344,24 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
                         && fs::read_dir(&revision)?.next().is_none() { continue; }
                 }
                 let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
-                if manifest["schema_version"] != 1 || manifest["guide_id"] != id.as_str() || !manifest["revision"].is_u64() { return Err("Manifest non valido".into()); }
-                let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
-                let names: Vec<_> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
-                if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") { return Err("File del manifest non validi".into()); }
-                let media: Vec<_> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
-                if version == &guide.current {
-                    only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
-                    only_entries(&revision.join("risorse"), &media)?;
+                let expected_refs = (version == &guide.current).then_some(guide.references.as_slice());
+                let parsed = parse_manifest(&manifest, id, expected_refs)?;
+                if parsed.schema_version == 1 {
+                    let media: Vec<_> = parsed.files.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
+                    if version == &guide.current {
+                        only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+                        only_entries(&revision.join("risorse"), &media)?;
+                    } else {
+                        known_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+                        let resources = revision.join("risorse");
+                        if fs::symlink_metadata(&resources).is_ok() { known_entries(&resources, &media)?; }
+                    }
+                } else if version == &guide.current {
+                    only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json"])?;
                 } else {
-                    known_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
-                    let resources = revision.join("risorse");
-                    if fs::symlink_metadata(&resources).is_ok() { known_entries(&resources, &media)?; }
+                    known_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json"])?;
                 }
-                for name in &names {
+                for name in &parsed.files {
                     let path = revision.join(name);
                     if version != &guide.current && fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
                     if !fs::File::open(path)?.metadata()?.is_file() {
@@ -1099,15 +1369,20 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
                     }
                 }
                 if version == &guide.current {
-                    if manifest["references"] != serde_json::json!(guide.references) { return Err("Riferimenti incoerenti".into()); }
-                    validate_current_artifacts(&revision, &names)?;
+                    validate_current_artifacts(&revision, &parsed.files)?;
+                    if parsed.schema_version == 2 && !parsed.media.is_empty() {
+                        checked_existing(&media_dir)?;
+                        for pool_name in &parsed.media {
+                            validate_pool_media_file(&media_dir, pool_name)?;
+                        }
+                    }
                 }
             }
         }
         Ok(())
 }
 
-fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String, Vec<u8>>, references: Vec<String>, existing: bool, state: &mut CatalogState) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublication, references: Vec<String>, existing: bool, state: &mut CatalogState) -> Result<PathBuf, Box<dyn std::error::Error>> {
     for target in &references {
         if !state.guides.get(target).is_some_and(|guide| !guide.withdrawn) { return Err(format!("Guida destinazione non pubblicata: {target}").into()); }
     }
@@ -1126,6 +1401,23 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
     fs::write(staging.path().join("catalog-state.json"), &state_bytes)?;
     let guide = catalog.join("guides").join(&p.id);
     let new_guide = !guide.exists();
+    let media_dir = guide.join("media");
+    let mut created_media = Vec::new();
+    for (pool_name, bytes) in &prepared.media {
+        let target = media_dir.join(pool_name);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                let actual = read_source(&target, 64 * 1024 * 1024)?;
+                if actual != *bytes {
+                    return Err("File media nel pool corrotto o incoerente".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                created_media.push(pool_name.clone());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     let stable = guide.join("index.html");
     let previous_pointer = if new_guide { None } else { Some(fs::read(&stable)?) };
     let previous_index = if existing { Some(fs::read(catalog.join("index.html"))?) } else { None };
@@ -1143,8 +1435,10 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
         catalog: catalog.to_path_buf(), guide: p.id.clone(), version: version.clone(),
         old: updates.iter().map(|(_, _, old)| old.clone()).collect(),
         new: updates.iter().map(|(_, new, _)| new.clone()).collect(),
-        artifacts: artifacts.clone(),
+        artifacts: prepared.artifacts.clone(),
         withdrawal: false,
+        media: prepared.media.keys().cloned().collect(),
+        created_media: created_media.clone(),
     };
     let journal = write_operation(&record)?;
     if !existing {
@@ -1167,9 +1461,14 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
         fs::create_dir(&guide)?;
         fs::create_dir(guide.join("versions"))?;
     }
+    if let Err(error) = write_pool_media(&media_dir, &prepared.media, &created_media) {
+        discard_revision(&revision_dir, &guide, new_guide, &created_media)?;
+        recover_inner(&catalog)?;
+        return Err(error);
+    }
     fs::create_dir(&revision_dir)?;
-    if let Err(error) = copy_artifacts(&revision_dir, &artifacts) {
-        discard_revision(&revision_dir, &guide, new_guide)?;
+    if let Err(error) = copy_artifacts(&revision_dir, &prepared.artifacts, false) {
+        discard_revision(&revision_dir, &guide, new_guide, &created_media)?;
         recover_inner(&catalog)?;
         return Err(error);
     }
@@ -1177,7 +1476,7 @@ fn publish_catalog_state(catalog: &Path, p: Project, artifacts: BTreeMap<String,
     let result = apply_controls(&updates, &mut applied);
     if let Err(error) = result {
         rollback_controls(&updates, applied)?;
-        discard_revision(&revision_dir, &guide, new_guide)?;
+        discard_revision(&revision_dir, &guide, new_guide, &created_media)?;
         recover_inner(&catalog)?;
         return Err(error);
     }
@@ -1277,6 +1576,8 @@ fn withdraw_catalog(catalog: &Path, id: &str) -> Result<(), Box<dyn std::error::
         new: updates.iter().map(|(_, new, _)| new.clone()).collect(),
         artifacts: BTreeMap::new(),
         withdrawal: true,
+        media: Vec::new(),
+        created_media: Vec::new(),
     };
     let journal = write_operation(&record)?;
     let mut applied = 0;
@@ -1300,6 +1601,10 @@ struct Operation {
     artifacts: BTreeMap<String, Vec<u8>>,
     #[serde(default, skip_serializing_if = "is_false")]
     withdrawal: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    media: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    created_media: Vec<String>,
 }
 
 fn local_state_path(target: &Path, extension: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -1444,6 +1749,11 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if !valid_files || ["index.html", "reader.css", "reader.js", "manifest.json"].iter().any(|required| !operation.artifacts.contains_key(*required)) {
         return Err("File locali non validi".into());
     }
+    if operation.media.iter().any(|name| !valid_pool_media_name(name))
+        || operation.created_media.iter().any(|name| !valid_pool_media_name(name) || !operation.media.contains(name))
+    {
+        return Err("Media locali non validi".into());
+    }
     let ordinal = before_version_count(&operation.old[2], &operation.guide)?.checked_add(1).ok_or("Numero versione oltre limite")?;
     let (revision_number, suffix) = operation.version.strip_prefix('r').and_then(|v| v.split_once("-v")).ok_or("Nome versione non valido")?;
     if revision_number.parse::<u32>().ok().filter(|n| *n > 0).is_none() || suffix != ordinal.to_string() {
@@ -1453,7 +1763,12 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for (i, path) in controls.iter().enumerate() {
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
-    let complete = operation.artifacts.iter().all(|(name, bytes)| read_source(&revision.join(name), 64 * 1024 * 1024).is_ok_and(|actual| actual == *bytes));
+    let media_dir = base.join("media");
+    let complete = operation.artifacts.iter().all(|(name, bytes)| read_source(&revision.join(name), 64 * 1024 * 1024).is_ok_and(|actual| actual == *bytes))
+        && operation.media.iter().all(|name| {
+            let expected_hash = name.split('.').next().unwrap_or("");
+            read_source(&media_dir.join(name), 64 * 1024 * 1024).is_ok_and(|actual| sha256_hex(&actual) == expected_hash)
+        });
     if !complete {
         let state: CatalogState = serde_json::from_slice(&operation.new[2])?;
         let guide = state.guides.get(&operation.guide).ok_or("Guida non presente")?;
@@ -1511,6 +1826,19 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             if fs::symlink_metadata(&resources).is_ok() { fs::remove_dir(resources)?; }
             fs::remove_dir(&revision)?;
         }
+        if !operation.created_media.is_empty() && fs::symlink_metadata(&media_dir).is_ok() {
+            checked_existing(&media_dir)?;
+            for name in &operation.created_media {
+                let path = media_dir.join(name);
+                if fs::symlink_metadata(&path).is_ok() {
+                    checked_existing(&path)?;
+                    fs::remove_file(path)?;
+                }
+            }
+            if fs::read_dir(&media_dir)?.next().is_none() {
+                fs::remove_dir(&media_dir)?;
+            }
+        }
         if before.guides.get(&operation.guide).is_none() && fs::symlink_metadata(&base).is_ok() {
             checked_existing(&base)?;
             if fs::symlink_metadata(base.join("versions")).is_ok() { fs::remove_dir(base.join("versions"))?; }
@@ -1551,21 +1879,33 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     checked_existing(&catalog)?;
     checked_existing(&revision)?;
     let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
-    if manifest["schema_version"] != 1 || manifest["guide_id"] != operation.guide || !manifest["revision"].is_u64() {
-        return Err("Versione da recuperare non riconosciuta".into());
-    }
-    let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
-    let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
-    if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
-        || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css")
-        || operation.artifacts.len() != names.len() + 1 || names.iter().any(|name| !operation.artifacts.contains_key(*name)) {
+    let parsed = parse_manifest(&manifest, &operation.guide, None)?;
+    if operation.artifacts.len() != parsed.files.len() + 1 || parsed.files.iter().any(|name| !operation.artifacts.contains_key(*name)) {
         return Err("Manifest non valido".into());
     }
-    only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
-    let media: Vec<_> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
-    only_entries(&revision.join("risorse"), &media)?;
-    validate_current_artifacts(&revision, &names)?;
-    for name in &names { checked_existing(&revision.join(name))?; }
+    if parsed.schema_version == 1 {
+        if !operation.media.is_empty() || !operation.created_media.is_empty() {
+            return Err("Manifest non valido".into());
+        }
+        only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+        let media: Vec<_> = parsed.files.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
+        only_entries(&revision.join("risorse"), &media)?;
+        validate_current_artifacts(&revision, &parsed.files)?;
+    } else {
+        let op_media: Vec<&str> = operation.media.iter().map(String::as_str).collect();
+        if parsed.media != op_media {
+            return Err("Manifest non valido".into());
+        }
+        only_entries(&revision, &["index.html", "reader.css", "reader.js", "manifest.json"])?;
+        validate_current_artifacts(&revision, &parsed.files)?;
+        if !parsed.media.is_empty() {
+            checked_existing(&media_dir)?;
+            for pool_name in &parsed.media {
+                validate_pool_media_file(&media_dir, pool_name)?;
+            }
+        }
+    }
+    for name in &parsed.files { checked_existing(&revision.join(name))?; }
     let state: CatalogState = serde_json::from_slice(&operation.new[2])?;
     let guide = state.guides.get(&operation.guide).ok_or("Guida non presente")?;
     if state.schema_version != 1 || guide.withdrawn || guide.current != operation.version
@@ -1672,20 +2012,23 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
     checked_existing(&versions)?;
     let current_dir = versions.join(&guide.current);
     let current_manifest: serde_json::Value = serde_json::from_slice(&read_source(&current_dir.join("manifest.json"), 1024 * 1024)?)?;
-    if current_manifest["schema_version"] != 1 || current_manifest["guide_id"] != guide_id
-        || !current_manifest["revision"].is_u64() || current_manifest["references"] != serde_json::json!(guide.references) {
-        return Err("Versione corrente non valida".into());
+    let current_parsed = parse_manifest(&current_manifest, guide_id, Some(&guide.references))?;
+    if current_parsed.schema_version == 1 {
+        only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
+        let media: Vec<_> = current_parsed.files.iter().filter_map(|name| name.strip_prefix("risorse/")).collect();
+        only_entries(&current_dir.join("risorse"), &media)?;
+        validate_current_artifacts(&current_dir, &current_parsed.files)?;
+    } else {
+        only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json"])?;
+        validate_current_artifacts(&current_dir, &current_parsed.files)?;
+        if !current_parsed.media.is_empty() {
+            let media_dir = base.join("media");
+            checked_existing(&media_dir)?;
+            for pool_name in &current_parsed.media {
+                validate_pool_media_file(&media_dir, pool_name)?;
+            }
+        }
     }
-    let files = current_manifest["files"].as_array().ok_or("Manifest corrente incompleto")?;
-    let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
-    if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
-        || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") {
-        return Err("File correnti non validi".into());
-    }
-    only_entries(&current_dir, &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"])?;
-    let media: Vec<_> = names.iter().filter_map(|name| name.strip_prefix("risorse/")).collect();
-    only_entries(&current_dir.join("risorse"), &media)?;
-    validate_current_artifacts(&current_dir, &names)?;
     let previous = guide.versions.clone();
     let current = guide.current.clone();
     for version in &previous {
@@ -1705,24 +2048,20 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
             continue;
         }
         let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
-        if manifest["schema_version"] != 1 || manifest["guide_id"] != guide_id || !manifest["revision"].is_u64() {
-            return Err("Manifest precedente non riconosciuto".into());
-        }
-        let files = manifest["files"].as_array().ok_or("Manifest incompleto")?;
-        let names: Vec<&str> = files.iter().map(|f| f.as_str().ok_or("Nome file non valido")).collect::<Result<_, _>>()?;
-        if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4"))
-            || !names.contains(&"index.html") || !names.contains(&"reader.js") || !names.contains(&"reader.css") {
-            return Err("File del manifest non validi".into());
-        }
-        let media: Vec<&str> = names.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
-        let allowed = ["index.html", "reader.css", "reader.js", "manifest.json", "risorse"];
+        let parsed = parse_manifest(&manifest, guide_id, None)?;
+        let allowed: &[&str] = if parsed.schema_version == 1 {
+            &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"]
+        } else {
+            &["index.html", "reader.css", "reader.js", "manifest.json"]
+        };
         for entry in fs::read_dir(&revision)? {
             let entry = entry?;
             if !allowed.iter().any(|name| entry.file_name() == *name) { return Err("File estraneo nella versione".into()); }
             checked_existing(&entry.path())?;
         }
         let resources = revision.join("risorse");
-        if fs::symlink_metadata(&resources).is_ok() {
+        if parsed.schema_version == 1 && fs::symlink_metadata(&resources).is_ok() {
+            let media: Vec<&str> = parsed.files.iter().filter_map(|n| n.strip_prefix("risorse/")).collect();
             checked_existing(&resources)?;
             for entry in fs::read_dir(&resources)? {
                 let entry = entry?;
@@ -1730,7 +2069,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
                 checked_existing(&entry.path())?;
             }
         }
-        for name in &names {
+        for name in &parsed.files {
             let path = revision.join(name);
             if fs::symlink_metadata(&path).is_ok() {
                 checked_existing(&path)?;
@@ -1741,7 +2080,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
                 }
             }
         }
-        if fs::symlink_metadata(&resources).is_ok() { remove_publication_directory(&resources)?; }
+        if parsed.schema_version == 1 && fs::symlink_metadata(&resources).is_ok() { remove_publication_directory(&resources)?; }
         remove_publication_file(&revision.join("manifest.json"))?;
         remove_publication_directory(&revision)?;
         state.guides.get_mut(guide_id).unwrap().versions.retain(|v| v != version);
@@ -1797,14 +2136,32 @@ fn remove_publication_directory(path: &Path) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
-fn discard_revision(revision: &Path, guide: &Path, new_guide: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn discard_revision(revision: &Path, guide: &Path, new_guide: bool, created_media: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if revision.exists() {
         checked_existing(revision)?;
         fs::remove_dir_all(revision)?;
     }
+    let media_dir = guide.join("media");
+    if !created_media.is_empty() && fs::symlink_metadata(&media_dir).is_ok() {
+        checked_existing(&media_dir)?;
+        for name in created_media {
+            let path = media_dir.join(name);
+            if fs::symlink_metadata(&path).is_ok() {
+                checked_existing(&path)?;
+                fs::remove_file(path)?;
+            }
+        }
+        if fs::read_dir(&media_dir)?.next().is_none() {
+            fs::remove_dir(&media_dir)?;
+        }
+    }
     if new_guide {
-        fs::remove_dir(guide.join("versions"))?;
-        fs::remove_dir(guide)?;
+        if fs::symlink_metadata(guide.join("versions")).is_ok() {
+            fs::remove_dir(guide.join("versions"))?;
+        }
+        if fs::symlink_metadata(guide).is_ok() {
+            fs::remove_dir(guide)?;
+        }
     }
     Ok(())
 }

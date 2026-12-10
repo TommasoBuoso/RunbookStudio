@@ -170,9 +170,9 @@ fn failed_real_replacement_and_version_choice_preserve_resources_and_previous_pu
     );
     assert_eq!(fs::read(source.join("risorse/esempio.mp4")).unwrap(), video);
     assert_eq!(fs::read(publication.join("index.html")).unwrap(), published);
-    support::assert_sample_pixels(&fs::read(publication.join("risorse/immagine-0-1.png")).unwrap());
+    support::assert_sample_pixels(&fs::read(&support::published_img_paths(&publication)[0]).unwrap());
     assert_eq!(
-        fs::read(publication.join("risorse/esempio.mp4")).unwrap(),
+        fs::read(&support::published_video_paths(&publication)[0]).unwrap(),
         video
     );
     let record: serde_json::Value =

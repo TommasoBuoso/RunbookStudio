@@ -33,7 +33,8 @@ fn synthetic_aac_survives_import_trim_reopen_and_publication() {
     assert!(status.published, "{:?}", status.error);
     let version = root.path().join("pubblicato/catalogo/guides").join(&opened.project().id)
         .join(format!("versions/r{}-v1", reopened.project().revision));
-    let published = runbook_recorder::inspect(&version.join(path)).unwrap();
+    let published_video = crate::support::published_video_paths(&version)[0].clone();
+    let published = runbook_recorder::inspect(&published_video).unwrap();
     assert_eq!(published.audio_codec.as_deref(), Some("AAC"));
     assert!(published.duration_ms.abs_diff(1000) <= 100);
 }
@@ -473,14 +474,13 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
         .join(format!("versions/r{}-v2", reopened.project().revision));
-    let published = fs::read(publication.join(path)).unwrap();
+    let published_videos = crate::support::published_video_paths(&publication);
+    assert_eq!(published_videos.len(), 1);
+    let published = fs::read(&published_videos[0]).unwrap();
     assert_eq!(published, fs::read(source.join(path)).unwrap());
     assert!(!publication.join(original).exists());
     assert!(!publication.join(full).exists());
-    assert_eq!(
-        fs::read_dir(publication.join("risorse")).unwrap().count(),
-        1
-    );
+    assert!(!publication.join("risorse").exists());
     assert!(
         fs::read_to_string(publication.join("index.html"))
             .unwrap()
@@ -539,5 +539,5 @@ fn author_trims_from_retained_original_publishes_only_selection_and_can_undo_and
     );
     assert!(reopened.video_source(restored).is_ok());
     reopened.trim_video(&step, 0, 0, *duration).unwrap();
-    assert_eq!(fs::read(publication.join(path)).unwrap(), published);
+    assert_eq!(fs::read(&published_videos[0]).unwrap(), published);
 }

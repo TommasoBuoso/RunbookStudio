@@ -188,8 +188,11 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         .path()
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
-        .join("versions/r3-v1/risorse/immagine-0-0.png");
-    assert_eq!(fs::read(&publication).unwrap(), bytes);
+        .join("versions/r3-v1");
+    assert_eq!(
+        fs::read(&crate::support::published_img_paths(&publication)[0]).unwrap(),
+        bytes
+    );
     let mut deleted = serde_json::to_value(opened.project()).unwrap();
     deleted["steps"][0]["blocks"][0]["edit"]["objects"] = serde_json::json!([]);
     deleted["steps"][0]["blocks"][0]["edit"]["layer"] = serde_json::Value::Null;
@@ -209,8 +212,11 @@ fn stale_objects_cannot_be_saved_previewed_or_published_and_regenerated_pixels_s
         .path()
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
-        .join("versions/r4-v2/risorse/immagine-0-0.png");
-    assert_eq!(decoded(&fs::read(cleared).unwrap()).3, [0, 0, 255, 0, 0, 255]);
+        .join("versions/r4-v2");
+    assert_eq!(
+        decoded(&fs::read(&crate::support::published_img_paths(&cleared)[0]).unwrap()).3,
+        [0, 0, 255, 0, 0, 255]
+    );
 }
 
 #[test]
@@ -398,7 +404,8 @@ fn publication_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
         .join("guides")
         .join(&opened.project().id)
         .join("versions/r2-v1");
-    let before = fs::read(published.join("risorse/immagine-0-0.png")).unwrap();
+    let published_img = crate::support::published_img_paths(&published)[0].clone();
+    let before = fs::read(&published_img).unwrap();
     assert_eq!(decoded(&before).3, vec![0, 0, 0, 0, 0, 255]);
     opened.preserve_local(opened.project().clone()).unwrap();
     fs::remove_file(source.join(&path)).unwrap();
@@ -430,7 +437,7 @@ fn publication_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
     );
     assert_eq!(opened.preview_image(restored, Some(edit)).unwrap(), expected_preview);
     assert_eq!(
-        fs::read(published.join("risorse/immagine-0-0.png")).unwrap(),
+        fs::read(&published_img).unwrap(),
         before
     );
     for _ in 0..6 {
@@ -445,7 +452,7 @@ fn publication_binds_every_raw_input_and_recovery_remaps_all_private_inputs() {
         Block::Image { .. }
     ));
     assert_eq!(
-        fs::read(published.join("risorse/immagine-0-0.png")).unwrap(),
+        fs::read(&published_img).unwrap(),
         before
     );
 }
@@ -521,12 +528,14 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
         .join("pubblicato/catalogo/guides")
         .join(&opened.project().id)
         .join("versions/r2-v1");
+    let imgs = crate::support::published_img_paths(&publication);
+    assert_eq!(imgs.len(), 4);
     assert_eq!(
-        fs::read(publication.join("risorse/immagine-0-0.png")).unwrap(),
+        fs::read(&imgs[0]).unwrap(),
         composed
     );
     assert_eq!(
-        decoded(&fs::read(publication.join("risorse/immagine-0-1.png")).unwrap()),
+        decoded(&fs::read(&imgs[1]).unwrap()),
         (
             3,
             2,
@@ -535,15 +544,15 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
         )
     );
     assert_eq!(
-        fs::read_dir(publication.join("risorse")).unwrap().count(),
+        fs::read_dir(root.path().join("pubblicato/catalogo/guides").join(&opened.project().id).join("media")).unwrap().count(),
         4
     );
     assert_eq!(
-        decoded(&fs::read(publication.join("risorse/immagine-0-2.png")).unwrap()).3,
+        decoded(&fs::read(&imgs[2]).unwrap()).3,
         [255, 255, 255, 255, 0, 255, 255, 127, 127, 255, 255, 255, 255, 255, 255, 255, 255, 255]
     );
     assert_eq!(
-        decoded(&fs::read(publication.join("risorse/immagine-0-3.png")).unwrap()).3,
+        decoded(&fs::read(&imgs[3]).unwrap()).3,
         [255, 127, 127]
     );
     fn inspect(path: &std::path::Path) {

@@ -550,7 +550,6 @@ fn cleanup_rejects_junctions_and_preserves_foreign_files() {
     fs::create_dir(&foreign).unwrap();
     fs::write(foreign.join("private.txt"), "do not delete").unwrap();
     let resources = prior.join("risorse");
-    fs::remove_dir(&resources).unwrap();
     let output = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(resources.to_str().unwrap().replace('/', "\\"))
@@ -607,7 +606,8 @@ fn shipped_samples_publish_as_a_complete_catalog_without_source_changes() {
     assert!(html.contains("offline-sample/index.html"));
     assert!(!html.contains("type=\"checkbox\""));
     assert!(!html.contains("Risultato atteso"));
-    assert!(current_guide(&catalog, "offline-sample").parent().unwrap().join("risorse/esempio.mp4").is_file());
+    let sample_version = current_guide(&catalog, "offline-sample");
+    assert!(crate::support::published_video_paths(sample_version.parent().unwrap())[0].is_file());
     assert_eq!(snapshot(&fixtures), before);
 }
 

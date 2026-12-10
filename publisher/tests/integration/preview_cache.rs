@@ -114,13 +114,12 @@ fn unmodified_image_preview_uses_fast_png_passthrough_while_publication_reencode
 
     let status = opened.publish().unwrap();
     assert!(status.published, "{:?}", status.error);
-    let published_png = fs::read(
-        root.path()
-            .join("pubblicato/catalogo/guides")
-            .join(&opened.project().id)
-            .join("versions/r2-v1/risorse/immagine-0-0.png"),
-    )
-    .unwrap();
+    let version_dir = root
+        .path()
+        .join("pubblicato/catalogo/guides")
+        .join(&opened.project().id)
+        .join("versions/r2-v1");
+    let published_png = fs::read(&crate::support::published_img_paths(&version_dir)[0]).unwrap();
     assert_ne!(published_png, rgba_png);
     let mut reader = png::Decoder::new(std::io::Cursor::new(&published_png))
         .read_info()

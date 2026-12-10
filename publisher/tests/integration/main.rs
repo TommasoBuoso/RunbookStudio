@@ -9,6 +9,7 @@ mod catalog;
 mod cloud_paths;
 mod image_edits;
 mod images;
+mod media_dedup;
 mod paths;
 mod preview_cache;
 #[cfg(windows)]

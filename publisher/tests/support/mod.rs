@@ -21,3 +21,21 @@ pub fn assert_sample_pixels(bytes: &[u8]) {
         &expected[..expected_frame.buffer_size()]
     );
 }
+
+#[allow(dead_code)]
+pub fn published_img_paths(version_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let html = std::fs::read_to_string(version_dir.join("index.html")).unwrap();
+    html.split("<img src=\"")
+        .skip(1)
+        .map(|part| version_dir.join(part.split('"').next().unwrap()))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub fn published_video_paths(version_dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let html = std::fs::read_to_string(version_dir.join("index.html")).unwrap();
+    html.split("<video controls preload=\"metadata\" src=\"")
+        .skip(1)
+        .map(|part| version_dir.join(part.split('"').next().unwrap()))
+        .collect()
+}
