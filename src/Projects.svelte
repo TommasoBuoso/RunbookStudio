@@ -1749,7 +1749,7 @@
   .media-trigger span { display: block; font-weight: bold; }
   .media-trigger:focus-visible { outline: 2px solid #176599; }
   .block-controls, .media-controls { display: none; }
-  .block-controls { position: absolute; top: 0; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
+  .block-controls { position: absolute; bottom: 100%; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
   .media-controls { position: absolute; top: 100%; left: 0; right: 0; z-index: 6; background: var(--surface); border: 1px solid #777; padding: .5rem; box-shadow: 0 3px 10px #0003; }
   .writing-surface article:not(:focus-within):not(.image-editing) :is(button:not(.media-trigger):not(.choice-add-empty), [role='status']) { display: none; }
   article:focus-within > .block-controls { display: flex; align-items: center; }

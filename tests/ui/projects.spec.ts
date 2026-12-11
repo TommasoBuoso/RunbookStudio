@@ -3694,3 +3694,66 @@ test('publication blockers are listed individually and cleared on edit', async (
   await page.getByLabel('Titolo passaggio', { exact: true }).fill('Prerequisiti aggiornati');
   await expect(problems).toHaveCount(0);
 });
+
+test('existing table tools anchor to the table and support adding and deleting rows and columns before and after', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Tabella esistente');
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.fill('Riga introduttiva 1\n\nRiga introduttiva 2\n\nRiga introduttiva 3\n\nRiga introduttiva 4');
+  await moveCaret(editor, 'ControlOrMeta+End');
+  await editor.press('Enter');
+  await editor.pressSequentially('/table');
+  await editor.press('Enter');
+  await expect(editor.getByRole('table')).toHaveCount(1);
+  await editor.getByRole('columnheader').first().click();
+  await page.keyboard.type('Colonna A');
+  await editor.getByRole('cell').first().click();
+  await page.keyboard.type('Valore 1');
+
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await page.getByRole('button', { name: 'Tabella esistente', exact: true }).click();
+
+  const block = page.getByRole('group', { name: 'Blocco 1', exact: true });
+  const table = editor.getByRole('table');
+  await expect(table).toHaveCount(1);
+  await editor.getByRole('cell').first().click();
+
+  const tools = block.getByRole('group', { name: 'Formattazione Azione testuale 1', exact: true });
+  await expect(tools).toBeVisible();
+  const tableBox = (await table.boundingBox())!;
+  const toolsBox = (await tools.boundingBox())!;
+  expect(Math.abs(toolsBox.y + toolsBox.height - tableBox.y)).toBeLessThanOrEqual(4);
+
+  await tools.getByRole('button', { name: 'Riga sopra', exact: true }).click();
+  await expect(editor.getByRole('row')).toHaveCount(3);
+  await tools.getByRole('button', { name: 'Aggiungi riga', exact: true }).click();
+  await expect(editor.getByRole('row')).toHaveCount(4);
+  await tools.getByRole('button', { name: 'Colonna a sinistra', exact: true }).click();
+  await expect(editor.getByRole('row').first().locator('th, td')).toHaveCount(3);
+  await tools.getByRole('button', { name: 'Aggiungi colonna', exact: true }).click();
+  await expect(editor.getByRole('row').first().locator('th, td')).toHaveCount(4);
+  await tools.getByRole('button', { name: 'Elimina colonna', exact: true }).click();
+  await expect(editor.getByRole('row').first().locator('th, td')).toHaveCount(3);
+  await tools.getByRole('button', { name: 'Elimina riga', exact: true }).click();
+  await expect(editor.getByRole('row')).toHaveCount(3);
+});
+
+test('block controls do not overlap the first line of text when typing', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.fill('Testo abbastanza lungo da arrivare fino alla fine della prima riga del blocco di testo senza essere coperto dai controlli');
+  await editor.focus();
+
+  const block = page.getByRole('group', { name: 'Blocco 1', exact: true });
+  const controls = block.locator(':scope > .block-controls');
+  await expect(controls).toBeVisible();
+  await expect(block.getByRole('button', { name: 'Elimina blocco 1', exact: true })).toBeVisible();
+
+  const controlsBox = (await controls.boundingBox())!;
+  const firstParagraphBox = (await editor.locator('p').first().boundingBox())!;
+  expect(controlsBox.y + controlsBox.height).toBeLessThanOrEqual(firstParagraphBox.y + 1);
+});

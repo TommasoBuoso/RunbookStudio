@@ -26,7 +26,35 @@
   const menuId = `slash-${crypto.randomUUID()}`;
   let menuTop = $state(0);
   let menuLeft = $state(0);
+  let tableTop = $state(0);
+  let tableLeft = $state(0);
+  let tableNearTop = $state(false);
+  let toolsElement = $state<HTMLDivElement>();
   const actions = $derived(matchingActions(menu?.query ?? ''));
+
+  function activeTableElement(instance: Editor): HTMLTableElement | null {
+    const { $from: cursor } = instance.state.selection;
+    for (let depth = cursor.depth; depth > 0; depth -= 1) {
+      if (cursor.node(depth).type.name === 'table') {
+        const dom = instance.view.nodeDOM(cursor.before(depth));
+        if (dom instanceof HTMLTableElement) return dom;
+        if (dom instanceof Element) return dom.querySelector('table');
+      }
+    }
+    return null;
+  }
+
+  function updateTableTools() {
+    if (!editor || !element?.parentElement) return;
+    const table = activeTableElement(editor);
+    if (!table) return;
+    const bounds = element.parentElement.getBoundingClientRect();
+    const rect = table.getBoundingClientRect();
+    tableTop = rect.top - bounds.top;
+    tableLeft = Math.max(0, rect.left - bounds.left);
+    const toolsHeight = toolsElement?.offsetHeight ?? 96;
+    tableNearTop = tableTop < toolsHeight + 8;
+  }
 
   function selectionNodePath(instance: Editor): string | undefined {
     const { $from: cursor } = instance.state.selection;
@@ -180,7 +208,7 @@
           return false;
         },
       },
-      onTransaction: () => { transaction++; updateMenu(); },
+      onTransaction: () => { transaction++; updateMenu(); updateTableTools(); },
       onBlur: () => { menu = null; },
       onUpdate: ({ editor, transaction }) => {
         if (disabled) return;
@@ -228,12 +256,14 @@
     </div>
   {/if}
   {#if active('table')}
-  <div class="context-tools" role="group" aria-label={`Formattazione ${label}`}>
-    <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.addRowAfter().run()}>Aggiungi riga</button>
-    <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.addColumnAfter().run()}>Aggiungi colonna</button>
-    <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteRow().run()}>Elimina riga</button>
-    <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteColumn().run()}>Elimina colonna</button>
-    <button type="button" disabled={disabled || !active('table')} onclick={() => focused()?.deleteTable().run()}>Elimina tabella</button>
+  <div bind:this={toolsElement} class="context-tools" class:near-top={tableNearTop} style:top={`${tableTop}px`} style:left={`${tableLeft}px`} role="group" aria-label={`Formattazione ${label}`}>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addRowBefore().run()}>Riga sopra</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addRowAfter().run()}>Aggiungi riga</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addColumnBefore().run()}>Colonna a sinistra</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addColumnAfter().run()}>Aggiungi colonna</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.deleteRow().run()}>Elimina riga</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.deleteColumn().run()}>Elimina colonna</button>
+    <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.deleteTable().run()}>Elimina tabella</button>
   </div>
   {/if}
   {#if linkError}<p role="alert">{linkError}</p>{/if}
@@ -247,7 +277,9 @@
   .slash-menu { position: absolute; z-index: 5; max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; max-height: 18rem; overflow: auto; min-width: 12rem; }
   .slash-menu button { display: block; width: calc(100% - .3rem); text-align: left; }
   .slash-menu [aria-selected='true'] { background: var(--selection); }
-  .context-tools { display: none; position: absolute; left: 0; bottom: 100%; z-index: 6; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; padding: .15rem; }
+  .context-tools { display: none; position: absolute; z-index: 8; transform: translateY(-100%); max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; padding: .15rem; }
+  .context-tools button { font-size: .875rem; padding: .25rem .45rem; margin: .1rem; }
+  .context-tools.near-top { max-width: calc(100% - 10.5rem); }
   .rich-text:focus-within .context-tools { display: flex; flex-wrap: wrap; }
   :global(.rich-text .tiptap) { min-height: 2.5rem; padding: .1rem .6rem; border: 0; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; }
   :global(.rich-text .tiptap:focus-visible) { outline: 1px solid #176599; }
