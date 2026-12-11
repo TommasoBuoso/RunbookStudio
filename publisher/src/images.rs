@@ -18,6 +18,7 @@ pub enum ImageObjectKind {
     Arrow,
     Rectangle,
     Text,
+    Badge,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -44,6 +45,8 @@ pub struct ImageObject {
     pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,8 +110,12 @@ fn objects_safe(objects: &[ImageObject], width: u32, height: u32) -> bool {
                 ImageObjectKind::Text => o
                     .text
                     .as_ref()
-                    .is_some_and(|t| nonempty(t) && t.len() <= 4096),
-                _ => o.text.is_none(),
+                    .is_some_and(|t| nonempty(t) && t.len() <= 4096)
+                    && o.number.is_none(),
+                ImageObjectKind::Badge => {
+                    o.text.is_none() && o.number.is_some_and(|n| n > 0)
+                }
+                _ => o.text.is_none() && o.number.is_none(),
             }
     })
 }

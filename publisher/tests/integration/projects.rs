@@ -1342,6 +1342,7 @@ fn publication_status_reads_catalog_without_recomposing_media_while_publish_stil
         width: 1,
         height: 1,
         text: None,
+        number: None,
     }];
     let layer_path = opened
         .create_annotation_layer(&objects, &original_png)

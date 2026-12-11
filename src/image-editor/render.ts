@@ -120,6 +120,39 @@ function drawText(ctx: CanvasRenderingContext2D, item: ImageObject, style: Annot
   }
 }
 
+function drawBadge(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
+  const cx = item.x + item.width / 2;
+  const cy = item.y + item.height / 2;
+  const outerRadius = Math.max(1, Math.min(item.width, item.height) / 2);
+  const halo = Math.min(style.haloWidth, outerRadius * 0.25);
+  const radius = Math.max(1, outerRadius - halo);
+  const label = String(item.number ?? 1);
+
+  ctx.save();
+  ctx.shadowColor = style.shadowColor;
+  ctx.shadowBlur = style.shadowBlur;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+  ctx.fillStyle = style.haloColor;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerRadius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = style.strokeColor;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  const scale = label.length <= 1 ? 1.15 : label.length === 2 ? 0.92 : 0.72;
+  const fontSize = Math.max(8, Math.round(radius * scale));
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `700 ${fontSize}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, cy + fontSize * 0.04, radius * 1.75);
+}
+
 export function drawAnnotations(ctx: CanvasRenderingContext2D, width: number, height: number, objects: ImageObject[]) {
   ctx.clearRect(0, 0, width, height);
   const style = proportionalStyle(width, height);
@@ -130,6 +163,7 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, width: number, he
     ctx.clip();
     if (item.kind === 'rectangle') drawRectangle(ctx, item, style);
     else if (item.kind === 'text') drawText(ctx, item, style);
+    else if (item.kind === 'badge') drawBadge(ctx, item, style);
     else drawArrow(ctx, item, style);
     ctx.restore();
   }

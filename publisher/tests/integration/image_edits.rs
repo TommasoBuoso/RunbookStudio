@@ -599,3 +599,101 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
         Block::Editedimage { .. }
     ));
 }
+
+#[test]
+fn badge_annotations_roundtrip_bind_number_and_reject_invalid_payloads() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut opened = archive.create().unwrap();
+    let original = png(4, 2, &[0, 0, 255, 255].repeat(8));
+    let path = opened.import_image(&original).unwrap();
+    let mut p = editable_project(&opened, &path, "unused");
+    p["steps"][0]["blocks"][0]["edit"]["masks"] = serde_json::json!([]);
+    p["steps"][0]["blocks"][0]["edit"]["objects"] = serde_json::json!([
+        {"id":"badge-1","kind":"badge","number":1,"x":0,"y":0,"width":2,"height":2},
+        {"id":"badge-3","kind":"badge","number":3,"x":2,"y":0,"width":2,"height":2}
+    ]);
+    let raster = png(
+        4,
+        2,
+        &[
+            224, 32, 32, 255, 255, 255, 255, 255, 224, 32, 32, 255, 255, 255, 255, 255,
+            224, 32, 32, 255, 224, 32, 32, 255, 224, 32, 32, 255, 224, 32, 32, 255,
+        ],
+    );
+    bind_cache(&opened, &mut p, &raster);
+    opened.save(serde_json::from_value(p.clone()).unwrap()).unwrap();
+
+    opened = archive.open_project(&opened.project().id).unwrap();
+    let saved = serde_json::to_value(opened.project()).unwrap();
+    assert_eq!(
+        saved["steps"][0]["blocks"][0]["edit"]["objects"][0]["kind"],
+        "badge"
+    );
+    assert_eq!(
+        saved["steps"][0]["blocks"][0]["edit"]["objects"][0]["number"],
+        1
+    );
+    assert_eq!(
+        saved["steps"][0]["blocks"][0]["edit"]["objects"][1]["number"],
+        3
+    );
+
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } =
+        &opened.project().steps[0].blocks[0]
+    else {
+        panic!("missing edited image");
+    };
+    let preview = opened.preview_image(block_path, Some(block_edit)).unwrap();
+    assert_eq!(decoded(&preview).0, 4);
+    assert_eq!(decoded(&preview).1, 2);
+    assert_eq!(&decoded(&preview).3[0..6], &[224, 32, 32, 255, 255, 255]);
+    assert!(opened.publish().unwrap().published);
+
+    let mut stale_number = saved.clone();
+    stale_number["steps"][0]["blocks"][0]["edit"]["objects"][1]["number"] = 4.into();
+    let stale_project: runbook_publisher::Project = serde_json::from_value(stale_number).unwrap();
+    let Block::Editedimage { path: stale_path, edit: stale_edit, .. } =
+        &stale_project.steps[0].blocks[0]
+    else {
+        panic!("missing edited image");
+    };
+    assert!(opened
+        .preview_image(stale_path, Some(stale_edit))
+        .unwrap_err()
+        .contains("Riapplicare"));
+    assert!(opened
+        .save(stale_project)
+        .unwrap_err()
+        .contains("Riapplicare"));
+
+    for invalid_object in [
+        serde_json::json!({"id":"b0","kind":"badge","number":0,"x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"b-missing","kind":"badge","x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"b-text","kind":"badge","number":1,"text":"no","x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"b-dir","kind":"badge","number":1,"direction":"up","x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"b-oob","kind":"badge","number":1,"x":3,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"r-num","kind":"rectangle","number":1,"x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"a-num","kind":"arrow","number":1,"x":0,"y":0,"width":2,"height":2}),
+        serde_json::json!({"id":"t-num","kind":"text","text":"ok","number":1,"x":0,"y":0,"width":2,"height":2}),
+    ] {
+        if let Ok(objs) =
+            serde_json::from_value::<Vec<runbook_publisher::ImageObject>>(serde_json::json!([
+                invalid_object.clone()
+            ]))
+        {
+            assert!(
+                opened.create_annotation_layer(&objs, &raster).is_err(),
+                "create_annotation_layer accepted invalid object {invalid_object}"
+            );
+        }
+        let mut candidate = saved.clone();
+        candidate["steps"][0]["blocks"][0]["edit"]["objects"] = serde_json::json!([invalid_object]);
+        if let Ok(project) = serde_json::from_value::<runbook_publisher::Project>(candidate) {
+            assert!(
+                opened.save(project).is_err(),
+                "save accepted invalid object {invalid_object}"
+            );
+        }
+    }
+}

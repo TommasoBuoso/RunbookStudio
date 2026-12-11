@@ -40,6 +40,7 @@ fn text_only_edits_reuse_cached_images_and_share_cache_with_preview_image() {
         width: 1,
         height: 1,
         text: None,
+        number: None,
     }];
     let green_layer = opened
         .create_annotation_layer(&objects, &png(2, 1, &[0, 255, 0, 255, 0, 0, 0, 0]))
@@ -398,6 +399,7 @@ fn session_cache_reuses_media_across_project_switches_without_creating_disk_cach
         width: 1,
         height: 1,
         text: None,
+        number: None,
     }];
     let layer_a = opened_a
         .create_annotation_layer(&objects_a, &png(2, 1, &[0, 255, 0, 255, 0, 0, 0, 0]))
@@ -508,6 +510,7 @@ fn session_cache_invalidates_immediately_on_image_layer_crop_mask_and_video_chan
         width: 1,
         height: 1,
         text: None,
+        number: None,
     }];
     let layer_path = opened
         .create_annotation_layer(&objects, &png(2, 1, &[0, 255, 0, 255, 0, 0, 0, 0]))

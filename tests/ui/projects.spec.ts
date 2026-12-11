@@ -2416,6 +2416,107 @@ test('image objects, crop, and masks remain independently editable after apply, 
   expect(reopenedEdit.masks).toHaveLength(1);
 });
 
+test('numbered badge tool (N) places max+1 badges without renumbering on delete, drags clamped to bounds, and edits numbers inline', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Badge numerati');
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#e8eef5'; ctx.fillRect(0, 0, 400, 200);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await insert(page, 'capture', 0, false);
+  await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await blockAction(page, 'Modifica immagine 1');
+  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 400);
+
+  const clickCanvas = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.click(box.x + (x / 400) * box.width, box.y + (y / 200) * box.height);
+  };
+  const dblClickCanvas = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.dblclick(box.x + (x / 400) * box.width, box.y + (y / 200) * box.height);
+  };
+
+  await page.keyboard.press('n');
+  await expect(editor.getByRole('button', { name: 'Badge (N)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await clickCanvas(60, 60);
+  await clickCanvas(160, 60);
+  await clickCanvas(260, 60);
+
+  const renderedStats = await canvas.evaluate((el: HTMLCanvasElement) => {
+    const data = el.getContext('2d')!.getImageData(0, 0, 400, 200).data;
+    let redPixels = 0;
+    let whitePixels = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 200 && data[i] > 200 && data[i + 1] < 60 && data[i + 2] < 60) redPixels++;
+      if (data[i + 3] > 200 && data[i] > 240 && data[i + 1] > 240 && data[i + 2] > 240) whitePixels++;
+    }
+    return { redPixels, whitePixels };
+  });
+  expect(renderedStats.redPixels).toBeGreaterThan(200);
+  expect(renderedStats.whitePixels).toBeGreaterThan(50);
+
+  await clickCanvas(160, 60);
+  await page.keyboard.press('Delete');
+
+  await clickCanvas(340, 140);
+
+  await dragCanvas(page, canvas, 400, 200, 60, 60, -80, -80);
+
+  await dblClickCanvas(260, 60);
+  const badgeInput = editor.getByLabel('Numero badge', { exact: true });
+  await expect(badgeInput).toBeVisible();
+  await badgeInput.fill('0');
+  await badgeInput.press('Enter');
+  await expect(badgeInput).toBeVisible();
+  await expect(editor.getByTestId('badge-number-editor').getByRole('alert')).toBeVisible();
+
+  await badgeInput.fill('v');
+  await expect(editor.getByRole('button', { name: 'Badge (N)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await badgeInput.fill('9');
+  await badgeInput.press('Enter');
+  await expect(badgeInput).toHaveCount(0);
+
+  await clickCanvas(160, 140);
+
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const saved = await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const objects = await invoke('test_image_objects');
+    const edit = JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit;
+    return { objects, edit };
+  });
+  expect(saved.objects).toEqual(saved.edit.objects);
+  expect(saved.edit.objects.map((o: any) => ({ kind: o.kind, number: o.number }))).toEqual([
+    { kind: 'badge', number: 1 },
+    { kind: 'badge', number: 9 },
+    { kind: 'badge', number: 4 },
+    { kind: 'badge', number: 10 },
+  ]);
+  expect(saved.edit.objects[0].x).toBe(0);
+  expect(saved.edit.objects[0].y).toBe(0);
+  for (const obj of saved.edit.objects) {
+    expect(obj.x).toBeGreaterThanOrEqual(0);
+    expect(obj.y).toBeGreaterThanOrEqual(0);
+    expect(obj.x + obj.width).toBeLessThanOrEqual(400);
+    expect(obj.y + obj.height).toBeLessThanOrEqual(200);
+  }
+
+  await blockAction(page, 'Modifica immagine 1');
+  await expect(canvas).toHaveJSProperty('width', 400);
+  await editor.getByRole('button', { name: 'Annulla modifica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+});
+
 test('record from chosen block, pause resume finish automatically returns a player with trim undo and reopen', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
