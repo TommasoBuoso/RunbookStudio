@@ -1,5 +1,5 @@
 import type { ImageObject } from '../projects';
-import { LEGACY_ARROW_DIRECTIONS } from './arrows';
+import { LEGACY_ARROW_DIRECTIONS, isFreePointArrow } from './arrows';
 import { proportionalStyle, type AnnotationStyle } from './style';
 import { textMetrics, wrapTextLines } from './text';
 
@@ -49,7 +49,7 @@ function drawArrow(ctx: CanvasRenderingContext2D, item: ImageObject, style: Anno
   let startY: number;
   let endX: number;
   let endY: number;
-  if (item.from && item.to) {
+  if (isFreePointArrow(item)) {
     startX = item.from.x;
     startY = item.from.y;
     endX = item.to.x;
@@ -161,7 +161,7 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, width: number, he
   const style = proportionalStyle(width, height);
   for (const item of objects) {
     ctx.save();
-    if (!(item.kind === 'arrow' && item.from && item.to)) {
+    if (!isFreePointArrow(item)) {
       ctx.beginPath();
       ctx.rect(item.x, item.y, item.width, item.height);
       ctx.clip();

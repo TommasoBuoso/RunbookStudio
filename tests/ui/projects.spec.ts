@@ -2141,7 +2141,7 @@ test('image editor opens only manually, occupies near-fullscreen without numeric
 
   await page.getByRole('button', { name: 'Controlli immagine 1', exact: true }).click();
   await expect(dialog).toBeVisible();
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const dialogBox = (await dialog.boundingBox())!;
   const viewportSize = page.viewportSize()!;
   expect(dialogBox.width).toBeGreaterThan(viewportSize.width * 0.85);
@@ -2190,7 +2190,7 @@ test('image editor supports zoom, pan, continuous rectangle and mask drawing, ha
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   const stage = editor.getByRole('application', { name: 'Area di modifica immagine', exact: true });
   await expect(canvas).toHaveJSProperty('width', 400);
@@ -2331,7 +2331,7 @@ test('legacy arrows and existing text annotations render, persist identically on
   await page.getByRole('button', { name: 'Legacy oggetti', exact: true }).click();
 
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 200);
   const livePixels = await canvas.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0, 0, 200, 100).data));
@@ -2417,7 +2417,7 @@ test('arrow tool draws free-point arrows with independent handles, Shift 45/90 s
   await page.getByRole('button', { name: 'Frecce libere', exact: true }).click();
 
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 400);
 
@@ -2494,13 +2494,14 @@ test('image objects, crop, and masks remain independently editable after apply, 
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 200);
 
   await editor.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
   await dragCanvas(page, canvas, 200, 100, 20, 15, 90, 55);
   await editor.getByRole('button', { name: 'Ritaglia (C)', exact: true }).click();
+  await dragCanvas(page, canvas, 200, 100, 10, 10, 190, 90);
   await editor.getByRole('button', { name: 'Oscuramento (M)', exact: true }).click();
   await dragCanvas(page, canvas, 200, 100, 110, 20, 180, 70);
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
@@ -2540,7 +2541,7 @@ test('inline text tool supports click auto-expand, drag wrap width, multiline En
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 400);
 
@@ -2576,6 +2577,12 @@ test('inline text tool supports click auto-expand, drag wrap width, multiline En
 
   await clickAt(250, 30);
   await expect(inlineInput).toBeVisible();
+  await page.keyboard.type('Bozza annullata');
+  await page.keyboard.press('Escape');
+  await expect(inlineInput).toHaveCount(0);
+
+  await clickAt(250, 30);
+  await expect(inlineInput).toBeVisible();
   await page.keyboard.type('   ');
   await page.keyboard.press('Control+Enter');
   await expect(inlineInput).toHaveCount(0);
@@ -2592,7 +2599,17 @@ test('inline text tool supports click auto-expand, drag wrap width, multiline En
   await page.mouse.dblclick(canvasBox.x + (80 / 400) * canvasBox.width, canvasBox.y + (50 / 200) * canvasBox.height);
   await expect(inlineInput).toBeVisible();
   await expect(inlineInput).toHaveValue('vr cm test\nSeconda riga');
-  await page.keyboard.type(' ok');
+  const beforeReeditBox = (await inlineInput.boundingBox())!;
+  await page.keyboard.type(' annullata');
+  await page.keyboard.press('Escape');
+  await expect(inlineInput).toHaveCount(0);
+
+  await page.mouse.dblclick(canvasBox.x + (80 / 400) * canvasBox.width, canvasBox.y + (50 / 200) * canvasBox.height);
+  await expect(inlineInput).toBeVisible();
+  await expect(inlineInput).toHaveValue('vr cm test\nSeconda riga');
+  await page.keyboard.type(' ok estesa');
+  const reeditedBox = (await inlineInput.boundingBox())!;
+  expect(reeditedBox.width).toBeGreaterThan(beforeReeditBox.width);
   await page.keyboard.press('Control+Enter');
   await expect(inlineInput).toHaveCount(0);
 
@@ -2623,7 +2640,7 @@ test('inline text tool supports click auto-expand, drag wrap width, multiline En
     return { objects, pixels: Array.from(ctx.getImageData(0, 0, 400, 200).data) };
   });
   expect(captured.objects).toHaveLength(1);
-  expect(captured.objects[0]).toMatchObject({ kind: 'text', text: 'vr cm test\nSeconda riga ok' });
+  expect(captured.objects[0]).toMatchObject({ kind: 'text', text: 'vr cm test\nSeconda riga ok estesa' });
   expect(captured.objects[0].x).toBeGreaterThanOrEqual(0);
   expect(captured.objects[0].y).toBeGreaterThanOrEqual(0);
   expect(captured.objects[0].x + captured.objects[0].width).toBeLessThanOrEqual(400);
@@ -2649,7 +2666,7 @@ test('numbered badge tool (N) places max+1 badges without renumbering on delete,
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 400);
 
@@ -2750,7 +2767,7 @@ test('image editor undo/redo (Ctrl+Z/Y and toolbar) and Ctrl+D duplication cover
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const canvas = editor.locator('canvas');
   await expect(canvas).toHaveJSProperty('width', 400);
 
@@ -2758,6 +2775,14 @@ test('image editor undo/redo (Ctrl+Z/Y and toolbar) and Ctrl+D duplication cover
   const redoBtn = editor.getByRole('button', { name: 'Ripeti (Ctrl+Y)', exact: true });
   await expect(undoBtn).toBeDisabled();
   await expect(redoBtn).toBeDisabled();
+
+  await page.keyboard.press('c');
+  await expect(editor.getByRole('button', { name: 'Ritaglia (C)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(undoBtn).toBeDisabled();
+  await expect(editor.getByTestId('crop-frame')).toHaveCount(0);
+  await expect(editor.locator('[data-crop-handle="se"]')).toBeVisible();
+  await page.keyboard.press('v');
+  await expect(undoBtn).toBeDisabled();
 
   const clickCanvas = async (x: number, y: number) => {
     const box = (await canvas.boundingBox())!;
@@ -2841,7 +2866,17 @@ test('image editor undo/redo (Ctrl+Z/Y and toolbar) and Ctrl+D duplication cover
   await expect(editor.locator('footer')).toContainText('Oscuramenti: 2');
 
   await page.keyboard.press('c');
-  await dragCanvas(page, canvas, 400, 200, 10, 10, 390, 190);
+  const cropSe = editor.locator('[data-crop-handle="se"]');
+  const cropSeBox = (await cropSe.boundingBox())!;
+  const cropCanvasBox = (await canvas.boundingBox())!;
+  await page.mouse.move(cropSeBox.x + cropSeBox.width / 2, cropSeBox.y + cropSeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(cropCanvasBox.x + cropCanvasBox.width * 0.85, cropCanvasBox.y + cropCanvasBox.height * 0.85, { steps: 4 });
+  await page.mouse.up();
+  await expect(editor.getByTestId('crop-frame')).toBeVisible();
+  await page.keyboard.press('Control+z');
+  await expect(editor.getByTestId('crop-frame')).toHaveCount(0);
+  await page.keyboard.press('Control+y');
   await expect(editor.getByTestId('crop-frame')).toBeVisible();
   await editor.getByRole('button', { name: 'Rimuovi ritaglio', exact: true }).click();
   await expect(editor.getByTestId('crop-frame')).toHaveCount(0);

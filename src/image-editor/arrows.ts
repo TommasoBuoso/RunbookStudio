@@ -1,5 +1,5 @@
 import type { ImageArrowDirection, ImageObject, ImagePoint, ImageRect } from '../projects';
-import type { Point, Size, ViewportState } from './geometry';
+import { imageToViewport, type Point, type Size, type ViewportState } from './geometry';
 
 export type ArrowEndpoint = 'from' | 'to';
 
@@ -25,12 +25,8 @@ const SNAP_DIRS: readonly (readonly [number, number])[] = [
   [Math.SQRT1_2, -Math.SQRT1_2],
 ];
 
-export function isFreePointArrow(obj: ImageObject): boolean {
+export function isFreePointArrow(obj: ImageObject): obj is ImageObject & { from: ImagePoint; to: ImagePoint } {
   return obj.kind === 'arrow' && obj.from != null && obj.to != null;
-}
-
-export function isLegacyArrow(obj: ImageObject): boolean {
-  return obj.kind === 'arrow' && obj.from == null && obj.to == null;
 }
 
 export function clampPoint(point: Point, bounds: Size): ImagePoint {
@@ -114,17 +110,6 @@ export function arrowEndpoints(obj: ImageObject, bounds?: Size): { from: ImagePo
       : { from: { ...obj.from }, to: { ...obj.to } };
   }
   return legacyArrowEndpoints(obj, bounds);
-}
-
-export function convertLegacyArrow(obj: ImageObject, bounds: Size): ImageObject {
-  const { from, to } = arrowEndpoints(obj, bounds);
-  return {
-    id: obj.id,
-    kind: 'arrow',
-    from,
-    to,
-    ...arrowBounds(from, to, bounds),
-  };
 }
 
 export function createFreePointArrow(
@@ -218,8 +203,8 @@ export function hitTestArrowHandle(
   radiusPx = 10,
 ): ArrowEndpoint | null {
   const { from, to } = arrowEndpoints(obj);
-  const vpFrom = { x: viewport.offsetX + from.x * viewport.scale, y: viewport.offsetY + from.y * viewport.scale };
-  const vpTo = { x: viewport.offsetX + to.x * viewport.scale, y: viewport.offsetY + to.y * viewport.scale };
+  const vpFrom = imageToViewport(from, viewport);
+  const vpTo = imageToViewport(to, viewport);
   const dFrom = Math.hypot(pointInViewport.x - vpFrom.x, pointInViewport.y - vpFrom.y);
   const dTo = Math.hypot(pointInViewport.x - vpTo.x, pointInViewport.y - vpTo.y);
   if (dFrom <= radiusPx && dFrom <= dTo) return 'from';

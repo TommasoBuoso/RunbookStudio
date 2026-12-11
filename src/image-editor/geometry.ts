@@ -1,5 +1,6 @@
 import type { ImageObject, ImageRect } from '../projects';
 import { hitTestArrow } from './arrows';
+import { hitTestBadge } from './badges';
 
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
@@ -18,13 +19,7 @@ export function clampRect(rect: ImageRect, bounds: Size): ImageRect {
 }
 
 export function moveRect(rect: ImageRect, dx: number, dy: number, bounds: Size): ImageRect {
-  const maxW = Math.max(1, Math.floor(bounds.width));
-  const maxH = Math.max(1, Math.floor(bounds.height));
-  const width = Math.min(maxW, Math.max(1, Math.round(rect.width)));
-  const height = Math.min(maxH, Math.max(1, Math.round(rect.height)));
-  const x = Math.min(maxW - width, Math.max(0, Math.round(rect.x + dx)));
-  const y = Math.min(maxH - height, Math.max(0, Math.round(rect.y + dy)));
-  return { x, y, width, height };
+  return clampRect({ ...rect, x: rect.x + dx, y: rect.y + dy }, bounds);
 }
 
 export function resizeRect(rect: ImageRect, handle: HandleId, dx: number, dy: number, bounds: Size, minSize = 1): ImageRect {
@@ -183,8 +178,7 @@ export function hitTestScene(pointInImage: Point, objects: ImageObject[], masks:
       obj.kind === 'rectangle'
         ? hitTestRectBorder(pointInImage, obj, toleranceImagePx)
         : obj.kind === 'badge'
-          ? Math.hypot(pointInImage.x - (obj.x + obj.width / 2), pointInImage.y - (obj.y + obj.height / 2)) <=
-            Math.min(obj.width, obj.height) / 2 + toleranceImagePx
+          ? hitTestBadge(pointInImage, obj, toleranceImagePx)
         : obj.kind === 'arrow'
           ? hitTestArrow(pointInImage, obj, toleranceImagePx)
           : hitTestRect(pointInImage, obj, toleranceImagePx);

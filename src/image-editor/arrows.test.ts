@@ -4,12 +4,10 @@ import {
   arrowBounds,
   arrowEndpoints,
   clampPoint,
-  convertLegacyArrow,
   createFreePointArrow,
   hitTestArrow,
   hitTestArrowHandle,
   isFreePointArrow,
-  isLegacyArrow,
   legacyArrowEndpoints,
   moveArrow,
   moveArrowEndpoint,
@@ -48,7 +46,6 @@ describe('free-point arrow geometry', () => {
       height: 150,
     });
     expect(created && isFreePointArrow(created)).toBe(true);
-    expect(created && isLegacyArrow(created)).toBe(false);
     expect(createFreePointArrow('arr-tiny', { x: 50, y: 50 }, { x: 52, y: 51 }, bounds)).toBeNull();
   });
 
@@ -75,7 +72,7 @@ describe('free-point arrow geometry', () => {
       width: 80,
       height: 40,
     };
-    expect(isLegacyArrow(legacyRight)).toBe(true);
+    expect(isFreePointArrow(legacyRight)).toBe(false);
     expect(legacyArrowEndpoints(legacyRight)).toEqual({
       from: { x: 10, y: 40 },
       to: { x: 90, y: 40 },
@@ -93,11 +90,6 @@ describe('free-point arrow geometry', () => {
       from: { x: 10, y: 20 },
       to: { x: 90, y: 60 },
     });
-
-    const converted = convertLegacyArrow(legacyRight, bounds);
-    expect(converted.direction).toBeUndefined();
-    expect(converted.from).toEqual({ x: 10, y: 40 });
-    expect(converted.to).toEqual({ x: 90, y: 40 });
     expect(legacyRight.direction).toBe('right');
     expect(legacyRight.from).toBeUndefined();
   });

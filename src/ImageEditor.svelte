@@ -260,6 +260,14 @@
     if (refocusStage) stage?.focus();
   }
 
+  function cancelInlineText() {
+    if (!inlineText) return;
+    const editingId = inlineText.editingId;
+    inlineText = null;
+    selection = editingId ? { type: 'object', id: editingId } : null;
+    stage?.focus();
+  }
+
   function handleInlineTextKeyDown(event: KeyboardEvent) {
     event.stopPropagation();
     const mod = event.ctrlKey || event.metaKey;
@@ -270,7 +278,7 @@
     }
     if (event.key === 'Escape') {
       event.preventDefault();
-      commitInlineText(true);
+      cancelInlineText();
     }
   }
 
@@ -320,12 +328,15 @@
     if (editingBadge) commitBadgeEdit(true);
     if (inlineText) commitInlineText(false);
     tool = next;
-    if (next === 'crop' && !edit.crop && width > 0 && height > 0) {
-      edit.crop = { x: 0, y: 0, width, height };
-      recordHistory();
-    }
     if (next === 'crop') selection = null;
     stage?.focus();
+  }
+
+  function clearDrag() {
+    drag = null;
+    draftRect = null;
+    draftKind = null;
+    draftArrow = null;
   }
 
   async function startBadgeEdit(badge: ImageObject) {
@@ -457,10 +468,7 @@
           edit = structuredClone(history.present);
           selection = sanitizeSelection(selection, edit);
         }
-        drag = null;
-        draftRect = null;
-        draftKind = null;
-        draftArrow = null;
+        clearDrag();
       } else if (selection) {
         selection = null;
       } else if (tool !== 'select') {
@@ -528,16 +536,15 @@
 
     if (tool === 'crop') {
       stage.setPointerCapture(event.pointerId);
-      if (edit.crop) {
-        const handle = hitTestHandle(sp, edit.crop, viewport, 10);
-        if (handle) {
-          drag = { mode: 'resize-crop', pointerId: event.pointerId, handle, startImg: imgPt, origRect: { ...edit.crop } };
-          return;
-        }
-        if (hitTestRect(imgPt, edit.crop)) {
-          drag = { mode: 'move-crop', pointerId: event.pointerId, startImg: imgPt, origRect: { ...edit.crop } };
-          return;
-        }
+      const activeCrop = edit.crop ?? { x: 0, y: 0, width, height };
+      const handle = hitTestHandle(sp, activeCrop, viewport, 10);
+      if (handle) {
+        drag = { mode: 'resize-crop', pointerId: event.pointerId, handle, startImg: imgPt, origRect: { ...activeCrop } };
+        return;
+      }
+      if (edit.crop && hitTestRect(imgPt, edit.crop)) {
+        drag = { mode: 'move-crop', pointerId: event.pointerId, startImg: imgPt, origRect: { ...edit.crop } };
+        return;
       }
       drag = { mode: 'draw-crop', pointerId: event.pointerId, startImg: imgPt };
       return;
@@ -703,10 +710,7 @@
     } else if (drag.mode === 'draw' && drag.kind === 'text') {
       const startImg = drag.startImg;
       const dragged = draftRect;
-      drag = null;
-      draftRect = null;
-      draftKind = null;
-      draftArrow = null;
+      clearDrag();
       if (event.type === 'pointerup') {
         const sp = stagePointFromEvent(event);
         const imgPt = viewportToImage(sp, viewport);
@@ -737,10 +741,7 @@
       }
     }
     if (drag.mode !== 'pan') recordHistory();
-    drag = null;
-    draftRect = null;
-    draftKind = null;
-    draftArrow = null;
+    clearDrag();
   }
 
   function handleDoubleClick(event: MouseEvent) {
@@ -765,7 +766,7 @@
       editingId: item.id,
       anchor: { x: item.x, y: item.y },
       rect: { x: item.x, y: item.y, width: item.width, height: item.height },
-      fixedWidth: item.width,
+      fixedWidth: null,
       minHeight: currentTextMetrics.minHeight,
       text: item.text ?? '',
     });
@@ -896,7 +897,7 @@
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
 >
-  <section class="image-editor-workspace" aria-label="Oggetti immagine">
+  <section class="image-editor-workspace" aria-label="Annotazioni immagine">
     <header class="editor-toolbar">
       <div class="toolbar-group" role="toolbar" aria-label="Strumenti immagine">
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'select'} onclick={() => activateTool('select')}>Selezione (V)</button>
@@ -1009,16 +1010,17 @@
           style:width={`${cropBox.width}px`}
           style:height={`${cropBox.height}px`}
         ></div>
-        {#if tool === 'crop'}
-          {#each screenHandles(edit.crop) as handle (handle.id)}
-            <div
-              class="resize-handle crop-handle"
-              data-crop-handle={handle.id}
-              style:left={`${handle.left}px`}
-              style:top={`${handle.top}px`}
-            ></div>
-          {/each}
-        {/if}
+      {/if}
+      {#if width > 0 && height > 0 && tool === 'crop'}
+        {@const handleRect = edit.crop ?? { x: 0, y: 0, width, height }}
+        {#each screenHandles(handleRect) as handle (handle.id)}
+          <div
+            class="resize-handle crop-handle"
+            data-crop-handle={handle.id}
+            style:left={`${handle.left}px`}
+            style:top={`${handle.top}px`}
+          ></div>
+        {/each}
       {/if}
 
       {#if width > 0 && height > 0 && selectedArrowEndpoints && tool !== 'crop' && !inlineText}

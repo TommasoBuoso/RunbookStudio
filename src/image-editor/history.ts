@@ -122,7 +122,11 @@ export function sanitizeSelection(selection: Selection, edit: ImageEdit): Select
   return selection.index >= 0 && selection.index < edit.masks.length ? selection : null;
 }
 
-function offsetRectClamped(rect: ImageRect, offset: number, bounds: Size): ImageRect {
+function applyFirstMovedOffset<T>(
+  offset: number,
+  apply: (dx: number, dy: number) => T,
+  hasMoved: (candidate: T) => boolean,
+): T {
   const candidates: readonly (readonly [number, number])[] = [
     [offset, offset],
     [-offset, -offset],
@@ -130,31 +134,35 @@ function offsetRectClamped(rect: ImageRect, offset: number, bounds: Size): Image
     [offset, -offset],
   ];
   for (const [dx, dy] of candidates) {
-    const moved = moveRect(rect, dx, dy, bounds);
-    if (moved.x !== rect.x || moved.y !== rect.y) return moved;
+    const moved = apply(dx, dy);
+    if (hasMoved(moved)) return moved;
   }
-  return moveRect(rect, 0, 0, bounds);
+  return apply(0, 0);
+}
+
+function offsetRectClamped(rect: ImageRect, offset: number, bounds: Size): ImageRect {
+  return applyFirstMovedOffset(
+    offset,
+    (dx, dy) => moveRect(rect, dx, dy, bounds),
+    moved => moved.x !== rect.x || moved.y !== rect.y,
+  );
 }
 
 function offsetArrowClamped(obj: ImageObject, offset: number, bounds: Size): ImageObject {
   const orig = arrowEndpoints(obj, bounds);
-  const candidates: readonly (readonly [number, number])[] = [
-    [offset, offset],
-    [-offset, -offset],
-    [-offset, offset],
-    [offset, -offset],
-  ];
-  for (const [dx, dy] of candidates) {
-    const moved = moveArrow(obj, dx, dy, bounds);
-    if (
-      moved.from &&
-      moved.to &&
-      (moved.from.x !== orig.from.x || moved.from.y !== orig.from.y || moved.to.x !== orig.to.x || moved.to.y !== orig.to.y)
-    ) {
-      return moved;
-    }
-  }
-  return moveArrow(obj, 0, 0, bounds);
+  return applyFirstMovedOffset(
+    offset,
+    (dx, dy) => moveArrow(obj, dx, dy, bounds),
+    moved =>
+      Boolean(
+        moved.from &&
+          moved.to &&
+          (moved.from.x !== orig.from.x ||
+            moved.from.y !== orig.from.y ||
+            moved.to.x !== orig.to.x ||
+            moved.to.y !== orig.to.y),
+      ),
+  );
 }
 
 export function duplicateSelection(
