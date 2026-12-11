@@ -2,6 +2,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { ImageBlock, ImageEdit, ImageObject, ImageRect } from './projects';
+  import { badgeRectAt, hitTestBadge, isValidBadgeNumber, nextBadgeNumber, parseBadgeNumber } from './image-editor/badges';
   import {
     HANDLE_IDS,
     centerViewportAtScale,
@@ -62,6 +63,9 @@
   let processing = $state(false);
   let draftRect = $state<ImageRect | null>(null);
   let draftKind = $state<'rectangle' | 'text' | 'mask' | null>(null);
+  type BadgeEditState = { id: string; value: string; error: string };
+  let editingBadge = $state<BadgeEditState | null>(null);
+  let badgeInput = $state<HTMLInputElement | undefined>(undefined);
 
   type InlineTextState = {
     editingId: string | null;
@@ -91,15 +95,23 @@
   let stage: HTMLDivElement;
   let alive = true;
 
+  const selectedObject = $derived.by<ImageObject | null>(() => {
+    const current = selection;
+    if (!current || current.type !== 'object') return null;
+    return edit.objects.find(item => item.id === current.id) ?? null;
+  });
+
   const selectedRect = $derived.by<ImageRect | null>(() => {
     const current = selection;
     if (!current) return null;
     if (current.type === 'object') {
-      const found = edit.objects.find(item => item.id === current.id);
+      const found = selectedObject;
       return found ? { x: found.x, y: found.y, width: found.width, height: found.height } : null;
     }
     return edit.masks[current.index] ?? null;
   });
+
+  const canResizeSelection = $derived(selectedRect !== null && selectedObject?.kind !== 'badge');
 
   const zoomPercent = $derived(Math.round(viewport.scale * 100));
   const style = $derived(proportionalStyle(Math.max(1, width), Math.max(1, height)));
@@ -234,6 +246,7 @@
   }
 
   function activateTool(next: EditorTool) {
+    if (editingBadge) commitBadgeEdit(true);
     if (inlineText) commitInlineText(false);
     tool = next;
     if (next === 'crop' && !edit.crop && width > 0 && height > 0) {
@@ -241,6 +254,49 @@
     }
     if (next === 'crop') selection = null;
     stage?.focus();
+  }
+
+  async function startBadgeEdit(badge: ImageObject) {
+    selection = { type: 'object', id: badge.id };
+    editingBadge = { id: badge.id, value: String(badge.number ?? 1), error: '' };
+    await tick();
+    badgeInput?.focus();
+    badgeInput?.select();
+  }
+
+  function commitBadgeEdit(revertOnInvalid = false): boolean {
+    const current = editingBadge;
+    if (!current) return true;
+    const parsed = parseBadgeNumber(current.value);
+    if (parsed === null) {
+      if (revertOnInvalid) {
+        editingBadge = null;
+        return true;
+      }
+      editingBadge = { ...current, error: 'Inserire un numero intero positivo (> 0)' };
+      return false;
+    }
+    const target = edit.objects.find(item => item.id === current.id && item.kind === 'badge');
+    if (target) target.number = parsed;
+    editingBadge = null;
+    stage?.focus();
+    return true;
+  }
+
+  function cancelBadgeEdit() {
+    editingBadge = null;
+    stage?.focus();
+  }
+
+  function handleBadgeInputKeyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitBadgeEdit(false);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelBadgeEdit();
+    }
   }
 
   function updateTargetRect(target: NonNullable<Selection>, next: ImageRect) {
@@ -332,6 +388,8 @@
 
   function handlePointerDown(event: PointerEvent) {
     if (processing || !width || !height) return;
+    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
+    if (editingBadge) commitBadgeEdit(true);
     if (inlineText) {
       if (textEditor && textEditor.contains(event.target as Node)) return;
       commitInlineText(true);
@@ -373,7 +431,7 @@
       return;
     }
 
-    if (selection && selectedRect) {
+    if (selection && selectedRect && canResizeSelection) {
       const handle = hitTestHandle(sp, selectedRect, viewport, 10);
       if (handle) {
         stage.setPointerCapture(event.pointerId);
@@ -402,6 +460,27 @@
 
     if (tool === 'select') {
       selection = null;
+      return;
+    }
+
+    if (tool === 'badge') {
+      const rect = badgeRectAt(imgPt, { width, height });
+      const item: ImageObject = {
+        id: `badge-${crypto.randomUUID()}`,
+        kind: 'badge',
+        number: nextBadgeNumber(edit.objects),
+        ...rect,
+      };
+      edit.objects.push(item);
+      selection = { type: 'object', id: item.id };
+      stage.setPointerCapture(event.pointerId);
+      drag = {
+        mode: 'move',
+        pointerId: event.pointerId,
+        target: { type: 'object', id: item.id },
+        startImg: imgPt,
+        origRect: { ...rect },
+      };
       return;
     }
 
@@ -490,13 +569,21 @@
 
   function handleDoubleClick(event: MouseEvent) {
     if (processing || !width || !height || inlineText || tool === 'crop') return;
+    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
     if (textEditor && textEditor.contains(event.target as Node)) return;
     const bounds = stage.getBoundingClientRect();
     const imgPt = viewportToImage({ x: event.clientX - bounds.left, y: event.clientY - bounds.top }, viewport);
-    const hit = hitTestScene(imgPt, edit.objects, edit.masks, Math.max(8 / viewport.scale, 4));
+    const tolerance = Math.max(8 / viewport.scale, 4);
+    const hit = hitTestScene(imgPt, edit.objects, edit.masks, tolerance);
     if (!hit || hit.type !== 'object') return;
     const item = edit.objects.find(entry => entry.id === hit.id);
-    if (!item || item.kind !== 'text') return;
+    if (!item) return;
+    if (item.kind === 'badge' && hitTestBadge(imgPt, item, tolerance)) {
+      event.preventDefault();
+      void startBadgeEdit(item);
+      return;
+    }
+    if (item.kind !== 'text') return;
     event.preventDefault();
     void openInlineText({
       editingId: item.id,
@@ -510,6 +597,7 @@
 
   async function apply() {
     if (processing || !width || !height) return;
+    if (editingBadge) commitBadgeEdit(true);
     if (inlineText) commitInlineText(false);
     processing = true;
     onbusy(true);
@@ -528,8 +616,9 @@
           r.y + r.height > height,
       );
       const invalidText = value.objects.some(o => o.kind === 'text' && !o.text?.trim());
-      if (invalidRect || invalidText) {
-        throw new Error('Coordinate intere entro l’originale e testo non vuoto richiesti');
+      const invalidBadge = value.objects.some(o => o.kind === 'badge' && !isValidBadgeNumber(o.number));
+      if (invalidRect || invalidText || invalidBadge) {
+        throw new Error('Coordinate intere entro l’originale, testo non vuoto e numeri badge positivi richiesti');
       }
       value.layer = null;
       if (value.objects.length) {
@@ -625,6 +714,7 @@
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'select'} onclick={() => activateTool('select')}>Selezione (V)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'rectangle'} onclick={() => activateTool('rectangle')}>Rettangolo (R)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'text'} onclick={() => activateTool('text')}>Testo (T)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'badge'} onclick={() => activateTool('badge')}>Badge (N)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'crop'} onclick={() => activateTool('crop')}>Ritaglia (C)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'mask'} onclick={() => activateTool('mask')}>Oscuramento (M)</button>
         {#if edit.crop}
@@ -656,7 +746,7 @@
       bind:this={stage}
       class="editor-stage"
       class:panning={spaceDown || drag?.mode === 'pan'}
-      class:drawing={tool === 'rectangle' || tool === 'mask' || tool === 'crop'}
+      class:drawing={tool === 'rectangle' || tool === 'badge' || tool === 'mask' || tool === 'crop'}
       class:text-tool={tool === 'text'}
       tabindex="-1"
       role="application"
@@ -747,14 +837,48 @@
           style:width={`${selBox.width}px`}
           style:height={`${selBox.height}px`}
         ></div>
-        {#each screenHandles(selectedRect) as handle (handle.id)}
+        {#if canResizeSelection}
+          {#each screenHandles(selectedRect) as handle (handle.id)}
+            <div
+              class="resize-handle"
+              data-handle={handle.id}
+              style:left={`${handle.left}px`}
+              style:top={`${handle.top}px`}
+            ></div>
+          {/each}
+        {/if}
+      {/if}
+
+      {#if width > 0 && height > 0 && editingBadge}
+        {@const badge = edit.objects.find(item => item.id === editingBadge?.id)}
+        {#if badge}
+          {@const badgeBox = screenBox(badge)}
           <div
-            class="resize-handle"
-            data-handle={handle.id}
-            style:left={`${handle.left}px`}
-            style:top={`${handle.top}px`}
-          ></div>
-        {/each}
+            class="badge-editor"
+            data-testid="badge-number-editor"
+            style:left={`${badgeBox.left + badgeBox.width / 2}px`}
+            style:top={`${badgeBox.top + badgeBox.height / 2}px`}
+          >
+            <input
+              bind:this={badgeInput}
+              type="text"
+              inputmode="numeric"
+              aria-label="Numero badge"
+              aria-invalid={editingBadge.error ? 'true' : undefined}
+              value={editingBadge.value}
+              oninput={event => {
+                if (editingBadge) {
+                  editingBadge = { ...editingBadge, value: (event.currentTarget as HTMLInputElement).value, error: '' };
+                }
+              }}
+              onkeydown={handleBadgeInputKeyDown}
+              onblur={() => commitBadgeEdit(true)}
+            />
+            {#if editingBadge.error}
+              <span class="badge-editor-error" role="alert">{editingBadge.error}</span>
+            {/if}
+          </div>
+        {/if}
       {/if}
 
       {#if width > 0 && height > 0 && inlineText}
@@ -996,6 +1120,34 @@
   }
   .crop-handle {
     border-color: #e02020;
+  }
+  .badge-editor {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    z-index: 5;
+  }
+  .badge-editor input {
+    width: 3.4rem;
+    padding: 0.2rem 0.35rem;
+    text-align: center;
+    font: 700 0.95rem/1.2 sans-serif;
+    border: 2px solid #e02020;
+    border-radius: 999px;
+    background: #ffffff;
+    color: #1a1a1a;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+  .badge-editor-error {
+    padding: 0.18rem 0.45rem;
+    border-radius: 4px;
+    background: #7f1d1d;
+    color: #ffffff;
+    font-size: 0.78rem;
+    white-space: nowrap;
   }
   .editor-footer {
     display: flex;

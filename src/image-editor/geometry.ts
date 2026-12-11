@@ -181,7 +181,10 @@ export function hitTestScene(pointInImage: Point, objects: ImageObject[], masks:
     const hit =
       obj.kind === 'rectangle'
         ? hitTestRectBorder(pointInImage, obj, toleranceImagePx)
-        : hitTestRect(pointInImage, obj, toleranceImagePx);
+        : obj.kind === 'badge'
+          ? Math.hypot(pointInImage.x - (obj.x + obj.width / 2), pointInImage.y - (obj.y + obj.height / 2)) <=
+            Math.min(obj.width, obj.height) / 2 + toleranceImagePx
+          : hitTestRect(pointInImage, obj, toleranceImagePx);
     if (hit) return { type: 'object', id: obj.id };
   }
   return null;

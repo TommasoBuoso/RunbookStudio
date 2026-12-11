@@ -9,6 +9,8 @@ describe('image editor keyboard shortcuts', () => {
     expect(resolveShortcut({ key: 'T', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'text' });
     expect(resolveShortcut({ key: 'c', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'crop' });
     expect(resolveShortcut({ key: 'm', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'mask' });
+    expect(resolveShortcut({ key: 'n', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'badge' });
+    expect(resolveShortcut({ key: 'N', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'badge' });
     expect(resolveShortcut({ key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'escape' });
     expect(resolveShortcut({ key: 'Delete', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'delete' });
     expect(resolveShortcut({ key: 'Backspace', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'delete' });
