@@ -2612,7 +2612,6 @@ test('inline text tool supports click auto-expand, drag wrap width, multiline En
 
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
-  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
 
   const captured = await page.evaluate(async () => {
     const invoke = (window as any).__TAURI_INTERNALS__.invoke;
@@ -2736,6 +2735,145 @@ test('numbered badge tool (N) places max+1 badges without renumbering on delete,
   await expect(canvas).toHaveJSProperty('width', 400);
   await editor.getByRole('button', { name: 'Annulla modifica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
+});
+
+test('image editor undo/redo (Ctrl+Z/Y and toolbar) and Ctrl+D duplication cover all annotations, crop, masks, atomic drags, and inline shortcut isolation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Cronologia e duplicazione');
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#e8eef5'; ctx.fillRect(0, 0, 400, 200);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await insert(page, 'capture', 0, false);
+  await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await blockAction(page, 'Modifica immagine 1');
+  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 400);
+
+  const undoBtn = editor.getByRole('button', { name: 'Annulla (Ctrl+Z)', exact: true });
+  const redoBtn = editor.getByRole('button', { name: 'Ripeti (Ctrl+Y)', exact: true });
+  await expect(undoBtn).toBeDisabled();
+  await expect(redoBtn).toBeDisabled();
+
+  const clickCanvas = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.click(box.x + (x / 400) * box.width, box.y + (y / 200) * box.height);
+  };
+  const dblClickCanvas = async (x: number, y: number) => {
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.dblclick(box.x + (x / 400) * box.width, box.y + (y / 200) * box.height);
+  };
+
+  await page.keyboard.press('r');
+  await dragCanvas(page, canvas, 400, 200, 20, 20, 90, 60);
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeDisabled();
+  await expect(editor.getByTestId('selection-box')).toBeVisible();
+
+  await page.keyboard.press('Control+z');
+  await expect(undoBtn).toBeDisabled();
+  await expect(redoBtn).toBeEnabled();
+  await expect(editor.getByTestId('selection-box')).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: 'Elimina selezione', exact: true })).toHaveCount(0);
+
+  await redoBtn.click();
+  await expect(undoBtn).toBeEnabled();
+  await expect(redoBtn).toBeDisabled();
+
+  await clickCanvas(35, 20);
+  const boxBeforeMove = (await editor.getByTestId('selection-box').boundingBox())!;
+  await dragCanvas(page, canvas, 400, 200, 35, 20, 105, 60);
+  const boxAfterMove = (await editor.getByTestId('selection-box').boundingBox())!;
+  expect(boxAfterMove.x).toBeGreaterThan(boxBeforeMove.x + 20);
+  await clickCanvas(105, 60);
+  await undoBtn.click();
+  const boxAfterSingleUndo = (await editor.getByTestId('selection-box').boundingBox())!;
+  expect(Math.abs(boxAfterSingleUndo.x - boxBeforeMove.x)).toBeLessThan(3);
+  await page.keyboard.press('Control+y');
+  const boxAfterRedoMove = (await editor.getByTestId('selection-box').boundingBox())!;
+  expect(Math.abs(boxAfterRedoMove.x - boxAfterMove.x)).toBeLessThan(3);
+
+  await page.keyboard.press('Control+d');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 2');
+
+  await page.keyboard.press('a');
+  await dragCanvas(page, canvas, 400, 200, 40, 130, 130, 170);
+  await page.keyboard.press('Control+d');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 4');
+
+  await page.keyboard.press('t');
+  await clickCanvas(210, 30);
+  const textEditor = editor.getByTestId('inline-text-editor');
+  await expect(textEditor).toBeVisible();
+  await textEditor.fill('Nota');
+  await textEditor.press('Control+d');
+  await textEditor.press('Control+z');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 4');
+  await textEditor.fill('Etichetta');
+  await textEditor.press('Control+Enter');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 5');
+  await page.keyboard.press('Control+d');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 6');
+
+  await page.keyboard.press('n');
+  await clickCanvas(355, 45);
+  await dblClickCanvas(355, 45);
+  const badgeInput = editor.getByLabel('Numero badge', { exact: true });
+  await expect(badgeInput).toBeVisible();
+  await badgeInput.fill('3');
+  await badgeInput.press('Control+d');
+  await badgeInput.press('Control+z');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 7');
+  await badgeInput.fill('3');
+  await badgeInput.press('Enter');
+  await expect(badgeInput).toHaveCount(0);
+  await page.keyboard.press('Control+d');
+  await expect(editor.locator('footer')).toContainText('Annotazioni: 8');
+
+  await page.keyboard.press('m');
+  await dragCanvas(page, canvas, 400, 200, 330, 150, 398, 198);
+  await expect(editor.locator('footer')).toContainText('Oscuramenti: 1');
+  await page.keyboard.press('Control+d');
+  await expect(editor.locator('footer')).toContainText('Oscuramenti: 2');
+
+  await page.keyboard.press('c');
+  await dragCanvas(page, canvas, 400, 200, 10, 10, 390, 190);
+  await expect(editor.getByTestId('crop-frame')).toBeVisible();
+  await editor.getByRole('button', { name: 'Rimuovi ritaglio', exact: true }).click();
+  await expect(editor.getByTestId('crop-frame')).toHaveCount(0);
+  await page.keyboard.press('Control+z');
+  await expect(editor.getByTestId('crop-frame')).toBeVisible();
+
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const saved = await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const objects = await invoke('test_image_objects');
+    const edit = JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit;
+    return { objects, edit };
+  });
+
+  expect(saved.objects).toEqual(saved.edit.objects);
+  expect(saved.edit.objects.filter((o: any) => o.kind === 'rectangle')).toHaveLength(2);
+  expect(saved.edit.objects.filter((o: any) => o.kind === 'arrow')).toHaveLength(2);
+  expect(saved.edit.objects.filter((o: any) => o.kind === 'text').map((o: any) => o.text)).toEqual(['Etichetta', 'Etichetta']);
+  expect(saved.edit.objects.filter((o: any) => o.kind === 'badge').map((o: any) => o.number)).toEqual([3, 4]);
+  expect(saved.edit.masks).toHaveLength(2);
+  expect(saved.edit.masks[1]).not.toEqual(saved.edit.masks[0]);
+  expect(saved.edit.crop).not.toBeNull();
+
+  for (const rect of [...saved.edit.objects, ...saved.edit.masks, saved.edit.crop]) {
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.y).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(400);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(200);
+  }
 });
 
 test('record from chosen block, pause resume finish automatically returns a player with trim undo and reopen', async ({ page }) => {

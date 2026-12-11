@@ -36,6 +36,17 @@
     type ArrowEndpoint,
   } from './image-editor/arrows';
   import { drawAnnotations } from './image-editor/render';
+  import {
+    canRedo,
+    canUndo,
+    commitHistory,
+    createHistory,
+    duplicateSelection,
+    redoHistory,
+    sanitizeSelection,
+    undoHistory,
+    type HistoryState,
+  } from './image-editor/history';
   import { resolveShortcut, type EditorTool } from './image-editor/shortcuts';
   import { proportionalStyle } from './image-editor/style';
   import {
@@ -55,11 +66,12 @@
   } = $props();
 
   const input = untrack(() => ({ block: structuredClone($state.snapshot(block)), projectId }));
-  let edit = $state<ImageEdit>(
+  const initialEdit: ImageEdit =
     input.block.type === 'editedimage'
       ? input.block.edit
-      : { version: 1, objects: [], layer: null, crop: null, masks: [] },
-  );
+      : { version: 1, objects: [], layer: null, crop: null, masks: [] };
+  let edit = $state<ImageEdit>(structuredClone(initialEdit));
+  let history = $state.raw<HistoryState>(createHistory(initialEdit));
   let tool = $state<EditorTool>('select');
   let selection = $state<Selection>(null);
   let source = $state('');
@@ -132,6 +144,44 @@
   });
 
   const canResizeSelection = $derived(selectedRect !== null && selectedObject?.kind !== 'badge');
+  const undoEnabled = $derived(canUndo(history));
+  const redoEnabled = $derived(canRedo(history));
+
+  function recordHistory() {
+    history = commitHistory(history, $state.snapshot(edit));
+  }
+
+  function applyHistory(next: HistoryState) {
+    history = next;
+    edit = structuredClone(next.present);
+    selection = sanitizeSelection(selection, edit);
+  }
+
+  function undo() {
+    if (processing || inlineText || editingBadge || drag || !canUndo(history)) return;
+    applyHistory(undoHistory(history));
+    stage?.focus();
+  }
+
+  function redo() {
+    if (processing || inlineText || editingBadge || drag || !canRedo(history)) return;
+    applyHistory(redoHistory(history));
+    stage?.focus();
+  }
+
+  function duplicateCurrentSelection() {
+    if (processing || inlineText || editingBadge || drag || tool === 'crop' || !selection || !width || !height) return;
+    const result = duplicateSelection(
+      $state.snapshot(edit),
+      selection,
+      { width, height },
+      kind => `${kind === 'badge' ? 'badge' : 'oggetto'}-${crypto.randomUUID()}`,
+    );
+    if (!result) return;
+    edit = result.edit;
+    selection = result.selection;
+    recordHistory();
+  }
 
   const zoomPercent = $derived(Math.round(viewport.scale * 100));
   const style = $derived(proportionalStyle(Math.max(1, width), Math.max(1, height)));
@@ -206,6 +256,7 @@
         selection = { type: 'object', id: item.id };
       }
     }
+    recordHistory();
     if (refocusStage) stage?.focus();
   }
 
@@ -271,6 +322,7 @@
     tool = next;
     if (next === 'crop' && !edit.crop && width > 0 && height > 0) {
       edit.crop = { x: 0, y: 0, width, height };
+      recordHistory();
     }
     if (next === 'crop') selection = null;
     stage?.focus();
@@ -297,7 +349,10 @@
       return false;
     }
     const target = edit.objects.find(item => item.id === current.id && item.kind === 'badge');
-    if (target) target.number = parsed;
+    if (target) {
+      target.number = parsed;
+      recordHistory();
+    }
     editingBadge = null;
     stage?.focus();
     return true;
@@ -338,6 +393,14 @@
     }
   }
 
+  function removeCrop() {
+    if (!edit.crop) return;
+    edit.crop = null;
+    if (tool === 'crop') tool = 'select';
+    recordHistory();
+    stage?.focus();
+  }
+
   function deleteSelection() {
     const current = selection;
     if (!current) return;
@@ -348,24 +411,29 @@
       edit.masks.splice(current.index, 1);
     }
     selection = null;
+    recordHistory();
+    stage?.focus();
   }
 
   function nudgeSelection(dx: number, dy: number) {
     if (!width || !height) return;
     if (tool === 'crop' && edit.crop) {
       edit.crop = moveRect(edit.crop, dx, dy, { width, height });
+      recordHistory();
       return;
     }
     if (selectedObject?.kind === 'arrow') {
       replaceObject(selectedObject.id, moveArrow(selectedObject, dx, dy, { width, height }));
+      recordHistory();
       return;
     }
     if (!selection || !selectedRect) return;
     updateTargetRect(selection, moveRect(selectedRect, dx, dy, { width, height }));
+    recordHistory();
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (processing || inlineText) return;
+    if (processing || inlineText || editingBadge) return;
     const tag = (event.target as HTMLElement | null)?.tagName ?? null;
     if (event.code === 'Space' && (!tag || !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag))) {
       event.preventDefault();
@@ -377,8 +445,18 @@
     event.preventDefault();
     if (action.type === 'apply') {
       void apply();
+    } else if (action.type === 'undo') {
+      undo();
+    } else if (action.type === 'redo') {
+      redo();
+    } else if (action.type === 'duplicate') {
+      duplicateCurrentSelection();
     } else if (action.type === 'escape') {
       if (drag) {
+        if (drag.mode !== 'pan') {
+          edit = structuredClone(history.present);
+          selection = sanitizeSelection(selection, edit);
+        }
         drag = null;
         draftRect = null;
         draftKind = null;
@@ -391,8 +469,12 @@
     } else if (action.type === 'tool') {
       activateTool(action.tool);
     } else if (action.type === 'delete') {
-      if (tool === 'crop' && edit.crop) edit.crop = null;
-      else deleteSelection();
+      if (tool === 'crop' && edit.crop) {
+        edit.crop = null;
+        recordHistory();
+      } else {
+        deleteSelection();
+      }
     } else if (action.type === 'nudge') {
       nudgeSelection(action.dx, action.dy);
     } else if (action.type === 'zoom') {
@@ -654,6 +736,7 @@
         selection = { type: 'mask', index: edit.masks.length - 1 };
       }
     }
+    if (drag.mode !== 'pan') recordHistory();
     drag = null;
     draftRect = null;
     draftKind = null;
@@ -824,11 +907,16 @@
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'crop'} onclick={() => activateTool('crop')}>Ritaglia (C)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'mask'} onclick={() => activateTool('mask')}>Oscuramento (M)</button>
         {#if edit.crop}
-          <button type="button" disabled={processing || !width} onclick={() => { edit.crop = null; if (tool === 'crop') tool = 'select'; }}>Rimuovi ritaglio</button>
+          <button type="button" disabled={processing || !width} onclick={removeCrop}>Rimuovi ritaglio</button>
         {/if}
         {#if selection}
           <button type="button" disabled={processing || !width} onclick={deleteSelection}>Elimina selezione</button>
         {/if}
+      </div>
+
+      <div class="toolbar-group" role="group" aria-label="Cronologia immagine">
+        <button type="button" disabled={processing || !width || !undoEnabled} onclick={undo}>Annulla (Ctrl+Z)</button>
+        <button type="button" disabled={processing || !width || !redoEnabled} onclick={redo}>Ripeti (Ctrl+Y)</button>
       </div>
 
       <div class="toolbar-group" role="group" aria-label="Zoom immagine">
@@ -1038,7 +1126,7 @@
     <footer class="editor-footer">
       <span>{width} × {height} px</span>
       <span>Annotazioni: {edit.objects.length} · Oscuramenti: {edit.masks.length}{edit.crop ? ` · Ritaglio: ${edit.crop.width}×${edit.crop.height}` : ''}</span>
-      <span>Spazio+trascina: pan · Ctrl+rotellina: zoom · Ctrl+Invio: applica</span>
+      <span>Ctrl+Z/Y: annulla/ripeti · Ctrl+D: duplica · Spazio+trascina: pan · Ctrl+rotellina: zoom · Ctrl+Invio: applica</span>
     </footer>
   </section>
 </dialog>
