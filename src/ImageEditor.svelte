@@ -1,151 +1,796 @@
 <script lang="ts">
   import { invoke } from '@tauri-apps/api/core';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import type { ImageArrowDirection, ImageBlock, ImageEdit, ImageObject, ImageRect } from './projects';
+  import type { ImageBlock, ImageEdit, ImageObject, ImageRect } from './projects';
+  import {
+    HANDLE_IDS,
+    centerViewportAtScale,
+    clampRect,
+    fitViewport,
+    handlePositions,
+    hitTestHandle,
+    hitTestRect,
+    hitTestScene,
+    imageToViewport,
+    moveRect,
+    panViewport,
+    rectFromDrag,
+    resizeRect,
+    viewportToImage,
+    zoomViewportAt,
+    type HandleId,
+    type Point,
+    type Selection,
+    type Size,
+    type ViewportState,
+  } from './image-editor/geometry';
+  import { drawAnnotations } from './image-editor/render';
+  import { resolveShortcut, type EditorTool } from './image-editor/shortcuts';
+
   let { block, projectId, onapply, oncancel, onbusy }: {
-    block: ImageBlock; projectId: string;
-    onapply: (value: ImageBlock) => void; oncancel: () => void; onbusy: (value: boolean) => void;
+    block: ImageBlock;
+    projectId: string;
+    onapply: (value: ImageBlock) => void;
+    oncancel: () => void;
+    onbusy: (value: boolean) => void;
   } = $props();
+
   const input = untrack(() => ({ block: structuredClone($state.snapshot(block)), projectId }));
-  let edit = $state<ImageEdit>(input.block.type === 'editedimage' ? input.block.edit : { version: 1, objects: [], layer: null, crop: null, masks: [] });
-  let selected = $state('');
-  const object = $derived(edit.objects.find(o => o.id === selected));
+  let edit = $state<ImageEdit>(
+    input.block.type === 'editedimage'
+      ? input.block.edit
+      : { version: 1, objects: [], layer: null, crop: null, masks: [] },
+  );
+  let tool = $state<EditorTool>('select');
+  let selection = $state<Selection>(null);
   let source = $state('');
-  let width = $state(0), height = $state(0);
-  let canvas: HTMLCanvasElement;
-  let dialog: HTMLDialogElement;
+  let width = $state(0);
+  let height = $state(0);
+  let stageSize = $state<Size>({ width: 0, height: 0 });
+  let viewport = $state<ViewportState>({ scale: 1, offsetX: 0, offsetY: 0 });
+  let autoFit = $state(true);
+  let spaceDown = $state(false);
   let error = $state('');
   let processing = $state(false);
+  let draftRect = $state<ImageRect | null>(null);
+  let draftKind = $state<'rectangle' | 'mask' | null>(null);
+
+  type DragState =
+    | { mode: 'pan'; pointerId: number; startClientX: number; startClientY: number; startViewport: ViewportState }
+    | { mode: 'move'; pointerId: number; target: NonNullable<Selection>; startImg: Point; origRect: ImageRect }
+    | { mode: 'resize'; pointerId: number; target: NonNullable<Selection>; handle: HandleId; startImg: Point; origRect: ImageRect }
+    | { mode: 'draw'; pointerId: number; kind: 'rectangle' | 'mask'; startImg: Point }
+    | { mode: 'move-crop'; pointerId: number; startImg: Point; origRect: ImageRect }
+    | { mode: 'resize-crop'; pointerId: number; handle: HandleId; startImg: Point; origRect: ImageRect }
+    | { mode: 'draw-crop'; pointerId: number; startImg: Point };
+
+  let drag = $state<DragState | null>(null);
+  let canvas = $state<HTMLCanvasElement | undefined>(undefined);
+  let dialog: HTMLDialogElement;
+  let stage: HTMLDivElement;
   let alive = true;
-  onDestroy(() => { alive = false; });
-  onMount(() => {
-    dialog.showModal();
-    void invoke<string>('project_image_source', { projectId: input.projectId, path: input.block.path }).then(value => { if (alive) source = value; }).catch(cause => { if (alive) error = String(cause); });
+
+  const selectedRect = $derived.by<ImageRect | null>(() => {
+    const current = selection;
+    if (!current) return null;
+    if (current.type === 'object') {
+      const found = edit.objects.find(item => item.id === current.id);
+      return found ? { x: found.x, y: found.y, width: found.width, height: found.height } : null;
+    }
+    return edit.masks[current.index] ?? null;
   });
-  function rect(): ImageRect { return { x: 0, y: 0, width: Math.min(100, width), height: Math.min(50, height) }; }
-  function add(kind: ImageObject['kind']) {
-    const item: ImageObject = { id: `oggetto-${crypto.randomUUID()}`, kind, ...rect(), ...(kind === 'text' ? { text: 'Testo' } : {}) };
-    edit.objects.push(item); selected = item.id;
+
+  const zoomPercent = $derived(Math.round(viewport.scale * 100));
+
+  function stagePointFromEvent(event: PointerEvent | WheelEvent): Point {
+    const bounds = stage.getBoundingClientRect();
+    return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   }
-  const directions: Record<ImageArrowDirection, [number, number, number, number]> = {
-    up: [.5, 1, .5, 0], down: [.5, 0, .5, 1], left: [1, .5, 0, .5], right: [0, .5, 1, .5],
-    'up-left': [1, 1, 0, 0], 'up-right': [0, 1, 1, 0], 'down-left': [1, 0, 0, 1], 'down-right': [0, 0, 1, 1],
-  };
-  function draw(target: HTMLCanvasElement, objects: ImageObject[]) {
-    target.width = width; target.height = height;
-    const ctx = target.getContext('2d')!;
-    ctx.strokeStyle = '#e02020'; ctx.fillStyle = '#e02020'; ctx.lineWidth = 3;
-    ctx.font = '20px sans-serif'; ctx.textBaseline = 'top';
-    for (const o of objects) {
-      ctx.save(); ctx.beginPath(); ctx.rect(o.x,o.y,o.width,o.height); ctx.clip();
-      if (o.kind === 'text') ctx.fillText(o.text || '', o.x, o.y);
-      else if (o.kind === 'rectangle') ctx.strokeRect(o.x+1.5,o.y+1.5,Math.max(0,o.width-3),Math.max(0,o.height-3));
-      else {
-        const [sx, sy, ex, ey] = directions[o.direction ?? 'down-right'];
-        const mx = Math.min(1.5, o.width/2), my = Math.min(1.5, o.height/2);
-        const startX = o.x+mx+sx*(o.width-2*mx), startY = o.y+my+sy*(o.height-2*my);
-        const x = o.x+mx+ex*(o.width-2*mx), y = o.y+my+ey*(o.height-2*my);
-        const angle = Math.atan2(y-startY, x-startX);
-        ctx.beginPath(); ctx.moveTo(startX,startY); ctx.lineTo(x,y);
-        ctx.moveTo(x-12*Math.cos(angle-.5),y-12*Math.sin(angle-.5)); ctx.lineTo(x,y); ctx.lineTo(x-12*Math.cos(angle+.5),y-12*Math.sin(angle+.5)); ctx.stroke();
+
+  function screenBox(rect: ImageRect) {
+    const topLeft = imageToViewport({ x: rect.x, y: rect.y }, viewport);
+    const bottomRight = imageToViewport({ x: rect.x + rect.width, y: rect.y + rect.height }, viewport);
+    return {
+      left: topLeft.x,
+      top: topLeft.y,
+      width: Math.max(1, bottomRight.x - topLeft.x),
+      height: Math.max(1, bottomRight.y - topLeft.y),
+    };
+  }
+
+  function screenHandles(rect: ImageRect) {
+    const positions = handlePositions(rect);
+    return HANDLE_IDS.map(id => {
+      const pt = imageToViewport(positions[id], viewport);
+      return { id, left: pt.x, top: pt.y };
+    });
+  }
+
+  function fitToStage() {
+    if (!width || !height || !stageSize.width || !stageSize.height) return;
+    viewport = fitViewport({ width, height }, stageSize, 24);
+    autoFit = true;
+  }
+
+  function setActualSize() {
+    if (!width || !height || !stageSize.width || !stageSize.height) return;
+    autoFit = false;
+    viewport = centerViewportAtScale({ width, height }, stageSize, 1);
+  }
+
+  function zoomBy(factor: number) {
+    if (!stageSize.width || !stageSize.height) return;
+    autoFit = false;
+    viewport = zoomViewportAt(viewport, factor, stageSize.width / 2, stageSize.height / 2);
+  }
+
+  function activateTool(next: EditorTool) {
+    tool = next;
+    if (next === 'crop' && !edit.crop && width > 0 && height > 0) {
+      edit.crop = { x: 0, y: 0, width, height };
+    }
+    if (next === 'crop') selection = null;
+    stage?.focus();
+  }
+
+  function updateTargetRect(target: NonNullable<Selection>, next: ImageRect) {
+    if (target.type === 'object') {
+      const item = edit.objects.find(entry => entry.id === target.id);
+      if (item) {
+        item.x = next.x;
+        item.y = next.y;
+        item.width = next.width;
+        item.height = next.height;
       }
-      ctx.restore();
+    } else if (edit.masks[target.index]) {
+      edit.masks[target.index] = next;
     }
   }
-  $effect(() => { const objects = $state.snapshot(edit.objects); if (canvas && width && height) draw(canvas, objects); });
-  function position(event: MouseEvent) {
-    if (!object || processing) return;
-    const bounds = canvas.getBoundingClientRect();
-    object.x = Math.min(width-object.width, Math.max(0, Math.floor((event.clientX-bounds.left)*width/bounds.width)));
-    object.y = Math.min(height-object.height, Math.max(0, Math.floor((event.clientY-bounds.top)*height/bounds.height)));
+
+  function deleteSelection() {
+    const current = selection;
+    if (!current) return;
+    if (current.type === 'object') {
+      const idx = edit.objects.findIndex(item => item.id === current.id);
+      if (idx >= 0) edit.objects.splice(idx, 1);
+    } else if (current.index >= 0 && current.index < edit.masks.length) {
+      edit.masks.splice(current.index, 1);
+    }
+    selection = null;
   }
+
+  function nudgeSelection(dx: number, dy: number) {
+    if (!width || !height) return;
+    if (tool === 'crop' && edit.crop) {
+      edit.crop = moveRect(edit.crop, dx, dy, { width, height });
+      return;
+    }
+    if (!selection || !selectedRect) return;
+    updateTargetRect(selection, moveRect(selectedRect, dx, dy, { width, height }));
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (processing) return;
+    const tag = (event.target as HTMLElement | null)?.tagName ?? null;
+    if (event.code === 'Space' && (!tag || !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag))) {
+      event.preventDefault();
+      spaceDown = true;
+      return;
+    }
+    const action = resolveShortcut(event, tag);
+    if (!action) return;
+    event.preventDefault();
+    if (action.type === 'apply') {
+      void apply();
+    } else if (action.type === 'escape') {
+      if (drag) {
+        drag = null;
+        draftRect = null;
+        draftKind = null;
+      } else if (selection) {
+        selection = null;
+      } else if (tool !== 'select') {
+        tool = 'select';
+      }
+    } else if (action.type === 'tool') {
+      activateTool(action.tool);
+    } else if (action.type === 'delete') {
+      if (tool === 'crop' && edit.crop) edit.crop = null;
+      else deleteSelection();
+    } else if (action.type === 'nudge') {
+      nudgeSelection(action.dx, action.dy);
+    } else if (action.type === 'zoom') {
+      if (action.mode === 'in') zoomBy(1.25);
+      else if (action.mode === 'out') zoomBy(1 / 1.25);
+      else if (action.mode === 'fit') fitToStage();
+      else setActualSize();
+    }
+  }
+
+  function handleKeyUp(event: KeyboardEvent) {
+    if (event.code === 'Space') spaceDown = false;
+  }
+
+  function handleWheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    autoFit = false;
+    const anchor = stagePointFromEvent(event);
+    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+    viewport = zoomViewportAt(viewport, factor, anchor.x, anchor.y);
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (processing || !width || !height) return;
+    stage.focus();
+    const sp = stagePointFromEvent(event);
+    const imgPt = viewportToImage(sp, viewport);
+
+    if (event.button === 1 || (spaceDown && event.button === 0)) {
+      event.preventDefault();
+      stage.setPointerCapture(event.pointerId);
+      drag = {
+        mode: 'pan',
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        startViewport: { ...viewport },
+      };
+      return;
+    }
+
+    if (event.button !== 0) return;
+
+    if (tool === 'crop') {
+      stage.setPointerCapture(event.pointerId);
+      if (edit.crop) {
+        const handle = hitTestHandle(sp, edit.crop, viewport, 10);
+        if (handle) {
+          drag = { mode: 'resize-crop', pointerId: event.pointerId, handle, startImg: imgPt, origRect: { ...edit.crop } };
+          return;
+        }
+        if (hitTestRect(imgPt, edit.crop)) {
+          drag = { mode: 'move-crop', pointerId: event.pointerId, startImg: imgPt, origRect: { ...edit.crop } };
+          return;
+        }
+      }
+      drag = { mode: 'draw-crop', pointerId: event.pointerId, startImg: imgPt };
+      return;
+    }
+
+    if (selection && selectedRect) {
+      const handle = hitTestHandle(sp, selectedRect, viewport, 10);
+      if (handle) {
+        stage.setPointerCapture(event.pointerId);
+        drag = { mode: 'resize', pointerId: event.pointerId, target: selection, handle, startImg: imgPt, origRect: { ...selectedRect } };
+        return;
+      }
+    }
+
+    const hit = hitTestScene(imgPt, edit.objects, edit.masks, Math.max(8 / viewport.scale, 4));
+    if (hit) {
+      selection = hit;
+      const orig =
+        hit.type === 'object'
+          ? edit.objects.find(item => item.id === hit.id)!
+          : edit.masks[hit.index];
+      stage.setPointerCapture(event.pointerId);
+      drag = {
+        mode: 'move',
+        pointerId: event.pointerId,
+        target: hit,
+        startImg: imgPt,
+        origRect: { x: orig.x, y: orig.y, width: orig.width, height: orig.height },
+      };
+      return;
+    }
+
+    if (tool === 'select') {
+      selection = null;
+      return;
+    }
+
+    selection = null;
+    draftKind = tool;
+    draftRect = null;
+    stage.setPointerCapture(event.pointerId);
+    drag = { mode: 'draw', pointerId: event.pointerId, kind: tool, startImg: imgPt };
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (drag.mode === 'pan') {
+      autoFit = false;
+      viewport = panViewport(
+        drag.startViewport,
+        event.clientX - drag.startClientX,
+        event.clientY - drag.startClientY,
+      );
+      return;
+    }
+
+    const sp = stagePointFromEvent(event);
+    const imgPt = viewportToImage(sp, viewport);
+    const bounds = { width, height };
+
+    if (drag.mode === 'move') {
+      updateTargetRect(drag.target, moveRect(drag.origRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds));
+    } else if (drag.mode === 'resize') {
+      updateTargetRect(drag.target, resizeRect(drag.origRect, drag.handle, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds));
+    } else if (drag.mode === 'draw') {
+      draftRect = rectFromDrag(drag.startImg, imgPt, bounds);
+    } else if (drag.mode === 'move-crop') {
+      edit.crop = moveRect(drag.origRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds);
+    } else if (drag.mode === 'resize-crop') {
+      edit.crop = resizeRect(drag.origRect, drag.handle, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds);
+    } else if (drag.mode === 'draw-crop') {
+      const next = rectFromDrag(drag.startImg, imgPt, bounds);
+      if (next) edit.crop = next;
+    }
+  }
+
+  function finishPointer(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
+    if (drag.mode === 'draw' && draftRect) {
+      const clamped = clampRect(draftRect, { width, height });
+      if (drag.kind === 'rectangle') {
+        const item: ImageObject = {
+          id: `oggetto-${crypto.randomUUID()}`,
+          kind: 'rectangle',
+          ...clamped,
+        };
+        edit.objects.push(item);
+        selection = { type: 'object', id: item.id };
+      } else {
+        edit.masks.push(clamped);
+        selection = { type: 'mask', index: edit.masks.length - 1 };
+      }
+    }
+    drag = null;
+    draftRect = null;
+    draftKind = null;
+  }
+
   async function apply() {
-    processing = true; onbusy(true); error = '';
+    if (processing || !width || !height) return;
+    processing = true;
+    onbusy(true);
+    error = '';
     const value = structuredClone($state.snapshot(edit));
     try {
       const rects = [...value.objects, ...value.masks, ...(value.crop ? [value.crop] : [])];
-      if (rects.some(r => ![r.x,r.y,r.width,r.height].every(Number.isSafeInteger) || r.x<0 || r.y<0 || r.width<=0 || r.height<=0 || r.x+r.width>width || r.y+r.height>height) || value.objects.some(o => o.kind === 'text' && !o.text?.trim())) throw new Error('Coordinate intere entro l’originale e testo non vuoto richiesti');
+      const invalidRect = rects.some(
+        r =>
+          ![r.x, r.y, r.width, r.height].every(Number.isSafeInteger) ||
+          r.x < 0 ||
+          r.y < 0 ||
+          r.width <= 0 ||
+          r.height <= 0 ||
+          r.x + r.width > width ||
+          r.y + r.height > height,
+      );
+      const invalidText = value.objects.some(o => o.kind === 'text' && !o.text?.trim());
+      if (invalidRect || invalidText) {
+        throw new Error('Coordinate intere entro l’originale e testo non vuoto richiesti');
+      }
       value.layer = null;
       if (value.objects.length) {
-        const raster = document.createElement('canvas'); draw(raster, value.objects);
-        const blob = await new Promise<Blob>((resolve, reject) => raster.toBlob(blob => blob ? resolve(blob) : reject(new Error('Raster annotazioni non disponibile')), 'image/png'));
+        const raster = document.createElement('canvas');
+        raster.width = width;
+        raster.height = height;
+        drawAnnotations(raster.getContext('2d')!, width, height, value.objects);
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          raster.toBlob(
+            b => (b ? resolve(b) : reject(new Error('Raster annotazioni non disponibile'))),
+            'image/png',
+          ),
+        );
         const bytes = new Uint8Array(await blob.arrayBuffer());
-        value.layer = await invoke<string>('create_project_annotation_layer', { projectId: input.projectId, objects: value.objects, bytes: Array.from(bytes) });
+        value.layer = await invoke<string>('create_project_annotation_layer', {
+          projectId: input.projectId,
+          objects: value.objects,
+          bytes: Array.from(bytes),
+        });
       }
-      if (alive) { onbusy(false); onapply({ type: 'editedimage', path: input.block.path, alt: input.block.alt, edit: value }); }
-    } catch (cause) { if (alive) error = String(cause); }
-    finally { processing = false; onbusy(false); }
+      if (alive) {
+        onbusy(false);
+        onapply({ type: 'editedimage', path: input.block.path, alt: input.block.alt, edit: value });
+      }
+    } catch (cause) {
+      if (alive) error = String(cause);
+    } finally {
+      processing = false;
+      onbusy(false);
+    }
   }
+
+  $effect(() => {
+    const objects = $state.snapshot(edit.objects);
+    if (canvas && width && height) {
+      canvas.width = width;
+      canvas.height = height;
+      drawAnnotations(canvas.getContext('2d')!, width, height, objects);
+    }
+  });
+
+  $effect(() => {
+    if (autoFit && width > 0 && height > 0 && stageSize.width > 0 && stageSize.height > 0) {
+      viewport = fitViewport({ width, height }, stageSize, 24);
+    }
+  });
+
+  onDestroy(() => {
+    alive = false;
+  });
+
+  onMount(() => {
+    dialog.showModal();
+    const observer = new ResizeObserver(entries => {
+      const entry = entries[0];
+      if (!entry) return;
+      stageSize = { width: entry.contentRect.width, height: entry.contentRect.height };
+    });
+    observer.observe(stage);
+    const handleBlur = () => {
+      spaceDown = false;
+    };
+    window.addEventListener('blur', handleBlur);
+    void invoke<string>('project_image_source', { projectId: input.projectId, path: input.block.path })
+      .then(value => {
+        if (alive) source = value;
+      })
+      .catch(cause => {
+        if (alive) error = String(cause);
+      });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('blur', handleBlur);
+    };
+  });
 </script>
 
-<dialog bind:this={dialog} aria-label="Modifica immagine" oncancel={event => { event.preventDefault(); if (!processing) oncancel(); }}>
-<section aria-label="Oggetti immagine">
-  <p>Modifiche non salvate finché non premi Applica immagine. Annulla scarta soltanto queste modifiche.</p>
-  <p>Per livelli precedenti non associati agli oggetti, premi Applica immagine per rigenerarli esplicitamente.</p>
-  <p>Coordinate in pixel dell’originale; ritaglio e oscuramento non spostano gli oggetti. Stile fisso rosso, testo 20px. Il progetto conserva gli originali sensibili: condividere il progetto li espone.</p>
-  {#if error}<p role="alert">{error}</p>{/if}
-  <fieldset disabled={processing || !width}>
-    <legend>Annotazioni, ritaglio e oscuramenti pieni</legend>
-    <div class="surface">
-      {#if source}<img src={source} alt="Originale privato per modifica" onload={event => { const image = event.currentTarget as HTMLImageElement; width = image.naturalWidth; height = image.naturalHeight; }} onerror={() => error = 'Originale non decodificabile dal browser'} />{/if}
-      <canvas bind:this={canvas} onclick={position} tabindex="0" role="button" aria-label="Posiziona oggetto selezionato; frecce per spostare di un pixel" onkeydown={event => {
-        if (!object || processing || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
-        event.preventDefault();
-        object.x = Math.max(0, Math.min(width-object.width, object.x + (event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0)));
-        object.y = Math.max(0, Math.min(height-object.height, object.y + (event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0)));
-      }}></canvas>
-      {#each edit.masks as mask}<div class="mask" style:left={`${mask.x/width*100}%`} style:top={`${mask.y/height*100}%`} style:width={`${mask.width/width*100}%`} style:height={`${mask.height/height*100}%`}></div>{/each}
-    </div>
-    <p>{width} × {height} pixel originali. Anteprima composta aggiornata dopo Applica immagine.</p>
-    <button onclick={() => add('arrow')}>Aggiungi freccia</button>
-    <button onclick={() => add('rectangle')}>Aggiungi rettangolo</button>
-    <button onclick={() => add('text')}>Aggiungi testo</button>
-    <ol>{#each edit.objects as item, index (item.id)}<li>
-      <button aria-label={`Seleziona oggetto ${index+1}`} aria-pressed={selected === item.id} onclick={() => selected = item.id}>{item.kind}: {item.text || item.id}</button>
-      <button aria-label={`Elimina oggetto ${index+1}`} onclick={() => { edit.objects.splice(index,1); }}>Elimina oggetto</button>
-    </li>{/each}</ol>
-    {#if object}
-      <h5>Oggetto selezionato</h5>
-      {@render coordinates(object, 'oggetto')}
-      {#if object.kind === 'arrow'}
-        <label>Direzione freccia <select value={object.direction ?? 'down-right'} onchange={event => { if (object) object.direction = event.currentTarget.value as ImageArrowDirection; }}>
-          <option value="up">Su ↑</option><option value="down">Giù ↓</option>
-          <option value="left">Sinistra ←</option><option value="right">Destra →</option>
-          <option value="up-left">Su a sinistra ↖</option><option value="up-right">Su a destra ↗</option>
-          <option value="down-left">Giù a sinistra ↙</option><option value="down-right">Giù a destra ↘</option>
-        </select></label>
+<dialog
+  bind:this={dialog}
+  class="image-editor-dialog"
+  aria-label="Modifica immagine"
+  oncancel={event => {
+    event.preventDefault();
+  }}
+  onkeydown={handleKeyDown}
+  onkeyup={handleKeyUp}
+>
+  <section class="image-editor-workspace" aria-label="Oggetti immagine">
+    <header class="editor-toolbar">
+      <div class="toolbar-group" role="toolbar" aria-label="Strumenti immagine">
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'select'} onclick={() => activateTool('select')}>Selezione (V)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'rectangle'} onclick={() => activateTool('rectangle')}>Rettangolo (R)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'crop'} onclick={() => activateTool('crop')}>Ritaglia (C)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'mask'} onclick={() => activateTool('mask')}>Oscuramento (M)</button>
+        {#if edit.crop}
+          <button type="button" disabled={processing || !width} onclick={() => { edit.crop = null; if (tool === 'crop') tool = 'select'; }}>Rimuovi ritaglio</button>
+        {/if}
+        {#if selection}
+          <button type="button" disabled={processing || !width} onclick={deleteSelection}>Elimina selezione</button>
+        {/if}
+      </div>
+
+      <div class="toolbar-group" role="group" aria-label="Zoom immagine">
+        <button type="button" disabled={processing || !width} aria-label="Riduci zoom" onclick={() => zoomBy(1 / 1.25)}>-</button>
+        <span class="zoom-readout" data-testid="zoom-level">{zoomPercent}%</span>
+        <button type="button" disabled={processing || !width} aria-label="Aumenta zoom" onclick={() => zoomBy(1.25)}>+</button>
+        <button type="button" disabled={processing || !width} onclick={fitToStage}>Adatta</button>
+        <button type="button" disabled={processing || !width} onclick={setActualSize}>100%</button>
+      </div>
+
+      <div class="toolbar-group toolbar-actions">
+        <button type="button" disabled={processing} onclick={oncancel}>Annulla modifica immagine</button>
+        <button type="button" class="primary-action" disabled={processing || !width} onclick={apply}>Applica immagine</button>
+      </div>
+    </header>
+
+    {#if error}<p class="editor-alert" role="alert">{error}</p>{/if}
+    {#if processing}<p class="editor-status" role="status">Composizione annotazioni…</p>{/if}
+
+    <div
+      bind:this={stage}
+      class="editor-stage"
+      class:panning={spaceDown || drag?.mode === 'pan'}
+      class:drawing={tool === 'rectangle' || tool === 'mask' || tool === 'crop'}
+      tabindex="-1"
+      role="application"
+      aria-label="Area di modifica immagine"
+      onwheel={handleWheel}
+      onpointerdown={handlePointerDown}
+      onpointermove={handlePointerMove}
+      onpointerup={finishPointer}
+      onpointercancel={finishPointer}
+      onauxclick={event => { if (event.button === 1) event.preventDefault(); }}
+    >
+      {#if source}
+        <div
+          class="canvas-plane"
+          style:width={`${width}px`}
+          style:height={`${height}px`}
+          style:transform={`translate(${viewport.offsetX}px, ${viewport.offsetY}px) scale(${viewport.scale})`}
+        >
+          <img
+            src={source}
+            alt="Originale privato per modifica"
+            draggable="false"
+            onload={event => {
+              const image = event.currentTarget as HTMLImageElement;
+              width = image.naturalWidth;
+              height = image.naturalHeight;
+            }}
+            onerror={() => (error = 'Originale non decodificabile dal browser')}
+          />
+          <canvas bind:this={canvas} class="annotation-canvas"></canvas>
+          {#each edit.masks as mask, index (index)}
+            <div
+              class="mask-rect"
+              data-testid={`mask-${index}`}
+              style:left={`${mask.x}px`}
+              style:top={`${mask.y}px`}
+              style:width={`${mask.width}px`}
+              style:height={`${mask.height}px`}
+            ></div>
+          {/each}
+          {#if draftRect && draftKind}
+            <div
+              class={draftKind === 'mask' ? 'draft-mask' : 'draft-rectangle'}
+              style:left={`${draftRect.x}px`}
+              style:top={`${draftRect.y}px`}
+              style:width={`${draftRect.width}px`}
+              style:height={`${draftRect.height}px`}
+            ></div>
+          {/if}
+        </div>
       {/if}
-      {#if object.kind === 'text'}<label>Testo oggetto <input bind:value={object.text} maxlength="4096" /></label>{/if}
-    {/if}
-    <button onclick={() => edit.crop = { x:0,y:0,width,height }}>Ritaglia</button>
-    {#if edit.crop}{@render coordinates(edit.crop, 'ritaglio')}<button onclick={() => edit.crop = null}>Rimuovi ritaglio</button>{/if}
-    <button onclick={() => edit.masks.push(rect())}>Aggiungi oscuramento</button>
-    {#each edit.masks as mask, index}
-      {@render coordinates(mask, `oscuramento ${index+1}`)}
-      <button aria-label={`Elimina oscuramento ${index+1}`} onclick={() => edit.masks.splice(index,1)}>Elimina oscuramento</button>
-    {/each}
-    <button onclick={apply}>Applica immagine</button>
-  </fieldset>
-  <button disabled={processing} onclick={oncancel}>Annulla modifica immagine</button>
-  {#if processing}<p role="status">Composizione annotazioni…</p>{/if}
-</section>
+
+      {#if width > 0 && height > 0 && edit.crop}
+        {@const imgBox = screenBox({ x: 0, y: 0, width, height })}
+        {@const cropBox = screenBox(edit.crop)}
+        <div class="crop-shade" data-testid="crop-shade-top" style:left={`${imgBox.left}px`} style:top={`${imgBox.top}px`} style:width={`${imgBox.width}px`} style:height={`${Math.max(0, cropBox.top - imgBox.top)}px`}></div>
+        <div class="crop-shade" data-testid="crop-shade-bottom" style:left={`${imgBox.left}px`} style:top={`${cropBox.top + cropBox.height}px`} style:width={`${imgBox.width}px`} style:height={`${Math.max(0, imgBox.top + imgBox.height - (cropBox.top + cropBox.height))}px`}></div>
+        <div class="crop-shade" data-testid="crop-shade-left" style:left={`${imgBox.left}px`} style:top={`${cropBox.top}px`} style:width={`${Math.max(0, cropBox.left - imgBox.left)}px`} style:height={`${cropBox.height}px`}></div>
+        <div class="crop-shade" data-testid="crop-shade-right" style:left={`${cropBox.left + cropBox.width}px`} style:top={`${cropBox.top}px`} style:width={`${Math.max(0, imgBox.left + imgBox.width - (cropBox.left + cropBox.width))}px`} style:height={`${cropBox.height}px`}></div>
+        <div
+          class="crop-frame"
+          data-testid="crop-frame"
+          style:left={`${cropBox.left}px`}
+          style:top={`${cropBox.top}px`}
+          style:width={`${cropBox.width}px`}
+          style:height={`${cropBox.height}px`}
+        ></div>
+        {#if tool === 'crop'}
+          {#each screenHandles(edit.crop) as handle (handle.id)}
+            <div
+              class="resize-handle crop-handle"
+              data-crop-handle={handle.id}
+              style:left={`${handle.left}px`}
+              style:top={`${handle.top}px`}
+            ></div>
+          {/each}
+        {/if}
+      {/if}
+
+      {#if width > 0 && height > 0 && selectedRect && tool !== 'crop'}
+        {@const selBox = screenBox(selectedRect)}
+        <div
+          class="selection-box"
+          data-testid="selection-box"
+          style:left={`${selBox.left}px`}
+          style:top={`${selBox.top}px`}
+          style:width={`${selBox.width}px`}
+          style:height={`${selBox.height}px`}
+        ></div>
+        {#each screenHandles(selectedRect) as handle (handle.id)}
+          <div
+            class="resize-handle"
+            data-handle={handle.id}
+            style:left={`${handle.left}px`}
+            style:top={`${handle.top}px`}
+          ></div>
+        {/each}
+      {/if}
+    </div>
+
+    <footer class="editor-footer">
+      <span>{width} × {height} px</span>
+      <span>Annotazioni: {edit.objects.length} · Oscuramenti: {edit.masks.length}{edit.crop ? ` · Ritaglio: ${edit.crop.width}×${edit.crop.height}` : ''}</span>
+      <span>Spazio+trascina: pan · Ctrl+rotellina: zoom · Ctrl+Invio: applica</span>
+    </footer>
+  </section>
 </dialog>
-{#snippet coordinates(rect: ImageRect, label: string)}
-  <div class="coordinates">
-    <label>X {label} <input type="number" min="0" max={width-rect.width} step="1" bind:value={rect.x} /></label>
-    <label>Y {label} <input type="number" min="0" max={height-rect.height} step="1" bind:value={rect.y} /></label>
-    <label>Larghezza {label} <input type="number" min="1" max={width-rect.x} step="1" bind:value={rect.width} /></label>
-    <label>Altezza {label} <input type="number" min="1" max={height-rect.y} step="1" bind:value={rect.height} /></label>
-  </div>
-{/snippet}
+
 <style>
-  dialog { width: min(90vw, 50rem); max-height: 85vh; overflow: auto; }
-  .surface { position: relative; width: 100%; }
-  .surface img { display: block; width: 100%; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .mask { position: absolute; background: black; pointer-events: none; }
-  .coordinates { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
-  label { display: grid; margin: .4rem 0; }
-  input { width: 100%; min-width: 0; box-sizing: border-box; }
-  button { margin: .2rem; }
+  .image-editor-dialog {
+    width: min(96vw, calc(100vw - 1.5rem));
+    height: min(94vh, calc(100vh - 1.5rem));
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    border: 1px solid var(--border, #3a3f4b);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--surface, #1d2026);
+    color: var(--text, #f1f3f5);
+  }
+  .image-editor-dialog::backdrop {
+    background: rgba(10, 12, 16, 0.72);
+  }
+  .image-editor-workspace {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+  .editor-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+    padding: 0.45rem 0.65rem;
+    border-bottom: 1px solid rgba(128, 136, 152, 0.3);
+    background: var(--surface, #f5f6f8);
+    flex: 0 0 auto;
+  }
+  .toolbar-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .editor-toolbar button {
+    padding: 0.28rem 0.52rem;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 136, 152, 0.45);
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+  .editor-toolbar button[aria-pressed='true'] {
+    background: #e02020;
+    border-color: #b81818;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .editor-toolbar button.primary-action {
+    background: #176599;
+    border-color: #124f78;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .editor-toolbar button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .zoom-readout {
+    min-width: 3.4rem;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.9rem;
+  }
+  .editor-alert {
+    margin: 0;
+    padding: 0.45rem 0.75rem;
+    background: #7f1d1d;
+    color: #ffffff;
+    font-size: 0.9rem;
+  }
+  .editor-status {
+    margin: 0;
+    padding: 0.4rem 0.75rem;
+    background: rgba(23, 101, 153, 0.16);
+    font-size: 0.9rem;
+  }
+  .editor-stage {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    user-select: none;
+    touch-action: none;
+    background-color: #20242c;
+    background-image:
+      linear-gradient(45deg, #272c36 25%, transparent 25%),
+      linear-gradient(-45deg, #272c36 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #272c36 75%),
+      linear-gradient(-45deg, transparent 75%, #272c36 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+    outline: none;
+  }
+  .editor-stage.drawing {
+    cursor: crosshair;
+  }
+  .editor-stage.panning {
+    cursor: grab;
+  }
+  .canvas-plane {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    pointer-events: none;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+  }
+  .canvas-plane img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .annotation-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .mask-rect,
+  .draft-mask {
+    position: absolute;
+    background: #000000;
+    pointer-events: none;
+  }
+  .draft-rectangle {
+    position: absolute;
+    border: 3px solid #e02020;
+    box-shadow: 0 0 0 1px #ffffff;
+    border-radius: 4px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .crop-shade {
+    position: absolute;
+    background: rgba(0, 0, 0, 0.52);
+    pointer-events: none;
+  }
+  .crop-frame {
+    position: absolute;
+    border: 2px dashed #ffffff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .selection-box {
+    position: absolute;
+    border: 1.5px solid #2563eb;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .resize-handle {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    background: #ffffff;
+    border: 2px solid #2563eb;
+    border-radius: 2px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .crop-handle {
+    border-color: #e02020;
+  }
+  .editor-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.4rem 0.75rem;
+    border-top: 1px solid rgba(128, 136, 152, 0.3);
+    background: var(--surface, #f5f6f8);
+    font-size: 0.82rem;
+    opacity: 0.9;
+    flex: 0 0 auto;
+  }
 </style>

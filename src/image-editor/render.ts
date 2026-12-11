@@ -1,0 +1,136 @@
+import type { ImageArrowDirection, ImageObject } from '../projects';
+import { proportionalStyle, type AnnotationStyle } from './style';
+
+const LEGACY_ARROW_DIRECTIONS: Record<ImageArrowDirection, [number, number, number, number]> = {
+  up: [0.5, 1, 0.5, 0],
+  down: [0.5, 0, 0.5, 1],
+  left: [1, 0.5, 0, 0.5],
+  right: [0, 0.5, 1, 0.5],
+  'up-left': [1, 1, 0, 0],
+  'up-right': [0, 1, 1, 0],
+  'down-left': [1, 0, 0, 1],
+  'down-right': [0, 0, 1, 1],
+};
+
+function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawRectangle(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
+  const outerStroke = style.strokeWidth + style.haloWidth * 2;
+  const inset = Math.min(outerStroke / 2, item.width / 2, item.height / 2);
+  const w = Math.max(0, item.width - inset * 2);
+  const h = Math.max(0, item.height - inset * 2);
+  const radius = Math.min(style.cornerRadius, w / 4, h / 4);
+
+  ctx.save();
+  ctx.shadowColor = style.shadowColor;
+  ctx.shadowBlur = style.shadowBlur;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+  ctx.strokeStyle = style.haloColor;
+  ctx.lineWidth = outerStroke;
+  ctx.lineJoin = 'round';
+  roundedRectPath(ctx, item.x + inset, item.y + inset, w, h, radius);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.strokeStyle = style.strokeColor;
+  ctx.lineWidth = style.strokeWidth;
+  ctx.lineJoin = 'round';
+  roundedRectPath(ctx, item.x + inset, item.y + inset, w, h, radius);
+  ctx.stroke();
+}
+
+function drawArrow(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
+  const [sx, sy, ex, ey] = LEGACY_ARROW_DIRECTIONS[item.direction ?? 'down-right'];
+  const margin = style.strokeWidth / 2 + style.haloWidth;
+  const mx = Math.min(margin, item.width / 2);
+  const my = Math.min(margin, item.height / 2);
+  const startX = item.x + mx + sx * (item.width - 2 * mx);
+  const startY = item.y + my + sy * (item.height - 2 * my);
+  const endX = item.x + mx + ex * (item.width - 2 * mx);
+  const endY = item.y + my + ey * (item.height - 2 * my);
+  const angle = Math.atan2(endY - startY, endX - startX);
+  const headLen = Math.min(style.arrowHeadLength, Math.max(6, Math.hypot(endX - startX, endY - startY) * 0.45));
+
+  const strokeArrow = () => {
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.moveTo(endX - headLen * Math.cos(angle - 0.5), endY - headLen * Math.sin(angle - 0.5));
+    ctx.lineTo(endX, endY);
+    ctx.lineTo(endX - headLen * Math.cos(angle + 0.5), endY - headLen * Math.sin(angle + 0.5));
+    ctx.stroke();
+  };
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = style.shadowColor;
+  ctx.shadowBlur = style.shadowBlur;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+  ctx.strokeStyle = style.haloColor;
+  ctx.lineWidth = style.strokeWidth + style.haloWidth * 2;
+  strokeArrow();
+  ctx.restore();
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = style.strokeColor;
+  ctx.lineWidth = style.strokeWidth;
+  strokeArrow();
+}
+
+function drawText(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
+  const border = Math.max(1.5, style.strokeWidth * 0.75);
+  const inset = Math.min(border / 2, item.width / 2, item.height / 2);
+  const w = Math.max(0, item.width - inset * 2);
+  const h = Math.max(0, item.height - inset * 2);
+  const radius = Math.min(style.cornerRadius, w / 4, h / 4);
+
+  ctx.fillStyle = style.labelBackground;
+  roundedRectPath(ctx, item.x + inset, item.y + inset, w, h, radius);
+  ctx.fill();
+  ctx.strokeStyle = style.strokeColor;
+  ctx.lineWidth = border;
+  ctx.stroke();
+
+  ctx.fillStyle = style.textColor;
+  ctx.font = `600 ${style.fontSize}px sans-serif`;
+  ctx.textBaseline = 'top';
+  const lines = (item.text || '').split('\n');
+  const lineHeight = Math.round(style.fontSize * 1.25);
+  const padX = Math.min(style.textPadding + border, Math.max(2, item.width / 8));
+  const padY = Math.min(style.textPadding + border, Math.max(2, item.height / 8));
+  for (let i = 0; i < lines.length; i++) {
+    ctx.fillText(lines[i], item.x + padX, item.y + padY + i * lineHeight);
+  }
+}
+
+export function drawAnnotations(ctx: CanvasRenderingContext2D, width: number, height: number, objects: ImageObject[]) {
+  ctx.clearRect(0, 0, width, height);
+  const style = proportionalStyle(width, height);
+  for (const item of objects) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(item.x, item.y, item.width, item.height);
+    ctx.clip();
+    if (item.kind === 'rectangle') drawRectangle(ctx, item, style);
+    else if (item.kind === 'text') drawText(ctx, item, style);
+    else drawArrow(ctx, item, style);
+    ctx.restore();
+  }
+}

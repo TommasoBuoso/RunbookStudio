@@ -2115,7 +2115,19 @@ test('image errors preserve work and a file chooser never follows a changed step
 });
 
 
-test('image coordinate controls map a CSS-scaled canvas to original pixels and prevent raster races', async ({ page }) => {
+async function dragCanvas(page: Page, canvas: ReturnType<Page['locator']>, imgW: number, imgH: number, x1: number, y1: number, x2: number, y2: number) {
+  const box = (await canvas.boundingBox())!;
+  const sx = box.x + (x1 / imgW) * box.width;
+  const sy = box.y + (y1 / imgH) * box.height;
+  const ex = box.x + (x2 / imgW) * box.width;
+  const ey = box.y + (y2 / imgH) * box.height;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  await page.mouse.move(ex, ey, { steps: 6 });
+  await page.mouse.up();
+}
+
+test('image editor opens only manually, occupies near-fullscreen without numeric coordinate inputs, and prevents raster races', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.evaluate(() => {
@@ -2124,184 +2136,284 @@ test('image coordinate controls map a CSS-scaled canvas to original pixels and p
   });
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
-  await blockAction(page, 'Modifica immagine 1');
+  const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
+  await expect(dialog).not.toBeVisible();
+
+  await page.getByRole('button', { name: 'Controlli immagine 1', exact: true }).click();
+  await expect(dialog).toBeVisible();
   const editor = page.getByRole('region', { name: 'Oggetti immagine' });
-  await editor.getByRole('button', { name: 'Aggiungi freccia', exact: true }).click();
-  await editor.getByLabel('Larghezza oggetto', { exact: true }).fill('40');
-  await editor.getByLabel('Altezza oggetto', { exact: true }).fill('20');
-  const canvas = editor.locator('canvas');
-  await expect(page.getByRole('dialog', { name: 'Modifica immagine', exact: true })).toBeVisible();
+  const dialogBox = (await dialog.boundingBox())!;
+  const viewportSize = page.viewportSize()!;
+  expect(dialogBox.width).toBeGreaterThan(viewportSize.width * 0.85);
+  expect(dialogBox.height).toBeGreaterThan(viewportSize.height * 0.85);
+  await expect(editor.locator('input[type="number"]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Pubblica', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Pulisci versioni precedenti', exact: true })).toBeDisabled();
+
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 400);
   const box = (await canvas.boundingBox())!;
   expect(Math.round(box.width)).not.toBe(400);
-  await canvas.click({ position: { x: box.width * 200.5 / 400, y: box.height * 50.5 / 200 } });
-  await expect(editor.getByLabel('X oggetto', { exact: true })).toHaveValue('200');
-  await expect(editor.getByLabel('Y oggetto', { exact: true })).toHaveValue('50');
-  await canvas.press('ArrowRight');
-  await expect(editor.getByLabel('X oggetto', { exact: true })).toHaveValue('201');
+
+  await editor.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+  await dragCanvas(page, canvas, 400, 200, 100, 40, 200, 100);
+  await page.keyboard.press('ArrowRight');
+
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_image_import', { pause: true, fail: true }));
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
-  await expect(editor.getByLabel('X oggetto', { exact: true })).toBeDisabled();
+  await expect(editor.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toBeDisabled();
   await expect(editor.getByRole('button', { name: 'Annulla modifica immagine', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Annulla', exact: true })).toBeDisabled();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_image_import'));
   await expect(editor.getByRole('alert')).toContainText('Scrittura livello non completata');
-  await expect(editor.getByLabel('X oggetto', { exact: true })).toHaveValue('201');
+
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_image_import', { pause: false, fail: false }));
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-  await blockAction(page, 'Modifica immagine 1');
-  await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-  await expect(editor.getByLabel('X oggetto', { exact: true })).toHaveValue('201');
-  await expect(editor.getByLabel('Y oggetto', { exact: true })).toHaveValue('50');
+
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit);
+  expect(saved.objects).toHaveLength(1);
+  expect(saved.objects[0]).toMatchObject({ kind: 'rectangle', x: 101, y: 40, width: 100, height: 60 });
 });
 
-test('arrow directions persist after reopen and rasterize actual arrowheads in every orientation on a private transparent layer', async ({ page }) => {
+test('image editor supports zoom, pan, continuous rectangle and mask drawing, handle resize, clamping, crop overlay, and keyboard shortcuts', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Frecce');
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Canvas ShareX');
   await page.evaluate(() => {
-    const source = document.createElement('canvas'); source.width = 100; source.height = 100;
-    const ctx = source.getContext('2d')!; ctx.fillStyle = 'blue'; ctx.fillRect(0, 0, 100, 100);
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#336699'; ctx.fillRect(0, 0, 400, 200);
     return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
   });
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await blockAction(page, 'Modifica immagine 1');
   const editor = page.getByRole('region', { name: 'Oggetti immagine' });
-  for (const [direction, tip, tail] of [
-    ['right', [90, 45], [10, 45]], ['left', [10, 45], [90, 45]],
-    ['up', [45, 10], [45, 90]], ['down', [45, 90], [45, 10]],
-    ['up-left', [9, 3], [90, 96]], ['up-right', [90, 3], [10, 96]],
-    ['down-left', [9, 96], [90, 4]], ['down-right', [90, 96], [10, 4]],
-  ] as const) {
-    await blockAction(page, 'Modifica immagine 1');
-    if (direction === 'right') {
-      await editor.getByRole('button', { name: 'Aggiungi freccia', exact: true }).click();
-      await expect(editor.getByRole('combobox', { name: 'Direzione freccia', exact: true })).toHaveValue('down-right');
-      await editor.getByLabel('Larghezza oggetto', { exact: true }).fill('100');
-      await editor.getByLabel('Altezza oggetto', { exact: true }).fill('100');
-      await editor.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
-    } else await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-    await editor.getByRole('combobox', { name: 'Direzione freccia', exact: true }).selectOption(direction);
-    await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
-    await expect(editor).not.toBeVisible();
-    const raster = await page.evaluate(async ({ tip, tail }) => {
-      const bytes = await (window as any).__TAURI_INTERNALS__.invoke('test_image_layer');
-      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
-      const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-      const ctx = canvas.getContext('2d')!; ctx.drawImage(image, 0, 0); image.close();
-      const pixel = (x: number, y: number) => Array.from(ctx.getImageData(x, y, 1, 1).data);
-      return { width: canvas.width, height: canvas.height, tip: pixel(...tip as [number, number]), tail: pixel(...tail as [number, number]), background: pixel(5, 30) };
-    }, { tip, tail });
-    const capturedObjects = await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_image_objects'));
-    expect(capturedObjects).toMatchObject([{ kind: 'arrow', direction, x: 0, y: 0, width: 100, height: 100 }]);
-    expect(raster).toEqual({ width: 100, height: 100, tip: [224, 32, 32, 255], tail: [0, 0, 0, 0], background: [0, 0, 0, 0] });
-    await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-    await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
-    await page.getByRole('button', { name: 'Frecce', exact: true }).click();
-    await blockAction(page, 'Modifica immagine 1');
-    await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-    await expect(editor.getByRole('combobox', { name: 'Direzione freccia', exact: true })).toHaveValue(direction);
-    await editor.getByRole('button', { name: 'Annulla modifica immagine', exact: true }).click();
+  const canvas = editor.locator('canvas');
+  const stage = editor.getByRole('application', { name: 'Area di modifica immagine', exact: true });
+  await expect(canvas).toHaveJSProperty('width', 400);
+
+  const initialZoom = await editor.getByTestId('zoom-level').textContent();
+  await editor.getByRole('button', { name: '100%', exact: true }).click();
+  await expect(editor.getByTestId('zoom-level')).toHaveText('100%');
+  await editor.getByRole('button', { name: 'Aumenta zoom', exact: true }).click();
+  await expect(editor.getByTestId('zoom-level')).toHaveText('125%');
+  await editor.getByRole('button', { name: 'Riduci zoom', exact: true }).click();
+  await expect(editor.getByTestId('zoom-level')).toHaveText('100%');
+  const stageBox = (await stage.boundingBox())!;
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up('Control');
+  expect(Number.parseInt((await editor.getByTestId('zoom-level').textContent())!, 10)).toBeGreaterThan(100);
+  await editor.getByRole('button', { name: 'Adatta', exact: true }).click();
+  await expect(editor.getByTestId('zoom-level')).toHaveText(initialZoom!);
+
+  const beforePan = (await canvas.boundingBox())!;
+  await page.keyboard.down('Space');
+  await page.mouse.move(stageBox.x + 200, stageBox.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(stageBox.x + 260, stageBox.y + 230, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  const afterPan = (await canvas.boundingBox())!;
+  expect(Math.round(afterPan.x - beforePan.x)).toBe(60);
+  expect(Math.round(afterPan.y - beforePan.y)).toBe(30);
+  await editor.getByRole('button', { name: 'Adatta', exact: true }).click();
+
+  await page.keyboard.press('r');
+  await expect(editor.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await dragCanvas(page, canvas, 400, 200, 20, 20, 120, 80);
+  await expect(editor.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await dragCanvas(page, canvas, 400, 200, 200, 40, 280, 120);
+
+  await dragCanvas(page, canvas, 400, 200, 70, 20, 90, 30);
+  const seHandle = editor.locator('[data-handle="se"]');
+  const handleBox = (await seHandle.boundingBox())!;
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+  await page.mouse.down();
+  const canvasBox = (await canvas.boundingBox())!;
+  await page.mouse.move(canvasBox.x + canvasBox.width + 80, canvasBox.y + canvasBox.height + 80, { steps: 4 });
+  await page.mouse.up();
+
+  await page.keyboard.press('Escape');
+  await expect(editor.getByTestId('selection-box')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(editor.getByRole('button', { name: 'Selezione (V)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.keyboard.press('m');
+  await expect(editor.getByRole('button', { name: 'Oscuramento (M)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await dragCanvas(page, canvas, 400, 200, 10, 140, 90, 190);
+  await dragCanvas(page, canvas, 400, 200, 100, 140, 150, 180);
+  await expect(editor.getByTestId('mask-1')).toBeVisible();
+  await page.keyboard.press('Delete');
+  await expect(editor.getByTestId('mask-1')).toHaveCount(0);
+  await expect(editor.getByTestId('mask-0')).toBeVisible();
+
+  await page.keyboard.press('c');
+  await expect(editor.getByRole('button', { name: 'Ritaglia (C)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const cropSe = editor.locator('[data-crop-handle="se"]');
+  const cropSeBox = (await cropSe.boundingBox())!;
+  const currentCanvasBox = (await canvas.boundingBox())!;
+  await page.mouse.move(cropSeBox.x + cropSeBox.width / 2, cropSeBox.y + cropSeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(currentCanvasBox.x + currentCanvasBox.width * 0.75, currentCanvasBox.y + currentCanvasBox.height * 0.75, { steps: 4 });
+  await page.mouse.up();
+
+  await page.keyboard.press('v');
+  await expect(editor.getByTestId('crop-frame')).toBeVisible();
+  await expect(editor.getByTestId('crop-shade-right')).toBeVisible();
+
+  await page.keyboard.press('Control+Enter');
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const stored = await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit);
+  expect(stored.objects).toHaveLength(2);
+  for (const obj of stored.objects) {
+    expect(obj.x).toBeGreaterThanOrEqual(0);
+    expect(obj.y).toBeGreaterThanOrEqual(0);
+    expect(obj.x + obj.width).toBeLessThanOrEqual(400);
+    expect(obj.y + obj.height).toBeLessThanOrEqual(200);
   }
+  expect(stored.objects[0].x + stored.objects[0].width).toBe(400);
+  expect(stored.objects[0].y + stored.objects[0].height).toBe(200);
+  expect(stored.masks).toEqual([{ x: 10, y: 140, width: 80, height: 50 }]);
+  expect(stored.crop.width).toBeLessThan(400);
+  expect(stored.crop.height).toBeLessThan(200);
 });
 
-test('regenerated text and position pixels match the captured typed objects and reopened editor; deleting all clears the layer', async ({ page }) => {
+test('legacy arrows and existing text annotations render, persist identically on reopen, and deleting all clears the layer', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await openMetadata(page);
-  await page.getByLabel('Titolo guida', { exact: true }).fill('Testo raster');
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Legacy oggetti');
   await page.evaluate(() => {
-    const canvas = document.createElement('canvas'); canvas.width = 120; canvas.height = 60;
-    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: canvas.toDataURL() });
+    const source = document.createElement('canvas'); source.width = 200; source.height = 100;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#ddeeff'; ctx.fillRect(0, 0, 200, 100);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
   });
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
-  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
-  let narrowInk = 0;
-  for (const [text, x] of [['I', 0], ['WWW', 60]] as const) {
-    await blockAction(page, 'Modifica immagine 1');
-    if (text === 'I') await editor.getByRole('button', { name: 'Aggiungi testo', exact: true }).click();
-    else await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-    await editor.getByLabel('Larghezza oggetto', { exact: true }).fill('60');
-    await editor.getByLabel('Testo oggetto', { exact: true }).fill(text);
-    await editor.getByLabel('X oggetto', { exact: true }).fill(String(x));
-    await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
-    await expect(editor).not.toBeVisible();
-    await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
-    const captured = await page.evaluate(async () => {
-      const invoke = (window as any).__TAURI_INTERNALS__.invoke;
-      const objects = await invoke('test_image_objects');
-      const bytes = await invoke('test_image_layer');
-      const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
-      const canvas = document.createElement('canvas'); canvas.width = 120; canvas.height = 60;
-      const ctx = canvas.getContext('2d')!; ctx.drawImage(image, 0, 0); image.close();
-      const pixels = Array.from(ctx.getImageData(0, 0, 120, 60).data);
-      const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
-      const edit = stored.projects[0][1].steps[0].blocks[0].edit;
-      return { objects, edit, pixels };
-    });
-    expect(captured.objects).toEqual(captured.edit.objects);
-    expect(captured.objects).toMatchObject([{ kind: 'text', text, x, y: 0, width: 60, height: 50 }]);
-    const ink = captured.pixels.filter((alpha, index) => index % 4 === 3 && alpha > 0).length;
-    expect(ink).toBeGreaterThan(0);
-    for (let y = 0; y < 60; y++) for (let outside = x === 0 ? 60 : 0; outside < (x === 0 ? 120 : 60); outside++) {
-      expect(captured.pixels[(y * 120 + outside) * 4 + 3]).toBe(0);
-    }
-    if (text === 'I') narrowInk = ink;
-    else expect(ink).toBeGreaterThan(narrowInk * 3);
-    await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
-    await page.getByRole('button', { name: 'Testo raster', exact: true }).click();
-    await blockAction(page, 'Modifica immagine 1');
-    await expect(editor.locator('canvas')).toHaveJSProperty('width', 120);
-    const reopened = await editor.locator('canvas').evaluate((canvas: HTMLCanvasElement) => Array.from(canvas.getContext('2d')!.getImageData(0, 0, 120, 60).data));
-    expect(reopened).toEqual(captured.pixels);
-    await editor.getByRole('button', { name: 'Annulla modifica immagine', exact: true }).click();
-  }
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(() => {
+    const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
+    const project = stored.projects[0][1];
+    const image = project.steps[0].blocks[0];
+    project.schema_version = 3;
+    project.steps[0].blocks[0] = {
+      type: 'editedimage',
+      path: image.path,
+      alt: image.alt,
+      edit: {
+        version: 1,
+        layer: 'risorse/legacy.png',
+        crop: null,
+        masks: [],
+        objects: [
+          { id: 'arrow-legacy', kind: 'arrow', direction: 'right', x: 10, y: 10, width: 80, height: 40 },
+          { id: 'text-legacy', kind: 'text', text: 'Nota esistente', x: 100, y: 20, width: 90, height: 40 },
+        ],
+      },
+    };
+    sessionStorage.setItem('mock-projects', JSON.stringify(stored));
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 200; source.height = 100;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#ddeeff'; ctx.fillRect(0, 0, 200, 100);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Legacy oggetti', exact: true }).click();
+
   await blockAction(page, 'Modifica immagine 1');
-  await editor.getByRole('button', { name: 'Elimina oggetto 1', exact: true }).click();
+  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 200);
+  const livePixels = await canvas.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0, 0, 200, 100).data));
+  expect(livePixels.some((value, index) => index % 4 === 3 && value > 0)).toBe(true);
+
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+
+  const captured = await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const objects = await invoke('test_image_objects');
+    const bytes = await invoke('test_image_layer');
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+    const offscreen = document.createElement('canvas'); offscreen.width = 200; offscreen.height = 100;
+    const ctx = offscreen.getContext('2d')!; ctx.drawImage(bitmap, 0, 0); bitmap.close();
+    return { objects, pixels: Array.from(ctx.getImageData(0, 0, 200, 100).data) };
+  });
+  expect(captured.objects).toEqual([
+    { id: 'arrow-legacy', kind: 'arrow', direction: 'right', x: 10, y: 10, width: 80, height: 40 },
+    { id: 'text-legacy', kind: 'text', text: 'Nota esistente', x: 100, y: 20, width: 90, height: 40 },
+  ]);
+  expect(captured.pixels).toEqual(livePixels);
+
+  await blockAction(page, 'Modifica immagine 1');
+  await expect(canvas).toHaveJSProperty('width', 200);
+  const reopenedPixels = await canvas.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0, 0, 200, 100).data));
+  expect(reopenedPixels).toEqual(captured.pixels);
+
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.click(box.x + (50 / 200) * box.width, box.y + (30 / 100) * box.height);
+  await page.keyboard.press('Delete');
+  await page.mouse.click(box.x + (140 / 200) * box.width, box.y + (40 / 100) * box.height);
+  await page.keyboard.press('Backspace');
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit)).toMatchObject({ objects: [], layer: null });
-  await blockAction(page, 'Modifica immagine 1');
-  await expect(editor.locator('canvas')).toHaveJSProperty('width', 120);
-  expect(await editor.locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('2d')!.getImageData(0, 0, 120, 60).data.some(value => value !== 0))).toBe(false);
 });
 
-test('image objects remain independently editable after apply, undo and reopen', async ({ page }) => {
+test('image objects, crop, and masks remain independently editable after apply, undo and reopen', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await openMetadata(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Oggetti');
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 200; canvas.height = 100;
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: canvas.toDataURL() });
+  });
   await insert(page, 'capture', 0, false);
   await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await blockAction(page, 'Modifica immagine 1');
   const editor = page.getByRole('region', { name: 'Oggetti immagine' });
-  await editor.getByRole('button', { name: 'Aggiungi testo', exact: true }).click();
-  await editor.getByLabel('Testo oggetto').fill('Primo');
-  await editor.getByRole('button', { name: 'Aggiungi rettangolo', exact: true }).click();
-  await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-  await expect(editor.getByLabel('Testo oggetto')).toHaveValue('Primo');
-  await editor.getByLabel('Testo oggetto').fill('Corretto');
-  await editor.getByRole('button', { name: 'Ritaglia', exact: true }).click();
-  await editor.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 200);
+
+  await editor.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+  await dragCanvas(page, canvas, 200, 100, 20, 15, 90, 55);
+  await editor.getByRole('button', { name: 'Ritaglia (C)', exact: true }).click();
+  await editor.getByRole('button', { name: 'Oscuramento (M)', exact: true }).click();
+  await dragCanvas(page, canvas, 200, 100, 110, 20, 180, 70);
   await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(editor).not.toBeVisible();
+
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
   await page.getByRole('button', { name: 'Ripristina', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
   await page.getByRole('button', { name: 'Oggetti', exact: true }).click();
+
   await blockAction(page, 'Modifica immagine 1');
-  await editor.getByRole('button', { name: 'Seleziona oggetto 1', exact: true }).click();
-  await expect(editor.getByLabel('Testo oggetto')).toHaveValue('Corretto');
-  await expect(editor.getByRole('button', { name: 'Seleziona oggetto 2', exact: true })).toBeVisible();
-  await expect(editor.getByLabel('Larghezza ritaglio')).toHaveValue('1');
-  await expect(editor.getByLabel('Larghezza oscuramento 1')).toHaveValue('1');
+  await expect(canvas).toHaveJSProperty('width', 200);
+  await expect(editor.getByTestId('crop-frame')).toBeVisible();
+  await expect(editor.getByTestId('mask-0')).toBeVisible();
+  await editor.getByRole('button', { name: 'Rimuovi ritaglio', exact: true }).click();
+  await expect(editor.getByTestId('crop-frame')).toHaveCount(0);
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+  const reopenedEdit = await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit);
+  expect(reopenedEdit.crop).toBeNull();
+  expect(reopenedEdit.objects).toHaveLength(1);
+  expect(reopenedEdit.masks).toHaveLength(1);
 });
 
 test('record from chosen block, pause resume finish automatically returns a player with trim undo and reopen', async ({ page }) => {
@@ -2718,7 +2830,7 @@ test('inline images of the active step load independently of full guide preview 
   await blockAction(page, 'Modifica immagine 1');
   const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Ritaglia (C)', exact: true }).click();
   await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(inlineImage).not.toHaveAttribute('src', initialSrc!);
@@ -3237,7 +3349,7 @@ test('preview revokes blob URLs on single-media replacement, hiding preview, and
   await blockAction(page, 'Modifica immagine 2');
   const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Ritaglia (C)', exact: true }).click();
   await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(dialog).not.toBeVisible();
 
@@ -3515,7 +3627,7 @@ test('adding, modifying, or removing a single media block updates only that medi
   await blockAction(page, 'Modifica immagine 2');
   const dialog = page.getByRole('dialog', { name: 'Modifica immagine', exact: true });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'Aggiungi oscuramento', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Ritaglia (C)', exact: true }).click();
   await dialog.getByRole('button', { name: 'Applica immagine', exact: true }).click();
   await expect(dialog).not.toBeVisible();
 
