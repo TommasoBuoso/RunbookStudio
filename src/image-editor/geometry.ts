@@ -1,4 +1,5 @@
 import type { ImageObject, ImageRect } from '../projects';
+import { hitTestArrow } from './arrows';
 
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
@@ -184,6 +185,8 @@ export function hitTestScene(pointInImage: Point, objects: ImageObject[], masks:
         : obj.kind === 'badge'
           ? Math.hypot(pointInImage.x - (obj.x + obj.width / 2), pointInImage.y - (obj.y + obj.height / 2)) <=
             Math.min(obj.width, obj.height) / 2 + toleranceImagePx
+        : obj.kind === 'arrow'
+          ? hitTestArrow(pointInImage, obj, toleranceImagePx)
           : hitTestRect(pointInImage, obj, toleranceImagePx);
     if (hit) return { type: 'object', id: obj.id };
   }

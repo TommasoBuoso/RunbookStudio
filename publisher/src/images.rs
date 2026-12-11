@@ -34,11 +34,21 @@ pub enum ImageArrowDirection {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ImagePoint {
+    pub x: u32,
+    pub y: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImageObject {
     pub id: String,
     pub kind: ImageObjectKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<ImageArrowDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<ImagePoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<ImagePoint>,
     pub x: u32,
     pub y: u32,
     pub width: u32,
@@ -56,6 +66,11 @@ pub struct ImageEdit {
     pub layer: Option<String>,
     pub crop: Option<ImageRect>,
     pub masks: Vec<ImageRect>,
+}
+impl ImagePoint {
+    fn fits(&self, width: u32, height: u32) -> bool {
+        self.x <= width && self.y <= height
+    }
 }
 impl ImageRect {
     fn fits(&self, width: u32, height: u32) -> bool {
@@ -106,6 +121,17 @@ fn objects_safe(objects: &[ImageObject], width: u32, height: u32) -> bool {
             }
             .fits(width, height)
             && (o.direction.is_none() || o.kind == ImageObjectKind::Arrow)
+            && match (&o.from, &o.to) {
+                (Some(from), Some(to)) => {
+                    o.kind == ImageObjectKind::Arrow
+                        && o.direction.is_none()
+                        && from != to
+                        && from.fits(width, height)
+                        && to.fits(width, height)
+                }
+                (None, None) => true,
+                _ => false,
+            }
             && match o.kind {
                 ImageObjectKind::Text => o
                     .text
@@ -252,7 +278,10 @@ pub(super) fn compose(
 ) -> Result<Vec<u8>, String> {
     let (width, height, mut pixels, _) = decode(original)?;
     if let Some(edit) = edit {
-        if !edit.safe() || !edit.rects().all(|r| r.fits(width, height)) {
+        if !edit.safe()
+            || !objects_safe(&edit.objects, width, height)
+            || !edit.rects().all(|r| r.fits(width, height))
+        {
             return Err("Oggetti, ritaglio o oscuramenti non validi".into());
         }
         if let Some(layer) = layer {

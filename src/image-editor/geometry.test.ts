@@ -105,5 +105,12 @@ describe('image editor viewport and hit-testing', () => {
     expect(hitTestScene({ x: 12, y: 12 }, objects, masks, 6)).toEqual({ type: 'object', id: 'obj-1' });
     expect(hitTestScene({ x: 22, y: 50 }, objects, masks, 4)).toBeNull();
     expect(hitTestScene({ x: 200, y: 200 }, objects, masks, 6)).toBeNull();
+
+    const withArrow: ImageObject[] = [
+      ...objects,
+      { id: 'arr-1', kind: 'arrow', from: { x: 100, y: 10 }, to: { x: 200, y: 110 }, x: 100, y: 10, width: 100, height: 100 },
+    ];
+    expect(hitTestScene({ x: 150, y: 60 }, withArrow, masks, 6)).toEqual({ type: 'object', id: 'arr-1' });
+    expect(hitTestScene({ x: 190, y: 20 }, withArrow, masks, 6)).toBeNull();
   });
 });

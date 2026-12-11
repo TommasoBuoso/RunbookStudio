@@ -2371,6 +2371,117 @@ test('legacy arrows and existing text annotations render, persist identically on
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit)).toMatchObject({ objects: [], layer: null });
 });
 
+test('arrow tool draws free-point arrows with independent handles, Shift 45/90 snap, bounds clamping, and converts legacy arrows only on explicit edit', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Frecce libere');
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#ddeeff'; ctx.fillRect(0, 0, 400, 200);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await insert(page, 'capture', 0, false);
+  await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  await page.evaluate(() => {
+    const stored = JSON.parse(sessionStorage.getItem('mock-projects')!);
+    const project = stored.projects[0][1];
+    const image = project.steps[0].blocks[0];
+    project.schema_version = 3;
+    project.steps[0].blocks[0] = {
+      type: 'editedimage',
+      path: image.path,
+      alt: image.alt,
+      edit: {
+        version: 1,
+        layer: 'risorse/legacy.png',
+        crop: null,
+        masks: [],
+        objects: [
+          { id: 'arrow-legacy-keep', kind: 'arrow', direction: 'up-right', x: 20, y: 120, width: 60, height: 60 },
+          { id: 'arrow-legacy-edit', kind: 'arrow', direction: 'right', x: 220, y: 120, width: 80, height: 40 },
+        ],
+      },
+    };
+    sessionStorage.setItem('mock-projects', JSON.stringify(stored));
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#ddeeff'; ctx.fillRect(0, 0, 400, 200);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Frecce libere', exact: true }).click();
+
+  await blockAction(page, 'Modifica immagine 1');
+  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 400);
+
+  await page.keyboard.press('a');
+  await expect(editor.getByRole('button', { name: 'Freccia (A)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.keyboard.down('Shift');
+  await dragCanvas(page, canvas, 400, 200, 40, 40, 200, 52);
+  await page.keyboard.up('Shift');
+
+  await expect(editor.getByRole('button', { name: 'Freccia (A)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const fromHandle = editor.locator('[data-arrow-handle="from"]');
+  const toHandle = editor.locator('[data-arrow-handle="to"]');
+  await expect(fromHandle).toBeVisible();
+  await expect(toHandle).toBeVisible();
+
+  const toBox = (await toHandle.boundingBox())!;
+  const canvasBox = (await canvas.boundingBox())!;
+  await page.mouse.move(toBox.x + toBox.width / 2, toBox.y + toBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(canvasBox.x + canvasBox.width + 80, canvasBox.y + (90 / 200) * canvasBox.height, { steps: 5 });
+  await page.mouse.up();
+
+  const fromBox = (await fromHandle.boundingBox())!;
+  await page.mouse.move(fromBox.x + fromBox.width / 2, fromBox.y + fromBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(canvasBox.x + (60 / 400) * canvasBox.width, canvasBox.y + (20 / 200) * canvasBox.height, { steps: 5 });
+  await page.mouse.up();
+
+  await page.keyboard.press('v');
+  await page.mouse.click(canvasBox.x + (260 / 400) * canvasBox.width, canvasBox.y + (140 / 200) * canvasBox.height);
+  const legacyToHandle = editor.locator('[data-arrow-handle="to"]');
+  await expect(legacyToHandle).toBeVisible();
+  const legacyToBox = (await legacyToHandle.boundingBox())!;
+  await page.mouse.move(legacyToBox.x + legacyToBox.width / 2, legacyToBox.y + legacyToBox.height / 2);
+  await page.mouse.down();
+  await page.keyboard.down('Shift');
+  await page.mouse.move(canvasBox.x + (320 / 400) * canvasBox.width, canvasBox.y + (150 / 200) * canvasBox.height, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('mock-projects')!).projects[0][1].steps[0].blocks[0].edit);
+  expect(saved.objects).toHaveLength(3);
+  expect(saved.objects[0]).toEqual({ id: 'arrow-legacy-keep', kind: 'arrow', direction: 'up-right', x: 20, y: 120, width: 60, height: 60 });
+  expect(saved.objects[1].direction).toBeUndefined();
+  expect(saved.objects[1].from).toEqual({ x: 220, y: 140 });
+  expect(saved.objects[1].to.y).toBe(140);
+  expect(saved.objects[1].to.x).toBeGreaterThan(300);
+
+  expect(saved.objects[2].kind).toBe('arrow');
+  expect(saved.objects[2].direction).toBeUndefined();
+  expect(saved.objects[2].from.x).toBeGreaterThanOrEqual(55);
+  expect(saved.objects[2].from.x).toBeLessThanOrEqual(65);
+  expect(saved.objects[2].from.y).toBeGreaterThanOrEqual(15);
+  expect(saved.objects[2].from.y).toBeLessThanOrEqual(25);
+  expect(saved.objects[2].to.x).toBe(400);
+  expect(saved.objects[2].to.y).toBeGreaterThanOrEqual(85);
+  expect(saved.objects[2].to.y).toBeLessThanOrEqual(95);
+});
+
 test('image objects, crop, and masks remain independently editable after apply, undo and reopen', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();

@@ -4,6 +4,7 @@ import { resolveShortcut } from './shortcuts';
 describe('image editor keyboard shortcuts', () => {
   test('maps tool selection, escape, delete, apply, zoom, and nudge shortcuts', () => {
     expect(resolveShortcut({ key: 'v', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'select' });
+    expect(resolveShortcut({ key: 'a', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'arrow' });
     expect(resolveShortcut({ key: 'R', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'rectangle' });
     expect(resolveShortcut({ key: 't', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'text' });
     expect(resolveShortcut({ key: 'T', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'text' });
