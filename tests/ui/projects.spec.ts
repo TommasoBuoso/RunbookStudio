@@ -2527,6 +2527,116 @@ test('image objects, crop, and masks remain independently editable after apply, 
   expect(reopenedEdit.masks).toHaveLength(1);
 });
 
+test('inline text tool supports click auto-expand, drag wrap width, multiline Enter, Ctrl+Enter/click-outside confirm, empty discard, double-click edit, shortcut isolation, move/resize/delete, and persistence', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  await openMetadata(page);
+  await page.getByLabel('Titolo guida', { exact: true }).fill('Testo inline');
+  await page.evaluate(() => {
+    const source = document.createElement('canvas'); source.width = 400; source.height = 200;
+    const ctx = source.getContext('2d')!; ctx.fillStyle = '#ddeeff'; ctx.fillRect(0, 0, 400, 200);
+    return (window as any).__TAURI_INTERNALS__.invoke('test_image_source', { source: source.toDataURL() });
+  });
+  await insert(page, 'capture', 0, false);
+  await page.getByRole('button', { name: 'Cattura monitor', exact: true }).click();
+  await blockAction(page, 'Modifica immagine 1');
+  const editor = page.getByRole('region', { name: 'Oggetti immagine' });
+  const canvas = editor.locator('canvas');
+  await expect(canvas).toHaveJSProperty('width', 400);
+
+  await page.keyboard.press('t');
+  await expect(editor.getByRole('button', { name: 'Testo (T)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  const canvasBox = (await canvas.boundingBox())!;
+  const clickAt = async (x: number, y: number) => {
+    await page.mouse.click(canvasBox.x + (x / 400) * canvasBox.width, canvasBox.y + (y / 200) * canvasBox.height);
+  };
+
+  await clickAt(40, 30);
+  const inlineInput = editor.getByTestId('inline-text-editor');
+  await expect(inlineInput).toBeVisible();
+  await expect(inlineInput).toBeFocused();
+  const initialBox = (await inlineInput.boundingBox())!;
+
+  await page.keyboard.type('vr cm test');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('t');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Seconda riga');
+  await expect(editor.getByRole('button', { name: 'Testo (T)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  const expandedBox = (await inlineInput.boundingBox())!;
+  expect(expandedBox.width).toBeGreaterThan(initialBox.width);
+  expect(expandedBox.height).toBeGreaterThan(initialBox.height);
+
+  await page.keyboard.press('Control+Enter');
+  await expect(inlineInput).toHaveCount(0);
+  await expect(editor).toBeVisible();
+  await expect(editor.getByTestId('selection-box')).toBeVisible();
+
+  await clickAt(250, 30);
+  await expect(inlineInput).toBeVisible();
+  await page.keyboard.type('   ');
+  await page.keyboard.press('Control+Enter');
+  await expect(inlineInput).toHaveCount(0);
+
+  await dragCanvas(page, canvas, 400, 200, 220, 40, 340, 90);
+  await expect(inlineInput).toBeVisible();
+  await page.keyboard.type('Testo avvolto su larghezza fissa');
+  await clickAt(10, 180);
+  await expect(inlineInput).toHaveCount(0);
+
+  await page.keyboard.press('v');
+  await expect(editor.getByRole('button', { name: 'Selezione (V)', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.mouse.dblclick(canvasBox.x + (80 / 400) * canvasBox.width, canvasBox.y + (50 / 200) * canvasBox.height);
+  await expect(inlineInput).toBeVisible();
+  await expect(inlineInput).toHaveValue('vr cm test\nSeconda riga');
+  await page.keyboard.type(' ok');
+  await page.keyboard.press('Control+Enter');
+  await expect(inlineInput).toHaveCount(0);
+
+  await dragCanvas(page, canvas, 400, 200, 80, 50, 95, 60);
+  const seHandle = editor.locator('[data-handle="se"]');
+  const handleBox = (await seHandle.boundingBox())!;
+  await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handleBox.x + 25, handleBox.y + 15, { steps: 4 });
+  await page.mouse.up();
+
+  await clickAt(260, 60);
+  await page.keyboard.press('Delete');
+
+  const livePixels = await canvas.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0, 0, 400, 200).data));
+  expect(livePixels.some((value, index) => index % 4 === 3 && value > 0)).toBe(true);
+
+  await editor.getByRole('button', { name: 'Applica immagine', exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
+
+  const captured = await page.evaluate(async () => {
+    const invoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const objects = await invoke('test_image_objects');
+    const bytes = await invoke('test_image_layer');
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
+    const offscreen = document.createElement('canvas'); offscreen.width = 400; offscreen.height = 200;
+    const ctx = offscreen.getContext('2d')!; ctx.drawImage(bitmap, 0, 0); bitmap.close();
+    return { objects, pixels: Array.from(ctx.getImageData(0, 0, 400, 200).data) };
+  });
+  expect(captured.objects).toHaveLength(1);
+  expect(captured.objects[0]).toMatchObject({ kind: 'text', text: 'vr cm test\nSeconda riga ok' });
+  expect(captured.objects[0].x).toBeGreaterThanOrEqual(0);
+  expect(captured.objects[0].y).toBeGreaterThanOrEqual(0);
+  expect(captured.objects[0].x + captured.objects[0].width).toBeLessThanOrEqual(400);
+  expect(captured.objects[0].y + captured.objects[0].height).toBeLessThanOrEqual(200);
+  expect(captured.pixels).toEqual(livePixels);
+
+  await blockAction(page, 'Modifica immagine 1');
+  await expect(canvas).toHaveJSProperty('width', 400);
+  const reopenedPixels = await canvas.evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(0, 0, 400, 200).data));
+  expect(reopenedPixels).toEqual(captured.pixels);
+});
+
 test('record from chosen block, pause resume finish automatically returns a player with trim undo and reopen', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();

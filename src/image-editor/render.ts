@@ -1,6 +1,7 @@
 import type { ImageObject } from '../projects';
 import { LEGACY_ARROW_DIRECTIONS } from './arrows';
 import { proportionalStyle, type AnnotationStyle } from './style';
+import { textMetrics, wrapTextLines } from './text';
 
 function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
   const r = Math.max(0, Math.min(radius, width / 2, height / 2));
@@ -96,7 +97,8 @@ function drawArrow(ctx: CanvasRenderingContext2D, item: ImageObject, style: Anno
 }
 
 function drawText(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
-  const border = Math.max(1.5, style.strokeWidth * 0.75);
+  const metrics = textMetrics(style);
+  const border = metrics.border;
   const inset = Math.min(border / 2, item.width / 2, item.height / 2);
   const w = Math.max(0, item.width - inset * 2);
   const h = Math.max(0, item.height - inset * 2);
@@ -110,14 +112,14 @@ function drawText(ctx: CanvasRenderingContext2D, item: ImageObject, style: Annot
   ctx.stroke();
 
   ctx.fillStyle = style.textColor;
-  ctx.font = `600 ${style.fontSize}px sans-serif`;
+  ctx.font = metrics.font;
   ctx.textBaseline = 'top';
-  const lines = (item.text || '').split('\n');
-  const lineHeight = Math.round(style.fontSize * 1.25);
-  const padX = Math.min(style.textPadding + border, Math.max(2, item.width / 8));
-  const padY = Math.min(style.textPadding + border, Math.max(2, item.height / 8));
+  const padX = Math.min(metrics.padX, Math.max(2, item.width / 8));
+  const padY = Math.min(metrics.padY, Math.max(2, item.height / 8));
+  const contentWidth = Math.max(1, item.width - padX * 2);
+  const lines = wrapTextLines(item.text || '', contentWidth, text => ctx.measureText(text).width);
   for (let i = 0; i < lines.length; i++) {
-    ctx.fillText(lines[i], item.x + padX, item.y + padY + i * lineHeight);
+    ctx.fillText(lines[i], item.x + padX, item.y + padY + i * metrics.lineHeight);
   }
 }
 

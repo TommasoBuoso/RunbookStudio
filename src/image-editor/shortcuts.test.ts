@@ -6,6 +6,8 @@ describe('image editor keyboard shortcuts', () => {
     expect(resolveShortcut({ key: 'v', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'select' });
     expect(resolveShortcut({ key: 'a', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'arrow' });
     expect(resolveShortcut({ key: 'R', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'rectangle' });
+    expect(resolveShortcut({ key: 't', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'text' });
+    expect(resolveShortcut({ key: 'T', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'text' });
     expect(resolveShortcut({ key: 'c', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'crop' });
     expect(resolveShortcut({ key: 'm', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'tool', tool: 'mask' });
     expect(resolveShortcut({ key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false }, null)).toEqual({ type: 'escape' });
@@ -19,6 +21,9 @@ describe('image editor keyboard shortcuts', () => {
 
   test('ignores single-key shortcuts while typing inside form inputs but allows Ctrl+Enter and Escape', () => {
     expect(resolveShortcut({ key: 'r', ctrlKey: false, metaKey: false, shiftKey: false }, 'INPUT')).toBeNull();
+    expect(resolveShortcut({ key: 't', ctrlKey: false, metaKey: false, shiftKey: false }, 'TEXTAREA')).toBeNull();
+    expect(resolveShortcut({ key: 'v', ctrlKey: false, metaKey: false, shiftKey: false }, 'TEXTAREA')).toBeNull();
+    expect(resolveShortcut({ key: 'Delete', ctrlKey: false, metaKey: false, shiftKey: false }, 'TEXTAREA')).toBeNull();
     expect(resolveShortcut({ key: 'Backspace', ctrlKey: false, metaKey: false, shiftKey: false }, 'TEXTAREA')).toBeNull();
     expect(resolveShortcut({ key: 'Enter', ctrlKey: true, metaKey: false, shiftKey: false }, 'INPUT')).toEqual({ type: 'apply' });
     expect(resolveShortcut({ key: 'Escape', ctrlKey: false, metaKey: false, shiftKey: false }, 'INPUT')).toEqual({ type: 'escape' });

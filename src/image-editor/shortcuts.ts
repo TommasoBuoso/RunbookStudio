@@ -1,4 +1,4 @@
-export type EditorTool = 'select' | 'arrow' | 'rectangle' | 'crop' | 'mask';
+export type EditorTool = 'select' | 'arrow' | 'rectangle' | 'text' | 'crop' | 'mask';
 
 export type ShortcutAction =
   | { type: 'tool'; tool: EditorTool }
@@ -28,6 +28,7 @@ export function resolveShortcut(input: KeyInput, activeTag: string | null): Shor
   if (lower === 'v') return { type: 'tool', tool: 'select' };
   if (lower === 'a') return { type: 'tool', tool: 'arrow' };
   if (lower === 'r') return { type: 'tool', tool: 'rectangle' };
+  if (lower === 't') return { type: 'tool', tool: 'text' };
   if (lower === 'c') return { type: 'tool', tool: 'crop' };
   if (lower === 'm') return { type: 'tool', tool: 'mask' };
   if (input.key === 'Delete' || input.key === 'Backspace') return { type: 'delete' };
