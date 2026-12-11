@@ -1337,6 +1337,8 @@ fn publication_status_reads_catalog_without_recomposing_media_while_publish_stil
         id: "nota-1".into(),
         kind: runbook_publisher::ImageObjectKind::Rectangle,
         direction: None,
+        from: None,
+        to: None,
         x: 0,
         y: 0,
         width: 1,

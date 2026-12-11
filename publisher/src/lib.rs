@@ -11,7 +11,7 @@ mod projects;
 mod images;
 mod videos;
 use images::validate_image;
-pub use images::{ImageArrowDirection, ImageEdit, ImageRect, ImageObject, ImageObjectKind};
+pub use images::{ImageArrowDirection, ImageEdit, ImageObject, ImageObjectKind, ImagePoint, ImageRect};
 pub use projects::{Archive, GuideOption, ImageCaptureOrigin, VideoImportOrigin, OpenProject, ProjectRecording, ProjectSummary, PublicationStatus};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

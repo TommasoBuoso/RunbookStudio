@@ -1,4 +1,5 @@
 import type { ImageObject, ImageRect } from '../projects';
+import { hitTestArrow } from './arrows';
 
 export type Point = { x: number; y: number };
 export type Size = { width: number; height: number };
@@ -181,7 +182,9 @@ export function hitTestScene(pointInImage: Point, objects: ImageObject[], masks:
     const hit =
       obj.kind === 'rectangle'
         ? hitTestRectBorder(pointInImage, obj, toleranceImagePx)
-        : hitTestRect(pointInImage, obj, toleranceImagePx);
+        : obj.kind === 'arrow'
+          ? hitTestArrow(pointInImage, obj, toleranceImagePx)
+          : hitTestRect(pointInImage, obj, toleranceImagePx);
     if (hit) return { type: 'object', id: obj.id };
   }
   return null;

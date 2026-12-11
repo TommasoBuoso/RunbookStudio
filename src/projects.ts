@@ -10,9 +10,17 @@ export type Document = { type: 'doc'; content: DocumentNode[] };
 export type Target = { type: 'step' | 'guide'; id: string };
 export type Alternative = { label: string; target: Target | null };
 export type GuideOption = { id: string; title: string };
+export type ImagePoint = { x: number; y: number };
 export type ImageRect = { x: number; y: number; width: number; height: number };
 export type ImageArrowDirection = 'up' | 'down' | 'left' | 'right' | 'up-left' | 'up-right' | 'down-left' | 'down-right';
-export type ImageObject = ImageRect & { id: string; kind: 'arrow' | 'rectangle' | 'text'; direction?: ImageArrowDirection; text?: string };
+export type ImageObject = ImageRect & {
+  id: string;
+  kind: 'arrow' | 'rectangle' | 'text';
+  direction?: ImageArrowDirection;
+  from?: ImagePoint;
+  to?: ImagePoint;
+  text?: string;
+};
 export type ImageEdit = { version: 1; objects: ImageObject[]; layer: string | null; crop: ImageRect | null; masks: ImageRect[] };
 export type ImageBlock = { type: 'image'; path: string; alt: string } | { type: 'editedimage'; path: string; alt: string; edit: ImageEdit };
 export type VideoBlock = { type: 'video'; path: string; alt: string } | { type: 'editedvideo'; path: string; original: string; alt: string; start_ms: number; end_ms: number; binding?: string | null };

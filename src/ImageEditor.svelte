@@ -24,6 +24,16 @@
     type Size,
     type ViewportState,
   } from './image-editor/geometry';
+  import {
+    arrowEndpoints,
+    clampPoint,
+    createFreePointArrow,
+    hitTestArrowHandle,
+    moveArrow,
+    moveArrowEndpoint,
+    snapPoint45,
+    type ArrowEndpoint,
+  } from './image-editor/arrows';
   import { drawAnnotations } from './image-editor/render';
   import { resolveShortcut, type EditorTool } from './image-editor/shortcuts';
 
@@ -54,12 +64,16 @@
   let processing = $state(false);
   let draftRect = $state<ImageRect | null>(null);
   let draftKind = $state<'rectangle' | 'mask' | null>(null);
+  let draftArrow = $state<{ from: Point; to: Point } | null>(null);
 
   type DragState =
     | { mode: 'pan'; pointerId: number; startClientX: number; startClientY: number; startViewport: ViewportState }
     | { mode: 'move'; pointerId: number; target: NonNullable<Selection>; startImg: Point; origRect: ImageRect }
+    | { mode: 'move-arrow'; pointerId: number; objectId: string; startImg: Point; origObject: ImageObject }
+    | { mode: 'drag-arrow-endpoint'; pointerId: number; objectId: string; endpoint: ArrowEndpoint; origObject: ImageObject }
     | { mode: 'resize'; pointerId: number; target: NonNullable<Selection>; handle: HandleId; startImg: Point; origRect: ImageRect }
     | { mode: 'draw'; pointerId: number; kind: 'rectangle' | 'mask'; startImg: Point }
+    | { mode: 'draw-arrow'; pointerId: number; startImg: Point }
     | { mode: 'move-crop'; pointerId: number; startImg: Point; origRect: ImageRect }
     | { mode: 'resize-crop'; pointerId: number; handle: HandleId; startImg: Point; origRect: ImageRect }
     | { mode: 'draw-crop'; pointerId: number; startImg: Point };
@@ -70,12 +84,24 @@
   let stage: HTMLDivElement;
   let alive = true;
 
+  const selectedObject = $derived.by<ImageObject | null>(() => {
+    const current = selection;
+    if (!current || current.type !== 'object') return null;
+    return edit.objects.find(item => item.id === current.id) ?? null;
+  });
+
+  const selectedArrowEndpoints = $derived.by<{ from: Point; to: Point } | null>(() => {
+    if (!selectedObject || selectedObject.kind !== 'arrow' || !width || !height) return null;
+    return arrowEndpoints(selectedObject, { width, height });
+  });
+
   const selectedRect = $derived.by<ImageRect | null>(() => {
     const current = selection;
     if (!current) return null;
     if (current.type === 'object') {
       const found = edit.objects.find(item => item.id === current.id);
-      return found ? { x: found.x, y: found.y, width: found.width, height: found.height } : null;
+      if (!found || found.kind === 'arrow') return null;
+      return { x: found.x, y: found.y, width: found.width, height: found.height };
     }
     return edit.masks[current.index] ?? null;
   });
@@ -133,6 +159,11 @@
     stage?.focus();
   }
 
+  function replaceObject(id: string, next: ImageObject) {
+    const idx = edit.objects.findIndex(entry => entry.id === id);
+    if (idx >= 0) edit.objects[idx] = next;
+  }
+
   function updateTargetRect(target: NonNullable<Selection>, next: ImageRect) {
     if (target.type === 'object') {
       const item = edit.objects.find(entry => entry.id === target.id);
@@ -165,6 +196,10 @@
       edit.crop = moveRect(edit.crop, dx, dy, { width, height });
       return;
     }
+    if (selectedObject?.kind === 'arrow') {
+      replaceObject(selectedObject.id, moveArrow(selectedObject, dx, dy, { width, height }));
+      return;
+    }
     if (!selection || !selectedRect) return;
     updateTargetRect(selection, moveRect(selectedRect, dx, dy, { width, height }));
   }
@@ -187,6 +222,7 @@
         drag = null;
         draftRect = null;
         draftKind = null;
+        draftArrow = null;
       } else if (selection) {
         selection = null;
       } else if (tool !== 'select') {
@@ -258,6 +294,21 @@
       return;
     }
 
+    if (selectedObject?.kind === 'arrow') {
+      const endpoint = hitTestArrowHandle(sp, selectedObject, viewport, 12);
+      if (endpoint) {
+        stage.setPointerCapture(event.pointerId);
+        drag = {
+          mode: 'drag-arrow-endpoint',
+          pointerId: event.pointerId,
+          objectId: selectedObject.id,
+          endpoint,
+          origObject: structuredClone($state.snapshot(selectedObject)),
+        };
+        return;
+      }
+    }
+
     if (selection && selectedRect) {
       const handle = hitTestHandle(sp, selectedRect, viewport, 10);
       if (handle) {
@@ -270,10 +321,29 @@
     const hit = hitTestScene(imgPt, edit.objects, edit.masks, Math.max(8 / viewport.scale, 4));
     if (hit) {
       selection = hit;
-      const orig =
-        hit.type === 'object'
-          ? edit.objects.find(item => item.id === hit.id)!
-          : edit.masks[hit.index];
+      if (hit.type === 'object') {
+        const orig = edit.objects.find(item => item.id === hit.id)!;
+        stage.setPointerCapture(event.pointerId);
+        if (orig.kind === 'arrow') {
+          drag = {
+            mode: 'move-arrow',
+            pointerId: event.pointerId,
+            objectId: orig.id,
+            startImg: imgPt,
+            origObject: structuredClone($state.snapshot(orig)),
+          };
+        } else {
+          drag = {
+            mode: 'move',
+            pointerId: event.pointerId,
+            target: hit,
+            startImg: imgPt,
+            origRect: { x: orig.x, y: orig.y, width: orig.width, height: orig.height },
+          };
+        }
+        return;
+      }
+      const orig = edit.masks[hit.index];
       stage.setPointerCapture(event.pointerId);
       drag = {
         mode: 'move',
@@ -291,6 +361,13 @@
     }
 
     selection = null;
+    if (tool === 'arrow') {
+      draftArrow = null;
+      stage.setPointerCapture(event.pointerId);
+      drag = { mode: 'draw-arrow', pointerId: event.pointerId, startImg: clampPoint(imgPt, { width, height }) };
+      return;
+    }
+
     draftKind = tool;
     draftRect = null;
     stage.setPointerCapture(event.pointerId);
@@ -315,10 +392,20 @@
 
     if (drag.mode === 'move') {
       updateTargetRect(drag.target, moveRect(drag.origRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds));
+    } else if (drag.mode === 'move-arrow') {
+      const dx = imgPt.x - drag.startImg.x;
+      const dy = imgPt.y - drag.startImg.y;
+      if (Math.round(dx) === 0 && Math.round(dy) === 0) return;
+      replaceObject(drag.objectId, moveArrow(drag.origObject, dx, dy, bounds));
+    } else if (drag.mode === 'drag-arrow-endpoint') {
+      replaceObject(drag.objectId, moveArrowEndpoint(drag.origObject, drag.endpoint, imgPt, bounds, event.shiftKey));
     } else if (drag.mode === 'resize') {
       updateTargetRect(drag.target, resizeRect(drag.origRect, drag.handle, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds));
     } else if (drag.mode === 'draw') {
       draftRect = rectFromDrag(drag.startImg, imgPt, bounds);
+    } else if (drag.mode === 'draw-arrow') {
+      const endImg = event.shiftKey ? snapPoint45(drag.startImg, imgPt, bounds) : clampPoint(imgPt, bounds);
+      draftArrow = { from: drag.startImg, to: endImg };
     } else if (drag.mode === 'move-crop') {
       edit.crop = moveRect(drag.origRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds);
     } else if (drag.mode === 'resize-crop') {
@@ -332,7 +419,18 @@
   function finishPointer(event: PointerEvent) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
-    if (drag.mode === 'draw' && draftRect) {
+    if (drag.mode === 'draw-arrow' && draftArrow) {
+      const created = createFreePointArrow(
+        `oggetto-${crypto.randomUUID()}`,
+        draftArrow.from,
+        draftArrow.to,
+        { width, height },
+      );
+      if (created) {
+        edit.objects.push(created);
+        selection = { type: 'object', id: created.id };
+      }
+    } else if (drag.mode === 'draw' && draftRect) {
       const clamped = clampRect(draftRect, { width, height });
       if (drag.kind === 'rectangle') {
         const item: ImageObject = {
@@ -350,6 +448,7 @@
     drag = null;
     draftRect = null;
     draftKind = null;
+    draftArrow = null;
   }
 
   async function apply() {
@@ -371,7 +470,15 @@
           r.y + r.height > height,
       );
       const invalidText = value.objects.some(o => o.kind === 'text' && !o.text?.trim());
-      if (invalidRect || invalidText) {
+      const invalidArrow = value.objects.some(o => {
+        if (o.from == null && o.to == null) return false;
+        if (o.kind !== 'arrow' || !o.from || !o.to || o.direction !== undefined) return true;
+        if (![o.from.x, o.from.y, o.to.x, o.to.y].every(Number.isSafeInteger)) return true;
+        if (o.from.x < 0 || o.from.y < 0 || o.from.x > width || o.from.y > height) return true;
+        if (o.to.x < 0 || o.to.y < 0 || o.to.x > width || o.to.y > height) return true;
+        return o.from.x === o.to.x && o.from.y === o.to.y;
+      });
+      if (invalidRect || invalidText || invalidArrow) {
         throw new Error('Coordinate intere entro l’originale e testo non vuoto richiesti');
       }
       value.layer = null;
@@ -407,10 +514,14 @@
 
   $effect(() => {
     const objects = $state.snapshot(edit.objects);
+    const preview =
+      draftArrow && width && height
+        ? createFreePointArrow('draft-arrow', draftArrow.from, draftArrow.to, { width, height }, 1)
+        : null;
     if (canvas && width && height) {
       canvas.width = width;
       canvas.height = height;
-      drawAnnotations(canvas.getContext('2d')!, width, height, objects);
+      drawAnnotations(canvas.getContext('2d')!, width, height, preview ? [...objects, preview] : objects);
     }
   });
 
@@ -464,6 +575,7 @@
     <header class="editor-toolbar">
       <div class="toolbar-group" role="toolbar" aria-label="Strumenti immagine">
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'select'} onclick={() => activateTool('select')}>Selezione (V)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'arrow'} onclick={() => activateTool('arrow')}>Freccia (A)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'rectangle'} onclick={() => activateTool('rectangle')}>Rettangolo (R)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'crop'} onclick={() => activateTool('crop')}>Ritaglia (C)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'mask'} onclick={() => activateTool('mask')}>Oscuramento (M)</button>
@@ -496,7 +608,7 @@
       bind:this={stage}
       class="editor-stage"
       class:panning={spaceDown || drag?.mode === 'pan'}
-      class:drawing={tool === 'rectangle' || tool === 'mask' || tool === 'crop'}
+      class:drawing={tool === 'arrow' || tool === 'rectangle' || tool === 'mask' || tool === 'crop'}
       tabindex="-1"
       role="application"
       aria-label="Area di modifica immagine"
@@ -573,6 +685,23 @@
             ></div>
           {/each}
         {/if}
+      {/if}
+
+      {#if width > 0 && height > 0 && selectedArrowEndpoints && tool !== 'crop'}
+        {@const fromPt = imageToViewport(selectedArrowEndpoints.from, viewport)}
+        {@const toPt = imageToViewport(selectedArrowEndpoints.to, viewport)}
+        <div
+          class="arrow-handle arrow-handle-from"
+          data-arrow-handle="from"
+          style:left={`${fromPt.x}px`}
+          style:top={`${fromPt.y}px`}
+        ></div>
+        <div
+          class="arrow-handle arrow-handle-to"
+          data-arrow-handle="to"
+          style:left={`${toPt.x}px`}
+          style:top={`${toPt.y}px`}
+        ></div>
       {/if}
 
       {#if width > 0 && height > 0 && selectedRect && tool !== 'crop'}
@@ -779,6 +908,25 @@
   }
   .crop-handle {
     border-color: #e02020;
+  }
+  .arrow-handle {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    margin-top: -6px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  }
+  .arrow-handle-from {
+    background: #ffffff;
+    border: 2.5px solid #2563eb;
+  }
+  .arrow-handle-to {
+    background: #e02020;
+    border: 2.5px solid #ffffff;
   }
   .editor-footer {
     display: flex;

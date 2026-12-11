@@ -599,3 +599,122 @@ fn author_reopens_editable_objects_and_publishes_only_the_exact_opaque_cropped_p
         Block::Editedimage { .. }
     ));
 }
+
+#[test]
+fn free_point_arrows_validate_bind_persist_preview_and_publish_alongside_legacy_arrows() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut opened = archive.create().unwrap();
+    let original = png(4, 3, &vec![255u8; 4 * 3 * 4]);
+    let layer_bytes = png(4, 3, &[224, 32, 32, 255].repeat(4 * 3));
+    let path = opened.import_image(&original).unwrap();
+
+    let mut project = editable_project(&opened, &path, "unused");
+    project["steps"][0]["blocks"][0]["edit"]["masks"] = serde_json::json!([]);
+    project["steps"][0]["blocks"][0]["edit"]["objects"] = serde_json::json!([
+        {
+            "id": "arrow-free",
+            "kind": "arrow",
+            "from": { "x": 0, "y": 2 },
+            "to": { "x": 4, "y": 0 },
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 2
+        },
+        {
+            "id": "arrow-legacy",
+            "kind": "arrow",
+            "direction": "up-right",
+            "x": 1,
+            "y": 0,
+            "width": 2,
+            "height": 2
+        }
+    ]);
+
+    bind_cache(&opened, &mut project, &layer_bytes);
+    let saved_project: runbook_publisher::Project = serde_json::from_value(project.clone()).unwrap();
+    opened.save(saved_project).unwrap();
+
+    let reopened = archive.open_project(&opened.project().id).unwrap();
+    let serialized = serde_json::to_value(reopened.project()).unwrap();
+    let objs = serialized["steps"][0]["blocks"][0]["edit"]["objects"].as_array().unwrap();
+    assert_eq!(objs[0].get("direction"), None);
+    assert_eq!(objs[0]["from"], serde_json::json!({ "x": 0, "y": 2 }));
+    assert_eq!(objs[0]["to"], serde_json::json!({ "x": 4, "y": 0 }));
+    assert_eq!(objs[1]["direction"], serde_json::json!("up-right"));
+    assert_eq!(objs[1].get("from"), None);
+    assert_eq!(objs[1].get("to"), None);
+
+    let Block::Editedimage { path: block_path, edit: block_edit, .. } = &reopened.project().steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    assert!(reopened.preview_image(block_path, Some(block_edit)).is_ok());
+
+    let mut stale = serialized.clone();
+    stale["steps"][0]["blocks"][0]["edit"]["objects"][0]["to"]["x"] = 3.into();
+    let stale_project: runbook_publisher::Project = serde_json::from_value(stale).unwrap();
+    let Block::Editedimage { path: stale_path, edit: stale_edit, .. } = &stale_project.steps[0].blocks[0] else {
+        panic!("missing edited image");
+    };
+    assert!(reopened
+        .preview_image(stale_path, Some(stale_edit))
+        .unwrap_err()
+        .contains("Riapplicare"));
+    assert!(opened.save(stale_project).unwrap_err().contains("Riapplicare"));
+
+    let status = opened.publish().unwrap();
+    assert!(status.published, "{:?}", status.error);
+
+    for invalid_object in [
+        serde_json::json!({
+            "id": "only-from",
+            "kind": "arrow",
+            "from": { "x": 0, "y": 0 },
+            "x": 0, "y": 0, "width": 2, "height": 2
+        }),
+        serde_json::json!({
+            "id": "only-to",
+            "kind": "arrow",
+            "to": { "x": 2, "y": 2 },
+            "x": 0, "y": 0, "width": 2, "height": 2
+        }),
+        serde_json::json!({
+            "id": "both-dir-and-points",
+            "kind": "arrow",
+            "direction": "right",
+            "from": { "x": 0, "y": 1 },
+            "to": { "x": 3, "y": 1 },
+            "x": 0, "y": 1, "width": 3, "height": 1
+        }),
+        serde_json::json!({
+            "id": "points-on-rect",
+            "kind": "rectangle",
+            "from": { "x": 0, "y": 0 },
+            "to": { "x": 2, "y": 2 },
+            "x": 0, "y": 0, "width": 2, "height": 2
+        }),
+        serde_json::json!({
+            "id": "zero-length",
+            "kind": "arrow",
+            "from": { "x": 2, "y": 1 },
+            "to": { "x": 2, "y": 1 },
+            "x": 2, "y": 1, "width": 1, "height": 1
+        }),
+        serde_json::json!({
+            "id": "out-of-bounds",
+            "kind": "arrow",
+            "from": { "x": 0, "y": 0 },
+            "to": { "x": 5, "y": 1 },
+            "x": 0, "y": 0, "width": 2, "height": 2
+        }),
+    ] {
+        let candidate: Vec<runbook_publisher::ImageObject> =
+            serde_json::from_value(serde_json::json!([invalid_object])).unwrap();
+        assert!(
+            opened.create_annotation_layer(&candidate, &layer_bytes).is_err(),
+            "expected invalid object to be rejected: {candidate:?}"
+        );
+    }
+}

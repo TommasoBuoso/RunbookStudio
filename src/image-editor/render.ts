@@ -1,16 +1,6 @@
-import type { ImageArrowDirection, ImageObject } from '../projects';
+import type { ImageObject } from '../projects';
+import { LEGACY_ARROW_DIRECTIONS } from './arrows';
 import { proportionalStyle, type AnnotationStyle } from './style';
-
-const LEGACY_ARROW_DIRECTIONS: Record<ImageArrowDirection, [number, number, number, number]> = {
-  up: [0.5, 1, 0.5, 0],
-  down: [0.5, 0, 0.5, 1],
-  left: [1, 0.5, 0, 0.5],
-  right: [0, 0.5, 1, 0.5],
-  'up-left': [1, 1, 0, 0],
-  'up-right': [0, 1, 1, 0],
-  'down-left': [1, 0, 0, 1],
-  'down-right': [0, 0, 1, 1],
-};
 
 function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
   const r = Math.max(0, Math.min(radius, width / 2, height / 2));
@@ -54,14 +44,25 @@ function drawRectangle(ctx: CanvasRenderingContext2D, item: ImageObject, style: 
 }
 
 function drawArrow(ctx: CanvasRenderingContext2D, item: ImageObject, style: AnnotationStyle) {
-  const [sx, sy, ex, ey] = LEGACY_ARROW_DIRECTIONS[item.direction ?? 'down-right'];
-  const margin = style.strokeWidth / 2 + style.haloWidth;
-  const mx = Math.min(margin, item.width / 2);
-  const my = Math.min(margin, item.height / 2);
-  const startX = item.x + mx + sx * (item.width - 2 * mx);
-  const startY = item.y + my + sy * (item.height - 2 * my);
-  const endX = item.x + mx + ex * (item.width - 2 * mx);
-  const endY = item.y + my + ey * (item.height - 2 * my);
+  let startX: number;
+  let startY: number;
+  let endX: number;
+  let endY: number;
+  if (item.from && item.to) {
+    startX = item.from.x;
+    startY = item.from.y;
+    endX = item.to.x;
+    endY = item.to.y;
+  } else {
+    const [sx, sy, ex, ey] = LEGACY_ARROW_DIRECTIONS[item.direction ?? 'down-right'];
+    const margin = style.strokeWidth / 2 + style.haloWidth;
+    const mx = Math.min(margin, item.width / 2);
+    const my = Math.min(margin, item.height / 2);
+    startX = item.x + mx + sx * (item.width - 2 * mx);
+    startY = item.y + my + sy * (item.height - 2 * my);
+    endX = item.x + mx + ex * (item.width - 2 * mx);
+    endY = item.y + my + ey * (item.height - 2 * my);
+  }
   const angle = Math.atan2(endY - startY, endX - startX);
   const headLen = Math.min(style.arrowHeadLength, Math.max(6, Math.hypot(endX - startX, endY - startY) * 0.45));
 
@@ -125,9 +126,11 @@ export function drawAnnotations(ctx: CanvasRenderingContext2D, width: number, he
   const style = proportionalStyle(width, height);
   for (const item of objects) {
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(item.x, item.y, item.width, item.height);
-    ctx.clip();
+    if (!(item.kind === 'arrow' && item.from && item.to)) {
+      ctx.beginPath();
+      ctx.rect(item.x, item.y, item.width, item.height);
+      ctx.clip();
+    }
     if (item.kind === 'rectangle') drawRectangle(ctx, item, style);
     else if (item.kind === 'text') drawText(ctx, item, style);
     else drawArrow(ctx, item, style);
