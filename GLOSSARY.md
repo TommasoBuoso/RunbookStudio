@@ -43,3 +43,11 @@ Elenco alfabetico per titolo delle guide pubblicate, ricercabile per titolo e ta
 
 **Autore**:
 Persona che crea o modifica il progetto di una guida.
+
+**Annotazione**:
+Elemento grafico sovrapposto a un'immagine (freccia, rettangolo, testo o badge numerato) modificabile nel progetto della guida.
+_Avoid_: Oggetto immagine
+
+**Oscuramento**:
+Copertura opaca applicata a un'area di un'immagine per nascondere dati sensibili, resa irreversibile alla pubblicazione.
+_Avoid_: Maschera, sfocatura
