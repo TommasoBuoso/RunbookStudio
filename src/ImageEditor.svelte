@@ -27,6 +27,14 @@
   } from './image-editor/geometry';
   import { drawAnnotations } from './image-editor/render';
   import { resolveShortcut, type EditorTool } from './image-editor/shortcuts';
+  import { proportionalStyle } from './image-editor/style';
+  import {
+    MAX_TEXT_LENGTH,
+    computeTextBoxRect,
+    createInitialTextDraft,
+    normalizeTextDraft,
+    textMetrics,
+  } from './image-editor/text';
 
   let { block, projectId, onapply, oncancel, onbusy }: {
     block: ImageBlock;
@@ -54,16 +62,29 @@
   let error = $state('');
   let processing = $state(false);
   let draftRect = $state<ImageRect | null>(null);
-  let draftKind = $state<'rectangle' | 'mask' | null>(null);
+  let draftKind = $state<'rectangle' | 'text' | 'mask' | null>(null);
   type BadgeEditState = { id: string; value: string; error: string };
   let editingBadge = $state<BadgeEditState | null>(null);
   let badgeInput = $state<HTMLInputElement | undefined>(undefined);
+
+  type InlineTextState = {
+    editingId: string | null;
+    anchor: Point;
+    rect: ImageRect;
+    fixedWidth: number | null;
+    minHeight: number;
+    text: string;
+  };
+
+  let inlineText = $state<InlineTextState | null>(null);
+  let textEditor = $state<HTMLTextAreaElement | undefined>(undefined);
+  let measureCtx: CanvasRenderingContext2D | null = null;
 
   type DragState =
     | { mode: 'pan'; pointerId: number; startClientX: number; startClientY: number; startViewport: ViewportState }
     | { mode: 'move'; pointerId: number; target: NonNullable<Selection>; startImg: Point; origRect: ImageRect }
     | { mode: 'resize'; pointerId: number; target: NonNullable<Selection>; handle: HandleId; startImg: Point; origRect: ImageRect }
-    | { mode: 'draw'; pointerId: number; kind: 'rectangle' | 'mask'; startImg: Point }
+    | { mode: 'draw'; pointerId: number; kind: 'rectangle' | 'text' | 'mask'; startImg: Point }
     | { mode: 'move-crop'; pointerId: number; startImg: Point; origRect: ImageRect }
     | { mode: 'resize-crop'; pointerId: number; handle: HandleId; startImg: Point; origRect: ImageRect }
     | { mode: 'draw-crop'; pointerId: number; startImg: Point };
@@ -93,6 +114,94 @@
   const canResizeSelection = $derived(selectedRect !== null && selectedObject?.kind !== 'badge');
 
   const zoomPercent = $derived(Math.round(viewport.scale * 100));
+  const style = $derived(proportionalStyle(Math.max(1, width), Math.max(1, height)));
+  const currentTextMetrics = $derived(textMetrics(style));
+
+  function measureInlineText(text: string): number {
+    if (!measureCtx) {
+      measureCtx = document.createElement('canvas').getContext('2d');
+    }
+    if (!measureCtx) return text.length * style.fontSize * 0.6;
+    measureCtx.font = currentTextMetrics.font;
+    return measureCtx.measureText(text).width;
+  }
+
+  async function openInlineText(state: InlineTextState) {
+    inlineText = state;
+    selection = null;
+    await tick();
+    if (textEditor) {
+      textEditor.focus();
+      const len = textEditor.value.length;
+      textEditor.setSelectionRange(len, len);
+    }
+  }
+
+  function handleInlineTextInput(event: Event) {
+    if (!inlineText || !width || !height) return;
+    const value = (event.currentTarget as HTMLTextAreaElement).value.slice(0, MAX_TEXT_LENGTH);
+    inlineText.text = value;
+    inlineText.rect = computeTextBoxRect({
+      anchor: inlineText.anchor,
+      text: value,
+      fixedWidth: inlineText.fixedWidth,
+      minHeight: inlineText.minHeight,
+      bounds: { width, height },
+      style,
+      measure: measureInlineText,
+    });
+  }
+
+  function commitInlineText(refocusStage = true) {
+    if (!inlineText) return;
+    const current = inlineText;
+    inlineText = null;
+    const normalized = normalizeTextDraft(current.text);
+    if (!normalized) {
+      if (current.editingId) {
+        const idx = edit.objects.findIndex(item => item.id === current.editingId);
+        if (idx >= 0) edit.objects.splice(idx, 1);
+      }
+      selection = null;
+    } else {
+      const finalRect = clampRect(current.rect, { width, height });
+      if (current.editingId) {
+        const existing = edit.objects.find(item => item.id === current.editingId);
+        if (existing) {
+          existing.text = normalized;
+          existing.x = finalRect.x;
+          existing.y = finalRect.y;
+          existing.width = finalRect.width;
+          existing.height = finalRect.height;
+          selection = { type: 'object', id: existing.id };
+        }
+      } else {
+        const item: ImageObject = {
+          id: `oggetto-${crypto.randomUUID()}`,
+          kind: 'text',
+          text: normalized,
+          ...finalRect,
+        };
+        edit.objects.push(item);
+        selection = { type: 'object', id: item.id };
+      }
+    }
+    if (refocusStage) stage?.focus();
+  }
+
+  function handleInlineTextKeyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key === 'Enter') {
+      event.preventDefault();
+      commitInlineText(true);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      commitInlineText(true);
+    }
+  }
 
   function stagePointFromEvent(event: PointerEvent | WheelEvent): Point {
     const bounds = stage.getBoundingClientRect();
@@ -138,6 +247,7 @@
 
   function activateTool(next: EditorTool) {
     if (editingBadge) commitBadgeEdit(true);
+    if (inlineText) commitInlineText(false);
     tool = next;
     if (next === 'crop' && !edit.crop && width > 0 && height > 0) {
       edit.crop = { x: 0, y: 0, width, height };
@@ -189,21 +299,6 @@
     }
   }
 
-  function handleDoubleClick(event: MouseEvent) {
-    if (processing || !width || !height) return;
-    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
-    const bounds = stage.getBoundingClientRect();
-    const imgPt = viewportToImage({ x: event.clientX - bounds.left, y: event.clientY - bounds.top }, viewport);
-    const tolerance = Math.max(8 / viewport.scale, 4);
-    for (let i = edit.objects.length - 1; i >= 0; i--) {
-      const item = edit.objects[i];
-      if (item.kind === 'badge' && hitTestBadge(imgPt, item, tolerance)) {
-        void startBadgeEdit(item);
-        return;
-      }
-    }
-  }
-
   function updateTargetRect(target: NonNullable<Selection>, next: ImageRect) {
     if (target.type === 'object') {
       const item = edit.objects.find(entry => entry.id === target.id);
@@ -241,7 +336,7 @@
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (processing) return;
+    if (processing || inlineText) return;
     const tag = (event.target as HTMLElement | null)?.tagName ?? null;
     if (event.code === 'Space' && (!tag || !['INPUT', 'TEXTAREA', 'SELECT'].includes(tag))) {
       event.preventDefault();
@@ -295,6 +390,11 @@
     if (processing || !width || !height) return;
     if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
     if (editingBadge) commitBadgeEdit(true);
+    if (inlineText) {
+      if (textEditor && textEditor.contains(event.target as Node)) return;
+      commitInlineText(true);
+      return;
+    }
     stage.focus();
     const sp = stagePointFromEvent(event);
     const imgPt = viewportToImage(sp, viewport);
@@ -412,7 +512,7 @@
     } else if (drag.mode === 'resize') {
       updateTargetRect(drag.target, resizeRect(drag.origRect, drag.handle, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds));
     } else if (drag.mode === 'draw') {
-      draftRect = rectFromDrag(drag.startImg, imgPt, bounds);
+      draftRect = rectFromDrag(drag.startImg, imgPt, bounds, drag.kind === 'text' ? 6 : 2);
     } else if (drag.mode === 'move-crop') {
       edit.crop = moveRect(drag.origRect, imgPt.x - drag.startImg.x, imgPt.y - drag.startImg.y, bounds);
     } else if (drag.mode === 'resize-crop') {
@@ -426,6 +526,27 @@
   function finishPointer(event: PointerEvent) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     if (stage.hasPointerCapture(event.pointerId)) stage.releasePointerCapture(event.pointerId);
+    if (drag.mode === 'draw' && drag.kind === 'text') {
+      const startImg = drag.startImg;
+      const dragged = draftRect;
+      drag = null;
+      draftRect = null;
+      draftKind = null;
+      if (event.type === 'pointerup') {
+        const sp = stagePointFromEvent(event);
+        const imgPt = viewportToImage(sp, viewport);
+        const initial = createInitialTextDraft(startImg, dragged ? imgPt : null, { width, height }, style);
+        void openInlineText({
+          editingId: null,
+          anchor: { x: initial.rect.x, y: initial.rect.y },
+          rect: initial.rect,
+          fixedWidth: initial.fixedWidth,
+          minHeight: initial.minHeight,
+          text: '',
+        });
+      }
+      return;
+    }
     if (drag.mode === 'draw' && draftRect) {
       const clamped = clampRect(draftRect, { width, height });
       if (drag.kind === 'rectangle') {
@@ -446,9 +567,38 @@
     draftKind = null;
   }
 
+  function handleDoubleClick(event: MouseEvent) {
+    if (processing || !width || !height || inlineText || tool === 'crop') return;
+    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
+    if (textEditor && textEditor.contains(event.target as Node)) return;
+    const bounds = stage.getBoundingClientRect();
+    const imgPt = viewportToImage({ x: event.clientX - bounds.left, y: event.clientY - bounds.top }, viewport);
+    const tolerance = Math.max(8 / viewport.scale, 4);
+    const hit = hitTestScene(imgPt, edit.objects, edit.masks, tolerance);
+    if (!hit || hit.type !== 'object') return;
+    const item = edit.objects.find(entry => entry.id === hit.id);
+    if (!item) return;
+    if (item.kind === 'badge' && hitTestBadge(imgPt, item, tolerance)) {
+      event.preventDefault();
+      void startBadgeEdit(item);
+      return;
+    }
+    if (item.kind !== 'text') return;
+    event.preventDefault();
+    void openInlineText({
+      editingId: item.id,
+      anchor: { x: item.x, y: item.y },
+      rect: { x: item.x, y: item.y, width: item.width, height: item.height },
+      fixedWidth: item.width,
+      minHeight: currentTextMetrics.minHeight,
+      text: item.text ?? '',
+    });
+  }
+
   async function apply() {
     if (processing || !width || !height) return;
     if (editingBadge) commitBadgeEdit(true);
+    if (inlineText) commitInlineText(false);
     processing = true;
     onbusy(true);
     error = '';
@@ -503,10 +653,12 @@
 
   $effect(() => {
     const objects = $state.snapshot(edit.objects);
+    const hiddenId = inlineText?.editingId ?? null;
     if (canvas && width && height) {
       canvas.width = width;
       canvas.height = height;
-      drawAnnotations(canvas.getContext('2d')!, width, height, objects);
+      const visible = hiddenId ? objects.filter(item => item.id !== hiddenId) : objects;
+      drawAnnotations(canvas.getContext('2d')!, width, height, visible);
     }
   });
 
@@ -561,6 +713,7 @@
       <div class="toolbar-group" role="toolbar" aria-label="Strumenti immagine">
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'select'} onclick={() => activateTool('select')}>Selezione (V)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'rectangle'} onclick={() => activateTool('rectangle')}>Rettangolo (R)</button>
+        <button type="button" disabled={processing || !width} aria-pressed={tool === 'text'} onclick={() => activateTool('text')}>Testo (T)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'badge'} onclick={() => activateTool('badge')}>Badge (N)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'crop'} onclick={() => activateTool('crop')}>Ritaglia (C)</button>
         <button type="button" disabled={processing || !width} aria-pressed={tool === 'mask'} onclick={() => activateTool('mask')}>Oscuramento (M)</button>
@@ -594,15 +747,16 @@
       class="editor-stage"
       class:panning={spaceDown || drag?.mode === 'pan'}
       class:drawing={tool === 'rectangle' || tool === 'badge' || tool === 'mask' || tool === 'crop'}
+      class:text-tool={tool === 'text'}
       tabindex="-1"
       role="application"
       aria-label="Area di modifica immagine"
       onwheel={handleWheel}
-      ondblclick={handleDoubleClick}
       onpointerdown={handlePointerDown}
       onpointermove={handlePointerMove}
       onpointerup={finishPointer}
       onpointercancel={finishPointer}
+      ondblclick={handleDoubleClick}
       onauxclick={event => { if (event.button === 1) event.preventDefault(); }}
     >
       {#if source}
@@ -636,7 +790,7 @@
           {/each}
           {#if draftRect && draftKind}
             <div
-              class={draftKind === 'mask' ? 'draft-mask' : 'draft-rectangle'}
+              class={draftKind === 'mask' ? 'draft-mask' : draftKind === 'text' ? 'draft-text' : 'draft-rectangle'}
               style:left={`${draftRect.x}px`}
               style:top={`${draftRect.y}px`}
               style:width={`${draftRect.width}px`}
@@ -673,7 +827,7 @@
         {/if}
       {/if}
 
-      {#if width > 0 && height > 0 && selectedRect && tool !== 'crop'}
+      {#if width > 0 && height > 0 && selectedRect && tool !== 'crop' && !inlineText}
         {@const selBox = screenBox(selectedRect)}
         <div
           class="selection-box"
@@ -725,6 +879,36 @@
             {/if}
           </div>
         {/if}
+      {/if}
+
+      {#if width > 0 && height > 0 && inlineText}
+        {@const textBox = screenBox(inlineText.rect)}
+        {@const scaledBorder = Math.max(1, currentTextMetrics.border * viewport.scale)}
+        {@const scaledPadX = Math.max(1, (currentTextMetrics.padX - currentTextMetrics.border) * viewport.scale)}
+        {@const scaledPadY = Math.max(1, (currentTextMetrics.padY - currentTextMetrics.border) * viewport.scale)}
+        {@const scaledRadius = Math.min(style.cornerRadius, inlineText.rect.width / 4, inlineText.rect.height / 4) * viewport.scale}
+        <textarea
+          bind:this={textEditor}
+          class="inline-text-editor"
+          data-testid="inline-text-editor"
+          aria-label="Testo annotazione"
+          maxlength={MAX_TEXT_LENGTH}
+          value={inlineText.text}
+          style:left={`${textBox.left}px`}
+          style:top={`${textBox.top}px`}
+          style:width={`${textBox.width}px`}
+          style:height={`${textBox.height}px`}
+          style:background={style.labelBackground}
+          style:color={style.textColor}
+          style:border={`${scaledBorder}px solid ${style.strokeColor}`}
+          style:border-radius={`${scaledRadius}px`}
+          style:font-size={`${style.fontSize * viewport.scale}px`}
+          style:line-height={`${currentTextMetrics.lineHeight * viewport.scale}px`}
+          style:padding={`${scaledPadY}px ${scaledPadX}px`}
+          oninput={handleInlineTextInput}
+          onkeydown={handleInlineTextKeyDown}
+          onblur={() => commitInlineText(false)}
+        ></textarea>
       {/if}
     </div>
 
@@ -840,6 +1024,9 @@
   .editor-stage.drawing {
     cursor: crosshair;
   }
+  .editor-stage.text-tool {
+    cursor: text;
+  }
   .editor-stage.panning {
     cursor: grab;
   }
@@ -877,6 +1064,28 @@
     border-radius: 4px;
     box-sizing: border-box;
     pointer-events: none;
+  }
+  .draft-text {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.92);
+    border: 2px solid #e02020;
+    border-radius: 4px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .inline-text-editor {
+    position: absolute;
+    margin: 0;
+    box-sizing: border-box;
+    font-family: sans-serif;
+    font-weight: 600;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+    z-index: 4;
   }
   .crop-shade {
     position: absolute;
