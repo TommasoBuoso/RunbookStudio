@@ -5,6 +5,9 @@ export type ShortcutAction =
   | { type: 'escape' }
   | { type: 'delete' }
   | { type: 'apply' }
+  | { type: 'undo' }
+  | { type: 'redo' }
+  | { type: 'duplicate' }
   | { type: 'nudge'; dx: number; dy: number }
   | { type: 'zoom'; mode: 'in' | 'out' | 'fit' | 'actual' };
 
@@ -22,9 +25,13 @@ export function resolveShortcut(input: KeyInput, activeTag: string | null): Shor
   if (mod && input.key === 'Enter') return { type: 'apply' };
   if (input.key === 'Escape') return { type: 'escape' };
   if (activeTag && EDITABLE_TAGS.has(activeTag.toUpperCase())) return null;
-  if (mod) return null;
-
   const lower = input.key.toLowerCase();
+  if (mod) {
+    if (lower === 'z') return input.shiftKey ? { type: 'redo' } : { type: 'undo' };
+    if (lower === 'y' && !input.shiftKey) return { type: 'redo' };
+    if (lower === 'd' && !input.shiftKey) return { type: 'duplicate' };
+    return null;
+  }
   if (lower === 'v') return { type: 'tool', tool: 'select' };
   if (lower === 'a') return { type: 'tool', tool: 'arrow' };
   if (lower === 'r') return { type: 'tool', tool: 'rectangle' };
