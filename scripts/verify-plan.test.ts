@@ -43,14 +43,13 @@ test('cargo steps are strictly serialized while frontend runs in parallel', () =
   }
 });
 
-test('playwright UI suite waits only for frontend build and publisher examples so it runs in parallel with cargo test', () => {
+test('playwright UI suite waits for cargo test so Playwright timeouts never compete with cargo for CPU', () => {
   const plan = buildVerifyPlan();
 
   const testUi = stepById(plan.steps, 'test:ui');
   const testRust = stepById(plan.steps, 'test:rust');
 
-  expect(testUi.dependsOn).toEqual(['build', 'build:examples']);
-  expect(testUi.dependsOn).not.toContain('test:rust');
+  expect(testUi.dependsOn).toEqual(['build', 'build:examples', 'test:rust']);
   expect(testRust.dependsOn).not.toContain('test:ui');
 });
 

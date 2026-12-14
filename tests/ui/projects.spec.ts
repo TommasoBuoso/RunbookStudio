@@ -1977,6 +1977,7 @@ test('video file imports at chosen position, plays, trims, reorders, undoes and 
   await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.currentTime)).toBeGreaterThan(0);
   await page.getByLabel('Inizio video (secondi)', { exact: true }).fill('0.3');
   await page.getByLabel('Fine video (secondi)', { exact: true }).fill('0.8');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Applica taglio', exact: true }).click();
   await expect(page.getByText('Intervallo selezionato: 0.3–0.8 secondi', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Annulla', exact: true }).click();
@@ -3047,9 +3048,10 @@ test('activating and deactivating image and video controls does not shift subseq
 
   const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
   await first.fill('Prima\n\nDopo');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await first.locator('p').nth(1).click();
   await first.pressSequentially('/capture');
-  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option', { name: 'Cattura schermata', exact: true }).click();
   await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
 
@@ -3458,9 +3460,10 @@ test('keyboard navigation reaches media block controls without noninteractive ar
 
   const first = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
   await first.fill('Prima\n\nDopo immagine');
+  await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await first.locator('p').nth(1).click();
   await first.pressSequentially('/capture');
-  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option').first().click();
+  await page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option', { name: 'Cattura schermata', exact: true }).click();
   await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).getByRole('button', { name: 'Cattura monitor', exact: true }).click();
   await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
 

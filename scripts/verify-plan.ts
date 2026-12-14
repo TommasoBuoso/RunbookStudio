@@ -78,7 +78,7 @@ function fullSteps(): VerifyStep[] {
       id: 'test:ui',
       lane: 'ui',
       command: ['bun', './node_modules/@playwright/test/cli.js', 'test'],
-      dependsOn: ['build', 'build:examples'],
+      dependsOn: ['build', 'build:examples', 'test:rust'],
     },
   ];
 }
@@ -149,7 +149,10 @@ function frontendWithUiSteps(): VerifyStep[] {
       ...buildExamples,
       dependsOn: [],
     },
-    testUi,
+    {
+      ...testUi,
+      dependsOn: ['build', 'build:examples'],
+    },
   ];
 }
 
