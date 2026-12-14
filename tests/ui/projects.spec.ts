@@ -2160,6 +2160,9 @@ test('image editor opens only manually, occupies near-fullscreen without numeric
   await expect(dialog).not.toBeVisible();
 
   await page.getByRole('button', { name: 'Controlli immagine 1', exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByLabel('Descrizione immagine 1', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Modifica immagine 1', exact: true }).click();
   await expect(dialog).toBeVisible();
   const editor = page.getByRole('region', { name: 'Annotazioni immagine' });
   const dialogBox = (await dialog.boundingBox())!;

@@ -1555,7 +1555,7 @@
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
                   {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
-                  <button type="button" class="media-trigger" aria-label={`Controlli immagine ${index + 1}`} onclick={() => editImage(index)}>
+                  <button type="button" class="media-trigger" aria-label={`Controlli immagine ${index + 1}`}>
                     {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<span>Immagine PNG {block.alt}</span>{/if}
                   </button>
                   <div class="media-controls">
