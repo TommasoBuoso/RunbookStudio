@@ -26,11 +26,22 @@
   const menuId = `slash-${crypto.randomUUID()}`;
   let menuTop = $state(0);
   let menuLeft = $state(0);
-  let tableTop = $state(0);
+  let tableToolsBottom = $state(0);
   let tableLeft = $state(0);
   let tableNearTop = $state(false);
   let toolsElement = $state<HTMLDivElement>();
+  let scrollContainer: HTMLElement | null = null;
   const actions = $derived(matchingActions(menu?.query ?? ''));
+
+  function findScrollContainer(node: Element | null): HTMLElement | null {
+    let current = node?.parentElement ?? null;
+    while (current) {
+      const style = getComputedStyle(current);
+      if (/(auto|scroll|overlay)/.test(style.overflowY)) return current;
+      current = current.parentElement;
+    }
+    return null;
+  }
 
   function activeTableElement(instance: Editor): HTMLTableElement | null {
     const { $from: cursor } = instance.state.selection;
@@ -44,16 +55,57 @@
     return null;
   }
 
-  function updateTableTools() {
-    if (!editor || !element?.parentElement) return;
+  function activeCellElement(instance: Editor): HTMLTableCellElement | null {
+    const { $from: cursor } = instance.state.selection;
+    for (let depth = cursor.depth; depth > 0; depth -= 1) {
+      const name = cursor.node(depth).type.name;
+      if (name === 'tableCell' || name === 'tableHeader') {
+        const dom = instance.view.nodeDOM(cursor.before(depth));
+        if (dom instanceof HTMLTableCellElement) return dom;
+      }
+    }
+    return null;
+  }
+
+  function visibleTopViewport(): number {
+    if (!scrollContainer) return 0;
+    const scrollRect = scrollContainer.getBoundingClientRect();
+    return Math.max(scrollRect.top + scrollContainer.clientTop, 0);
+  }
+
+  function updateTableTools(): { sticky: boolean; toolsBottom: number } | null {
+    if (!editor || !element?.parentElement) return null;
     const table = activeTableElement(editor);
-    if (!table) return;
+    if (!table) return null;
     const bounds = element.parentElement.getBoundingClientRect();
     const rect = table.getBoundingClientRect();
-    tableTop = rect.top - bounds.top;
+    const normalBottom = rect.top - bounds.top;
+    const tableBottom = rect.bottom - bounds.top;
+    const visibleTop = visibleTopViewport() - bounds.top;
+    const toolsHeight = toolsElement?.offsetHeight || 40;
+    tableToolsBottom = Math.max(normalBottom, Math.min(visibleTop + toolsHeight, tableBottom));
     tableLeft = Math.max(0, rect.left - bounds.left);
-    const toolsHeight = toolsElement?.offsetHeight ?? 96;
-    tableNearTop = tableTop < toolsHeight + 8;
+    tableNearTop = tableToolsBottom - toolsHeight < 8;
+    return { sticky: tableToolsBottom > normalBottom + 0.5, toolsBottom: bounds.top + tableToolsBottom };
+  }
+
+  function revealActiveCell() {
+    const layout = updateTableTools();
+    if (!editor || !layout?.sticky || !element?.parentElement?.matches(':focus-within')) return;
+    const cell = activeCellElement(editor);
+    if (!cell) return;
+    const cellRect = cell.getBoundingClientRect();
+    if (cellRect.top >= layout.toolsBottom) return;
+    const delta = cellRect.top - layout.toolsBottom - 4;
+    if (scrollContainer) {
+      const before = scrollContainer.scrollTop;
+      scrollContainer.scrollTop += delta;
+      const remaining = delta - (scrollContainer.scrollTop - before);
+      if (remaining < -0.5) window.scrollBy(0, remaining);
+    } else {
+      window.scrollBy(0, delta);
+    }
+    updateTableTools();
   }
 
   function selectionNodePath(instance: Editor): string | undefined {
@@ -208,7 +260,12 @@
           return false;
         },
       },
-      onTransaction: () => { transaction++; updateMenu(); updateTableTools(); },
+      onTransaction: ({ transaction: tr }) => {
+        transaction++;
+        updateMenu();
+        if (tr.selectionSet) revealActiveCell();
+        else updateTableTools();
+      },
       onBlur: () => { menu = null; },
       onUpdate: ({ editor, transaction }) => {
         if (disabled) return;
@@ -217,6 +274,31 @@
         onchange(stored(editor.getJSON()) as Document, typing, selectionNodePath(editor));
       },
     });
+    scrollContainer = findScrollContainer(element);
+    const onViewportChange = () => updateTableTools();
+    scrollContainer?.addEventListener('scroll', onViewportChange, { passive: true });
+    window.addEventListener('scroll', onViewportChange, { passive: true });
+    window.addEventListener('resize', onViewportChange, { passive: true });
+    const container = element.parentElement;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && element.contains(event.target)) revealActiveCell();
+      else updateTableTools();
+    };
+    container?.addEventListener('focusin', onFocusIn);
+    return () => {
+      scrollContainer?.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('resize', onViewportChange);
+      container?.removeEventListener('focusin', onFocusIn);
+    };
+  });
+  $effect(() => {
+    const node = toolsElement;
+    if (!node) return;
+    untrack(() => revealActiveCell());
+    const observer = new ResizeObserver(() => updateTableTools());
+    observer.observe(node);
+    return () => observer.disconnect();
   });
   $effect(() => {
     if (!editor) return;
@@ -256,7 +338,7 @@
     </div>
   {/if}
   {#if active('table')}
-  <div bind:this={toolsElement} class="context-tools" class:near-top={tableNearTop} style:top={`${tableTop}px`} style:left={`${tableLeft}px`} role="group" aria-label={`Formattazione ${label}`}>
+  <div bind:this={toolsElement} class="context-tools" class:near-top={tableNearTop} style:top={`${tableToolsBottom}px`} style:left={`${tableLeft}px`} role="group" aria-label={`Formattazione ${label}`}>
     <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addRowBefore().run()}>Riga sopra</button>
     <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addRowAfter().run()}>Aggiungi riga</button>
     <button type="button" disabled={disabled || !active('table')} onmousedown={event => event.preventDefault()} onclick={() => focused()?.addColumnBefore().run()}>Colonna a sinistra</button>

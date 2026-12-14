@@ -4389,3 +4389,99 @@ test('block controls do not overlap the first line of text when typing', async (
   const firstParagraphBox = (await editor.locator('p').first().boundingBox())!;
   expect(controlsBox.y + controlsBox.height).toBeLessThanOrEqual(firstParagraphBox.y + 1);
 });
+
+async function setupLongTable(page: Page) {
+  await page.getByRole('button', { name: 'Scegli archivio', exact: true }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
+  await editor.click();
+  await editor.pressSequentially('/table');
+  await editor.press('Enter');
+  await expect(editor.getByRole('table')).toHaveCount(1);
+
+  const block = page.getByRole('group', { name: 'Blocco 1', exact: true });
+  const tools = block.getByRole('group', { name: 'Formattazione Azione testuale 1', exact: true });
+  await editor.getByRole('cell').first().click();
+  await expect(tools).toBeVisible();
+
+  const addRow = tools.getByRole('button', { name: 'Aggiungi riga', exact: true });
+  for (let i = 0; i < 24; i += 1) {
+    await addRow.click();
+  }
+  await expect(editor.getByRole('row')).toHaveCount(26);
+  return { editor, tools, addRow };
+}
+
+test('table tools stay visible and usable at the top of the editor when scrolling a long table', async ({ page }) => {
+  const { editor, tools, addRow } = await setupLongTable(page);
+
+  const editorPane = page.locator('.editor');
+  await editorPane.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  await editor.getByRole('row').last().locator('td').first().click();
+
+  const paneBox = (await editorPane.boundingBox())!;
+  const tableBox = (await editor.getByRole('table').boundingBox())!;
+  const toolsBox = (await tools.boundingBox())!;
+  const visibleTop = Math.max(paneBox.y, 0);
+  expect(tableBox.y).toBeLessThan(visibleTop);
+  expect(toolsBox.y).toBeGreaterThanOrEqual(visibleTop - 1);
+  expect(toolsBox.y + toolsBox.height).toBeLessThanOrEqual(paneBox.y + paneBox.height + 1);
+
+  await addRow.click();
+  await expect(editor.getByRole('row')).toHaveCount(27);
+  await tools.getByRole('button', { name: 'Elimina riga', exact: true }).click();
+  await expect(editor.getByRole('row')).toHaveCount(26);
+});
+
+test('sticky table tools stop at the table bottom and auto-scroll an occluded active cell into view', async ({ page }) => {
+  const { editor, tools } = await setupLongTable(page);
+
+  await insert(page, 'command', 0, true);
+  const commandInput = page.getByLabel('Testo comando 2', { exact: true });
+  await commandInput.fill(
+    Array.from({ length: 20 }, (_, i) => `echo riga_${i + 1}`).join('\n'),
+  );
+
+  const editorPane = page.locator('.editor');
+  const rows = editor.getByRole('row');
+  await rows.nth(10).locator('td').first().click();
+
+  const targetRow = rows.nth(9).locator('td').first();
+  await editorPane.evaluate((pane) => {
+    const table = pane.querySelector('table');
+    const row10 = table?.querySelectorAll('tr')[10];
+    if (row10) {
+      const paneRect = pane.getBoundingClientRect();
+      const rowRect = row10.getBoundingClientRect();
+      pane.scrollTop += rowRect.top - paneRect.top - 52;
+    }
+  });
+  const scrollBeforeKey = await editorPane.evaluate(pane => pane.scrollTop);
+  await page.waitForTimeout(50);
+  expect(await editorPane.evaluate(pane => pane.scrollTop)).toBe(scrollBeforeKey);
+
+  await page.keyboard.press('ArrowUp');
+  const toolsBoxAfterKey = (await tools.boundingBox())!;
+  const targetCellBox = (await targetRow.boundingBox())!;
+  expect(targetCellBox.y).toBeGreaterThanOrEqual(toolsBoxAfterKey.y + toolsBoxAfterKey.height - 1);
+
+  await commandInput.click();
+  await editorPane.evaluate((pane) => {
+    const table = pane.querySelector('table');
+    const row9 = table?.querySelectorAll('tr')[9];
+    if (row9) {
+      const paneRect = pane.getBoundingClientRect();
+      const rowRect = row9.getBoundingClientRect();
+      pane.scrollTop += rowRect.top - paneRect.top - 8;
+    }
+  });
+  await targetRow.click();
+  const toolsBoxAfterClick = (await tools.boundingBox())!;
+  const targetCellAfterClick = (await targetRow.boundingBox())!;
+  expect(targetCellAfterClick.y).toBeGreaterThanOrEqual(toolsBoxAfterClick.y + toolsBoxAfterClick.height - 1);
+
+  await editorPane.evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
+  const tableBoxAtBottom = (await editor.getByRole('table').boundingBox())!;
+  const toolsBoxAtBottom = (await tools.boundingBox())!;
+  expect(toolsBoxAtBottom.y + toolsBoxAtBottom.height).toBeLessThanOrEqual(tableBoxAtBottom.y + tableBoxAtBottom.height + 1);
+});
