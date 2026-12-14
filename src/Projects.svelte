@@ -22,6 +22,8 @@
   let dirty = $state(false);
   let hasLocalEdits = false;
   let saving = $state(false);
+  let flushingAction = $state(false);
+  let savePromise: Promise<void> | null = null;
   let error = $state('');
   let recovery = $state({ available: false, conflict: false });
   const localKey = 'runbook-project-local';
@@ -138,13 +140,16 @@
 
   async function chooseRecording(index: number) {
     const target = captureImageTarget(index);
-    if (!target || saving) return;
-    await save();
-    if (dirty || !project || !videoCurrent(target)) return;
-    await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
-    recordingTarget = { ...target, revision: project.revision };
-    busy = true;
-    recordingDialog.showModal();
+    if (!target || flushingAction) return;
+    flushingAction = true;
+    try {
+      await flushSave();
+      if (dirty || !project || !videoCurrent(target)) return;
+      await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
+      recordingTarget = { ...target, revision: project.revision };
+      busy = true;
+      recordingDialog.showModal();
+    } finally { flushingAction = false; }
   }
 
   function closeRecording() {
@@ -182,19 +187,22 @@
 
   async function chooseCapture(index: number, replace = false) {
     const target = captureImageTarget(index);
-    if (!target || saving) return;
+    if (!target || flushingAction) return;
     if (replace && step?.blocks[index]?.type === 'editedimage' && !window.confirm('Sostituire l’originale? Annotazioni, ritaglio e oscuramenti del blocco saranno rimossi. Annulla potrà ripristinarli; il vecchio originale resta nel progetto.')) return;
-    await save();
-    if (dirty || !project || generation !== target.generation || edit !== target.edit) return;
-    busy = true;
-    error = '';
-    screenshotTarget = { ...target, replace };
+    flushingAction = true;
     try {
-      captureMonitors = await invoke('list_monitors');
-      captureMonitorId = captureMonitors[0]?.id || '';
-      if (!captureMonitorId) throw new Error('Monitor non disponibili');
-      captureDialog.showModal();
-    } catch (cause) { error = String(cause); busy = false; screenshotTarget = null; }
+      await flushSave();
+      if (dirty || !project || generation !== target.generation || edit !== target.edit) return;
+      busy = true;
+      error = '';
+      screenshotTarget = { ...target, replace };
+      try {
+        captureMonitors = await invoke('list_monitors');
+        captureMonitorId = captureMonitors[0]?.id || '';
+        if (!captureMonitorId) throw new Error('Monitor non disponibili');
+        captureDialog.showModal();
+      } catch (cause) { error = String(cause); busy = false; screenshotTarget = null; }
+    } finally { flushingAction = false; }
   }
 
   async function closeCapture() {
@@ -254,11 +262,15 @@
   }
 
   async function editImage(index: number) {
-    if (!project || editingBlocked || saving) return;
-    await save();
-    if (dirty || editingBlocked) return;
-    editingImage = index;
-    protectClose(true);
+    const target = captureImageTarget(index);
+    if (!target || flushingAction) return;
+    flushingAction = true;
+    try {
+      await flushSave();
+      if (dirty || !videoCurrent(target) || editingBlocked) return;
+      editingImage = index;
+      protectClose(true);
+    } finally { flushingAction = false; }
   }
 
   function cancelImageEdit() {
@@ -322,7 +334,8 @@
       if (file.size > 64 * 1024 * 1024) throw new Error('Video oltre 64 MiB');
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!videoCurrent(target) || editingBlocked) throw new Error('Destinazione modificata: scegliere nuovamente dove inserire il video');
-      await save();
+      await flushSave();
+      if (error) return;
       if (!videoCurrent(target) || dirty || saving || editingBlocked) throw new Error('Destinazione modificata o salvataggio incompleto: video esterno conservato');
       busy = true;
       await invoke('set_project_dirty', { dirty: false, sequence: closeSequence });
@@ -336,9 +349,11 @@
 
   async function trimVideo(index: number, startMs: number, endMs: number) {
     const target = captureImageTarget(index);
-    if (!target || saving) return;
+    if (!target || flushingAction) return;
+    flushingAction = true;
     try {
-      await save();
+      await flushSave();
+      if (error) return;
       if (!videoCurrent(target) || dirty || saving || editingBlocked) throw new Error('Destinazione modificata: nessun taglio applicato, materiali conservati');
       const block = step!.blocks[index];
       if (block.type !== 'video' && block.type !== 'editedvideo') throw new Error('Video non più disponibile');
@@ -349,7 +364,7 @@
       });
       finishVideo(result, target);
     } catch (cause) { error = String(cause); }
-    finally { busy = false; }
+    finally { flushingAction = false; busy = false; }
   }
 
   function pasteImage(event: ClipboardEvent, index: number) {
@@ -688,7 +703,7 @@
   }
 
   function insertAction(index: number, draft: boolean, action: EditorAction, before: Document, after: Document) {
-    if (!step || editingBlocked) return;
+    if (!step || editingBlocked || flushingAction) return;
     const current = editorEntries.find(entry => entry.index === index && entry.draft === draft)?.block;
     if (current?.type !== 'text') return;
     materializeErrorPath();
@@ -1191,8 +1206,8 @@
   async function publish() {
     if (!project || actionBlocked) return;
     statusMessage = '';
-    if (dirty) {
-      await save();
+    if (dirty || savePromise) {
+      await flushSave();
       if (dirty || error || !project || editingBlocked) return;
     }
     busy = true;
@@ -1245,32 +1260,51 @@
   }
 
   async function save() {
-    if (!project || !dirty || saving || editingBlocked) return;
+    if (savePromise) return savePromise;
+    if (!project || !dirty || editingBlocked) return;
     clearTimeout(timer);
     const revision = edit;
     saving = true;
     error = '';
-    try {
-      const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
-      project.revision = saved.revision;
-      project.schema_version = saved.schema_version;
-      publication = draftPublication(publication.withdrawn, publication.previous_versions);
-      if (edit === revision) {
-        dirty = false;
-        sessionStorage.removeItem(localKey);
-        recovery = { available: false, conflict: false };
-        protectClose(false);
-      }
-      error = '';
-    } catch (cause) {
-      error = String(cause);
+    const run = (async () => {
       try {
-        await invoke('preserve_local_project', { project: $state.snapshot(project) });
-        recovery = await invoke('project_recovery');
-      } catch (preservation) { error += ` · Recupero non completato: ${preservation}`; }
-    } finally {
-      saving = false;
-      if (dirty && !error) timer = setTimeout(save, 400);
+        const saved = await invoke<Project>('save_project', { project: $state.snapshot(project) });
+        project.revision = saved.revision;
+        project.schema_version = saved.schema_version;
+        publication = draftPublication(publication.withdrawn, publication.previous_versions);
+        if (edit === revision) {
+          dirty = false;
+          sessionStorage.removeItem(localKey);
+          recovery = { available: false, conflict: false };
+          protectClose(false);
+        }
+        error = '';
+      } catch (cause) {
+        error = String(cause);
+        try {
+          await invoke('preserve_local_project', { project: $state.snapshot(project) });
+          recovery = await invoke('project_recovery');
+        } catch (preservation) { error += ` · Recupero non completato: ${preservation}`; }
+      } finally {
+        saving = false;
+        savePromise = null;
+        if (dirty && !error) timer = setTimeout(save, 400);
+      }
+    })();
+    savePromise = run;
+    return run;
+  }
+
+  async function flushSave() {
+    while (savePromise || (project && dirty && !editingBlocked)) {
+      if (savePromise) {
+        await savePromise;
+        if (error || !project || editingBlocked) return;
+      }
+      if (project && dirty && !editingBlocked) {
+        await save();
+        if (error || !project || editingBlocked) return;
+      }
     }
   }
 
@@ -1516,21 +1550,21 @@
             {#each editorEntries as { block, index, draft }, position (block.type === 'text' ? block.id : index)}
               <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
                 {#if block.type === 'text'}
-                  <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked} {saving}
+                  <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked}
                     onchange={(document, typing, nodePath) => changeText(index, document, typing, draft, nodePath)} onhistory={history}
                     oninsert={(action, before, after) => insertAction(index, draft, action, before, after)} onboundary={direction => focusBlock(position + direction, direction)} />
                 {:else if block.type === 'image' || block.type === 'editedimage'}
                   {@const source = project ? inlineImages[inlineImageKey(project.id, block)] : ''}
-                  <button type="button" class="media-trigger" aria-label={`Controlli immagine ${index + 1}`} onclick={() => { if (!saving) editImage(index); }}>
+                  <button type="button" class="media-trigger" aria-label={`Controlli immagine ${index + 1}`} onclick={() => editImage(index)}>
                     {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<span>Immagine PNG {block.alt}</span>{/if}
                   </button>
                   <div class="media-controls">
-                  <button disabled={saving} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
+                  <button disabled={flushingAction} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
                   {#if editingImage === index}
                     <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
                       onapply={value => { if (step && project) { invalidateInlineImage(value.path, false); step.blocks[index] = value; project.schema_version = 3; editingImage = null; queueBlockTarget(index); changed(); } }} />
                   {/if}
-                  <button disabled={saving} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
+                  <button disabled={flushingAction} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
                   <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `image-alt-${selected}-${index}`); }} /></label>
                   </div>
                 {:else if block.type === 'video' || block.type === 'editedvideo'}
@@ -1539,7 +1573,7 @@
                   </button>
                   <div class="media-controls">
                   <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `video-alt-${selected}-${index}`); }} /></label>
-                  <VideoEditor {block} projectId={project.id} disabled={saving} ontrim={(start, end) => trimVideo(index, start, end)} />
+                  <VideoEditor {block} projectId={project.id} disabled={flushingAction} ontrim={(start, end) => trimVideo(index, start, end)} />
                   </div>
                 {:else if block.type === 'command'}
                   <h4>Comando</h4>

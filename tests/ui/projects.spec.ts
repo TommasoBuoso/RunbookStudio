@@ -509,8 +509,9 @@ test.beforeEach(async ({ page }) => {
           return;
         }
         if (command === 'test_damage_catalog') { statuses.set(opened, { ...statuses.get(opened), published: false, path: null, error: 'Pubblicazione non disponibile: catalogo non valido' }); return; }
-        if (command === 'test_hold_save') { holdSave = true; return; }
-        if (command === 'test_release_save') { holdSave = false; releaseSave?.(); return; }
+        if (command === 'test_hold_save') { holdSave = true; releaseSave = null; return; }
+        if (command === 'test_save_held') { return Boolean(releaseSave); }
+        if (command === 'test_release_save') { holdSave = false; const release = releaseSave; releaseSave = null; release?.(); return; }
         if (command === 'save_project') {
           await new Promise(resolve => setTimeout(resolve, 150));
           if (holdSave) await new Promise<void>(resolve => releaseSave = resolve);
@@ -806,23 +807,41 @@ test('error path moves, persists, deletes and supports undo like other blocks', 
   await expect(destination).toHaveCount(0);
 });
 
-test('capture slash waits for autosave without consuming the pending action', async ({ page }) => {
+test('capture slash waits for active autosave and opens capture immediately after', async ({ page }) => {
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
   await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_save'));
   const editor = page.getByRole('textbox', { name: 'Azione testuale 1', exact: true });
   await editor.pressSequentially('/capture');
   const option = page.getByRole('listbox', { name: 'Inserisci contenuto', exact: true }).getByRole('option', { name: 'Cattura schermata', exact: true });
-  await expect(option).toBeDisabled();
+  await expect(option).toBeEnabled();
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_save_held'))).toBe(true);
   await editor.press('Enter');
-  await expect(option).toBeVisible();
-  await expect(editor).toHaveText('/capture');
   await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).not.toBeVisible();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_save'));
-  await expect(option).toBeEnabled();
-  await option.click();
   await expect(page.getByRole('dialog', { name: 'Cattura immagine', exact: true })).toBeVisible();
   await page.getByRole('dialog', { name: 'Cattura immagine', exact: true }).press('Escape');
+});
+
+test('video trim waits for active autosave and applies immediately after', async ({ page }) => {
+  await page.getByRole('button', { name: 'Scegli archivio' }).click();
+  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await insert(page, 'video', 0, false);
+  await (await chooser).setFiles('fixtures/sample/risorse/esempio.mp4');
+  const description = await mediaField(page, 'Descrizione video 1');
+  const apply = page.getByRole('button', { name: 'Applica taglio', exact: true });
+  await expect(apply).toBeEnabled();
+  await page.getByLabel('Inizio video (secondi)', { exact: true }).fill('0.3');
+  await page.getByLabel('Fine video (secondi)', { exact: true }).fill('0.8');
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_hold_save'));
+  await description.fill('Demo taglio in coda');
+  await expect.poll(() => page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_save_held'))).toBe(true);
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect(page.getByText('Intervallo selezionato: 0.3–0.8 secondi', { exact: true })).toHaveCount(0);
+  await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke('test_release_save'));
+  await expect(page.getByText('Intervallo selezionato: 0.3–0.8 secondi', { exact: true })).toBeVisible();
 });
 
 test('slash headings keep h2/h3 semantics and optional fields do not leak to another step', async ({ page }) => {

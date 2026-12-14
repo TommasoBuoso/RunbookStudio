@@ -9,8 +9,8 @@
   import { matchingActions, type EditorAction } from './editor-actions';
   import { stored, splitTextDocument } from './editor-document';
 
-  let { document, label, disabled, saving, onchange, onhistory, oninsert, onboundary }: {
-    document: Document; label: string; disabled: boolean; saving: boolean;
+  let { document, label, disabled, onchange, onhistory, oninsert, onboundary }: {
+    document: Document; label: string; disabled: boolean;
     onchange: (value: Document, typing: boolean, nodePath?: string) => void;
     onhistory: (redo: boolean) => void;
     oninsert: (action: EditorAction, before: Document, after: Document) => void;
@@ -93,7 +93,7 @@
   }
 
   function runAction(action: EditorAction) {
-    if (!editor || !menu || disabled || (saving && ['capture', 'record'].includes(action))) return;
+    if (!editor || !menu || disabled) return;
     const range = menu;
     menu = null;
     if (['title', 'subtitle', 'table', 'link'].includes(action)) {
@@ -251,7 +251,7 @@
   {#if menu}
     <div id={menuId} class="slash-menu" style:top={`${menuTop}px`} style:left={`${menuLeft}px`} role="listbox" aria-label="Inserisci contenuto">
       {#each actions as action, index}
-        <button id={`${menuId}-${index}`} type="button" role="option" disabled={saving && ['capture', 'record'].includes(action.id)} title={saving && ['capture', 'record'].includes(action.id) ? 'Attendere il salvataggio' : undefined} aria-selected={choice === index} onmousedown={event => event.preventDefault()} onclick={() => runAction(action.id)}>{action.label}</button>
+        <button id={`${menuId}-${index}`} type="button" role="option" aria-selected={choice === index} onmousedown={event => event.preventDefault()} onclick={() => runAction(action.id)}>{action.label}</button>
       {:else}<p role="status">Nessuna azione</p>{/each}
     </div>
   {/if}
