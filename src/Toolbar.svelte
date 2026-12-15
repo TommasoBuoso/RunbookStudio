@@ -14,6 +14,7 @@
 
   const TOOLS: readonly ToolSpec[] = [
     { id: 'select', label: 'Selezione', shortcut: 'V' },
+    { id: 'arrow', label: 'Freccia', shortcut: 'A' },
     { id: 'rectangle', label: 'Rettangolo', shortcut: 'R' },
     { id: 'text', label: 'Testo', shortcut: 'T' },
     { id: 'badge', label: 'Badge', shortcut: 'N' },

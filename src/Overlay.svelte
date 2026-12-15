@@ -4,9 +4,11 @@
   import { listen } from '@tauri-apps/api/event';
   import type { ImageObject, ImageRect } from './projects';
   import {
+    createLiveArrow,
     createLiveBadge,
     createLiveRectangle,
     isLiveAnnotationTool,
+    moveLiveArrowEndpoint,
     moveLiveObject,
     overlayViewport,
     physicalBounds,
@@ -17,6 +19,13 @@
     type LiveAnnotationTool,
     type Point,
   } from './annotations';
+  import {
+    arrowEndpoints,
+    clampPoint,
+    hitTestArrowHandle,
+    snapPoint45,
+    type ArrowEndpoint,
+  } from './image-editor/arrows';
   import {
     HANDLE_IDS,
     clampRect,
@@ -50,17 +59,20 @@
 
   type DragState =
     | { mode: 'draw-rectangle'; pointerId: number; startPhys: Point }
+    | { mode: 'draw-arrow'; pointerId: number; startPhys: Point }
     | { mode: 'draw-text'; pointerId: number; startPhys: Point }
     | { mode: 'move'; pointerId: number; objectId: string; startPhys: Point; origItem: ImageObject }
-    | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject };
+    | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject }
+    | { mode: 'drag-arrow-endpoint'; pointerId: number; objectId: string; endpoint: ArrowEndpoint; origItem: ImageObject };
 
-  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'rectangle', 'text', 'badge']);
+  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'arrow', 'rectangle', 'text', 'badge']);
 
   let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
   let tool = $state<LiveAnnotationTool>('rectangle');
   let selectionId = $state<string | null>(null);
   let draftRect = $state<ImageRect | null>(null);
+  let draftArrow = $state<{ from: Point; to: Point } | null>(null);
   let drag = $state<DragState | null>(null);
   let inlineText = $state<InlineTextState | null>(null);
   let textEditor = $state<HTMLTextAreaElement | undefined>(undefined);
@@ -79,6 +91,10 @@
   let currentTextMetrics = $derived(textMetrics(style));
   let selectedItem = $derived(selectionId ? objects.find(item => item.id === selectionId) ?? null : null);
   let showSelection = $derived(enabled && tool === 'select' && selectedItem !== null && inlineText === null);
+  let selectedArrowEndpoints = $derived.by<{ from: Point; to: Point } | null>(() => {
+    if (!showSelection || !selectedItem || selectedItem.kind !== 'arrow') return null;
+    return arrowEndpoints(selectedItem, surfaceSize);
+  });
 
   function updateMetrics() {
     const dpr = window.devicePixelRatio || 1;
@@ -192,9 +208,10 @@
   function cancelDrag() {
     if (!drag) {
       draftRect = null;
+      draftArrow = null;
       return;
     }
-    if (drag.mode === 'move' || drag.mode === 'resize') {
+    if (drag.mode === 'move' || drag.mode === 'resize' || drag.mode === 'drag-arrow-endpoint') {
       replaceObject(drag.objectId, drag.origItem);
     }
     if (surface?.hasPointerCapture(drag.pointerId)) {
@@ -202,6 +219,7 @@
     }
     drag = null;
     draftRect = null;
+    draftArrow = null;
   }
 
   function measureInlineText(text: string): number {
@@ -326,6 +344,20 @@
     const pt = physPoint(event);
 
     if (tool === 'select') {
+      if (selectedItem?.kind === 'arrow') {
+        const endpoint = hitTestArrowHandle(cssPt, selectedItem, viewport, 12);
+        if (endpoint) {
+          drag = {
+            mode: 'drag-arrow-endpoint',
+            pointerId: event.pointerId,
+            objectId: selectedItem.id,
+            endpoint,
+            origItem: structuredClone($state.snapshot(selectedItem)),
+          };
+          surface.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
       if (selectedItem && (selectedItem.kind === 'rectangle' || selectedItem.kind === 'text')) {
         const handle = hitTestHandle(cssPt, selectedItem, viewport, 8);
         if (handle) {
@@ -352,7 +384,7 @@
             pointerId: event.pointerId,
             objectId: item.id,
             startPhys: pt,
-            origItem: { ...item },
+            origItem: structuredClone($state.snapshot(item)),
           };
           surface.setPointerCapture(event.pointerId);
           return;
@@ -366,6 +398,11 @@
       selectionId = null;
       drag = { mode: 'draw-rectangle', pointerId: event.pointerId, startPhys: pt };
       draftRect = null;
+      surface.setPointerCapture(event.pointerId);
+    } else if (tool === 'arrow') {
+      selectionId = null;
+      drag = { mode: 'draw-arrow', pointerId: event.pointerId, startPhys: clampPoint(pt, surfaceSize) };
+      draftArrow = null;
       surface.setPointerCapture(event.pointerId);
     } else if (tool === 'text') {
       selectionId = null;
@@ -384,6 +421,9 @@
     const pt = physPoint(event);
     if (drag.mode === 'draw-rectangle') {
       draftRect = rectFromDrag(drag.startPhys, pt, surfaceSize);
+    } else if (drag.mode === 'draw-arrow') {
+      const endPhys = event.shiftKey ? snapPoint45(drag.startPhys, pt, surfaceSize) : clampPoint(pt, surfaceSize);
+      draftArrow = { from: drag.startPhys, to: endPhys };
     } else if (drag.mode === 'draw-text') {
       draftRect = rectFromDrag(drag.startPhys, pt, surfaceSize, 6);
     } else if (drag.mode === 'move') {
@@ -403,6 +443,15 @@
         surfaceSize,
       );
       replaceObject(drag.objectId, resized);
+    } else if (drag.mode === 'drag-arrow-endpoint') {
+      const updated = moveLiveArrowEndpoint(
+        drag.origItem,
+        drag.endpoint,
+        pt,
+        surfaceSize,
+        event.shiftKey,
+      );
+      replaceObject(drag.objectId, updated);
     }
   }
 
@@ -423,11 +472,20 @@
         selectionId = null;
         void syncState();
       }
+    } else if (drag.mode === 'draw-arrow') {
+      const pt = physPoint(event);
+      const created = createLiveArrow(`live-${nextId++}`, drag.startPhys, pt, surfaceSize, event.shiftKey);
+      if (created) {
+        objects = [...objects, created];
+        selectionId = null;
+        void syncState();
+      }
     } else if (drag.mode === 'draw-text') {
       const startPhys = drag.startPhys;
       const dragged = draftRect;
       drag = null;
       draftRect = null;
+      draftArrow = null;
       const pt = physPoint(event);
       const initial = createInitialTextDraft(startPhys, dragged ? pt : null, surfaceSize, style);
       void openInlineText({
@@ -442,6 +500,7 @@
     }
     drag = null;
     draftRect = null;
+    draftArrow = null;
   }
 
   function handleDoubleClick(event: MouseEvent) {
@@ -525,10 +584,15 @@
     if (!ctx) return;
     const hiddenId = inlineText?.editingId ?? null;
     const visible = hiddenId ? objects.filter(item => item.id !== hiddenId) : objects;
+    const previewArrow = draftArrow
+      ? createLiveArrow('__draft__', draftArrow.from, draftArrow.to, surfaceSize, false, 1)
+      : null;
     const renderList: ImageObject[] =
       draftRect && drag?.mode === 'draw-rectangle'
         ? [...visible, { id: '__draft__', kind: 'rectangle', ...draftRect }]
-        : visible;
+        : previewArrow
+          ? [...visible, previewArrow]
+          : visible;
     drawAnnotations(ctx, width, height, renderList);
   });
 
@@ -659,24 +723,41 @@
   {/if}
 
   {#if showSelection && selectedItem}
-    {@const box = screenBox(selectedItem)}
-    <div
-      class="selection-box"
-      data-testid="selection-box"
-      style:left={`${box.left}px`}
-      style:top={`${box.top}px`}
-      style:width={`${box.width}px`}
-      style:height={`${box.height}px`}
-    ></div>
-    {#if selectedItem.kind === 'rectangle' || selectedItem.kind === 'text'}
-      {#each screenHandles(selectedItem) as handle (handle.id)}
-        <div
-          class="resize-handle"
-          data-handle={handle.id}
-          style:left={`${handle.left}px`}
-          style:top={`${handle.top}px`}
-        ></div>
-      {/each}
+    {#if selectedItem.kind === 'arrow' && selectedArrowEndpoints}
+      {@const fromPt = imageToViewport(selectedArrowEndpoints.from, viewport)}
+      {@const toPt = imageToViewport(selectedArrowEndpoints.to, viewport)}
+      <div
+        class="arrow-handle arrow-handle-from"
+        data-arrow-handle="from"
+        style:left={`${fromPt.x}px`}
+        style:top={`${fromPt.y}px`}
+      ></div>
+      <div
+        class="arrow-handle arrow-handle-to"
+        data-arrow-handle="to"
+        style:left={`${toPt.x}px`}
+        style:top={`${toPt.y}px`}
+      ></div>
+    {:else}
+      {@const box = screenBox(selectedItem)}
+      <div
+        class="selection-box"
+        data-testid="selection-box"
+        style:left={`${box.left}px`}
+        style:top={`${box.top}px`}
+        style:width={`${box.width}px`}
+        style:height={`${box.height}px`}
+      ></div>
+      {#if selectedItem.kind === 'rectangle' || selectedItem.kind === 'text'}
+        {#each screenHandles(selectedItem) as handle (handle.id)}
+          <div
+            class="resize-handle"
+            data-handle={handle.id}
+            style:left={`${handle.left}px`}
+            style:top={`${handle.top}px`}
+          ></div>
+        {/each}
+      {/if}
     {/if}
   {/if}
 
@@ -817,6 +898,25 @@
     color: #ffffff;
     font-size: 0.78rem;
     white-space: nowrap;
+  }
+  .arrow-handle {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    margin-left: -6px;
+    margin-top: -6px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+  }
+  .arrow-handle-from {
+    background: #ffffff;
+    border: 2.5px solid #176599;
+  }
+  .arrow-handle-to {
+    background: #e02020;
+    border: 2.5px solid #ffffff;
   }
   p[role='alert'] {
     position: fixed;
