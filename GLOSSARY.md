@@ -48,6 +48,10 @@ Persona che crea o modifica il progetto di una guida.
 Elemento grafico sovrapposto a un'immagine (freccia, rettangolo, testo o badge numerato) modificabile nel progetto della guida.
 _Avoid_: Oggetto immagine
 
+**Annotazione in diretta**:
+Elemento grafico disegnato sullo schermo durante una registrazione (freccia, rettangolo, testo o badge numerato) e incorporato nel video senza modifica successiva.
+_Avoid_: Annotazione video, modifica video
+
 **Oscuramento**:
 Copertura opaca applicata a un'area di un'immagine per nascondere dati sensibili, resa irreversibile alla pubblicazione.
 _Avoid_: Maschera, sfocatura
