@@ -22,6 +22,8 @@
 
   let enabled = $state(false);
   let tool = $state<LiveAnnotationTool>('rectangle');
+  let canUndo = $state(false);
+  let canRedo = $state(false);
   let hasAnnotations = $state(false);
   let busy = $state(false);
   let error = $state('');
@@ -76,6 +78,12 @@
     if (action.type === 'escape') {
       event.preventDefault();
       void setInput(false);
+    } else if (action.type === 'undo') {
+      event.preventDefault();
+      if (!busy && canUndo) void runAction('undo');
+    } else if (action.type === 'redo') {
+      event.preventDefault();
+      if (!busy && canRedo) void runAction('redo');
     } else if (action.type === 'tool' && TOOLS.some(item => item.id === action.tool)) {
       event.preventDefault();
       void selectTool(action.tool);
@@ -92,6 +100,8 @@
         }),
         listen<LiveAnnotationStateSync>('annotation-state', event => {
           tool = event.payload.tool;
+          canUndo = event.payload.canUndo;
+          canRedo = event.payload.canRedo;
           hasAnnotations = event.payload.hasAnnotations;
         }),
       ]) {
@@ -142,6 +152,22 @@
     </div>
 
     <div class="action-group" role="group" aria-label="Azioni annotazioni in diretta">
+      <button
+        type="button"
+        title="Annulla (Ctrl+Z)"
+        disabled={busy || !canUndo}
+        onclick={() => runAction('undo')}
+      >
+        Annulla
+      </button>
+      <button
+        type="button"
+        title="Ripeti (Ctrl+Y / Ctrl+Shift+Z)"
+        disabled={busy || !canRedo}
+        onclick={() => runAction('redo')}
+      >
+        Ripeti
+      </button>
       <button
         type="button"
         disabled={busy || !hasAnnotations}

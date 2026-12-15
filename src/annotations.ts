@@ -1,4 +1,4 @@
-import type { ImageObject } from './projects';
+import type { ImageEdit, ImageObject } from './projects';
 import {
   clampPoint,
   createFreePointArrow,
@@ -17,9 +17,26 @@ import {
   type Size,
   type ViewportState,
 } from './image-editor/geometry';
+import {
+  canRedo,
+  canUndo,
+  commitHistory,
+  createHistory,
+  duplicateSelection,
+  redoHistory,
+  sanitizeSelection,
+  undoHistory,
+  type HistoryState,
+} from './image-editor/history';
 import { resolveShortcut, type KeyInput } from './image-editor/shortcuts';
 
 export type { Point };
+
+export type LiveHistoryState = HistoryState;
+export type LiveDuplicateResult = {
+  objects: ImageObject[];
+  selectionId: string;
+};
 
 export type LiveAnnotationTool = 'select' | 'arrow' | 'rectangle' | 'text' | 'badge';
 export type LiveAnnotationAction = LiveAnnotationTool | 'undo' | 'redo' | 'clear';
@@ -147,4 +164,77 @@ export function resolveLiveShortcut(input: KeyInput, activeTag: string | null): 
     return isLiveAnnotationTool(action.tool) ? { type: 'tool', tool: action.tool } : null;
   }
   return action;
+}
+
+function toLiveEdit(objects: readonly ImageObject[]): ImageEdit {
+  return {
+    version: 1,
+    objects: [...objects],
+    layer: null,
+    crop: null,
+    masks: [],
+  };
+}
+
+export function createLiveHistory(initial: readonly ImageObject[] = [], limit?: number): LiveHistoryState {
+  return createHistory(toLiveEdit(initial), limit);
+}
+
+export function canUndoLive(history: LiveHistoryState): boolean {
+  return canUndo(history);
+}
+
+export function canRedoLive(history: LiveHistoryState): boolean {
+  return canRedo(history);
+}
+
+export function liveObjects(history: LiveHistoryState): ImageObject[] {
+  return history.present.objects;
+}
+
+export function commitLiveHistory(
+  history: LiveHistoryState,
+  nextObjects: readonly ImageObject[],
+): LiveHistoryState {
+  return commitHistory(history, toLiveEdit(nextObjects));
+}
+
+export function clearLiveHistory(history: LiveHistoryState): LiveHistoryState {
+  return commitLiveHistory(history, []);
+}
+
+export function undoLiveHistory(history: LiveHistoryState): LiveHistoryState {
+  return undoHistory(history);
+}
+
+export function redoLiveHistory(history: LiveHistoryState): LiveHistoryState {
+  return redoHistory(history);
+}
+
+export function sanitizeLiveSelection(selectionId: string | null, objects: readonly ImageObject[]): string | null {
+  if (!selectionId) return null;
+  const sanitized = sanitizeSelection({ type: 'object', id: selectionId }, toLiveEdit(objects));
+  return sanitized && sanitized.type === 'object' ? sanitized.id : null;
+}
+
+export function duplicateLiveObject(
+  objects: readonly ImageObject[],
+  selectionId: string | null,
+  bounds: Size,
+  createId: (kind: ImageObject['kind']) => string,
+  offset?: number,
+): LiveDuplicateResult | null {
+  if (!selectionId) return null;
+  const result = duplicateSelection(
+    toLiveEdit(objects),
+    { type: 'object', id: selectionId },
+    bounds,
+    createId,
+    offset,
+  );
+  if (!result || result.selection.type !== 'object') return null;
+  return {
+    objects: result.edit.objects,
+    selectionId: result.selection.id,
+  };
 }

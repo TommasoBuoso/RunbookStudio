@@ -4,19 +4,30 @@
   import { listen } from '@tauri-apps/api/event';
   import type { ImageObject, ImageRect } from './projects';
   import {
+    canRedoLive,
+    canUndoLive,
+    clearLiveHistory,
+    commitLiveHistory,
     createLiveArrow,
     createLiveBadge,
+    createLiveHistory,
     createLiveRectangle,
+    duplicateLiveObject,
     isLiveAnnotationTool,
+    liveObjects,
     moveLiveArrowEndpoint,
     moveLiveObject,
     overlayViewport,
     physicalBounds,
     physicalPoint,
+    redoLiveHistory,
     resizeLiveObject,
     resolveLiveShortcut,
+    sanitizeLiveSelection,
+    undoLiveHistory,
     type LiveAnnotationStateSync,
     type LiveAnnotationTool,
+    type LiveHistoryState,
     type Point,
   } from './annotations';
   import {
@@ -67,6 +78,7 @@
 
   const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'arrow', 'rectangle', 'text', 'badge']);
 
+  let history = $state.raw<LiveHistoryState>(createLiveHistory());
   let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
   let tool = $state<LiveAnnotationTool>('rectangle');
@@ -135,8 +147,8 @@
   async function syncState() {
     const state: LiveAnnotationStateSync = {
       tool,
-      canUndo: false,
-      canRedo: false,
+      canUndo: canUndoLive(history),
+      canRedo: canRedoLive(history),
       hasAnnotations: objects.length > 0,
     };
     try {
@@ -144,6 +156,45 @@
     } catch (cause) {
       error = String(cause);
     }
+  }
+
+  function commitObjects(next: ImageObject[]) {
+    const updated = commitLiveHistory(history, $state.snapshot(next));
+    if (updated === history) {
+      objects = liveObjects(history);
+      return;
+    }
+    history = updated;
+    objects = liveObjects(updated);
+    void syncState();
+  }
+
+  function applyHistory(next: LiveHistoryState) {
+    if (next === history) return;
+    history = next;
+    objects = liveObjects(next);
+    selectionId = enabled && tool === 'select' ? sanitizeLiveSelection(selectionId, objects) : null;
+    void syncState();
+  }
+
+  function performUndo() {
+    applyHistory(undoLiveHistory(history));
+  }
+
+  function performRedo() {
+    applyHistory(redoLiveHistory(history));
+  }
+
+  function clearAll() {
+    inlineText = null;
+    cancelBadgeEdit();
+    cancelDrag();
+    const updated = clearLiveHistory(history);
+    if (updated === history) return;
+    history = updated;
+    objects = liveObjects(updated);
+    selectionId = null;
+    void syncState();
   }
 
   async function returnToApplication() {
@@ -184,7 +235,7 @@
     }
     const target = objects.find(item => item.id === current.id && item.kind === 'badge');
     if (target) {
-      replaceObject(target.id, { ...target, number: parsed });
+      commitObjects(objects.map(item => (item.id === target.id ? { ...target, number: parsed } : item)));
     }
     editingBadge = null;
     return true;
@@ -264,9 +315,8 @@
     const normalized = normalizeTextDraft(current.text);
     if (!normalized) {
       if (current.editingId) {
-        objects = objects.filter(item => item.id !== current.editingId);
         selectionId = null;
-        void syncState();
+        commitObjects(objects.filter(item => item.id !== current.editingId));
       }
       return;
     }
@@ -274,9 +324,10 @@
     if (current.editingId) {
       const existing = objects.find(item => item.id === current.editingId);
       if (existing) {
-        replaceObject(existing.id, { ...existing, text: normalized, ...finalRect });
         selectionId = enabled && tool === 'select' ? existing.id : null;
-        void syncState();
+        commitObjects(
+          objects.map(item => (item.id === existing.id ? { ...existing, text: normalized, ...finalRect } : item)),
+        );
       }
     } else {
       const created: ImageObject = {
@@ -285,9 +336,8 @@
         text: normalized,
         ...finalRect,
       };
-      objects = [...objects, created];
       selectionId = null;
-      void syncState();
+      commitObjects([...objects, created]);
     }
   }
 
@@ -324,9 +374,22 @@
 
   function deleteSelected() {
     if (!selectionId) return;
-    objects = objects.filter(item => item.id !== selectionId);
+    const targetId = selectionId;
     selectionId = null;
-    void syncState();
+    commitObjects(objects.filter(item => item.id !== targetId));
+  }
+
+  function duplicateSelected() {
+    if (tool !== 'select' || !selectionId) return;
+    const duplicated = duplicateLiveObject(
+      $state.snapshot(objects),
+      selectionId,
+      surfaceSize,
+      () => `live-${nextId++}`,
+    );
+    if (!duplicated) return;
+    selectionId = duplicated.selectionId;
+    commitObjects(duplicated.objects);
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -411,8 +474,7 @@
       surface.setPointerCapture(event.pointerId);
     } else if (tool === 'badge') {
       selectionId = null;
-      objects = [...objects, createLiveBadge(`live-${nextId++}`, pt, surfaceSize, objects)];
-      void syncState();
+      commitObjects([...objects, createLiveBadge(`live-${nextId++}`, pt, surfaceSize, objects)]);
     }
   }
 
@@ -468,17 +530,15 @@
       const pt = physPoint(event);
       const created = createLiveRectangle(`live-${nextId++}`, drag.startPhys, pt, surfaceSize);
       if (created) {
-        objects = [...objects, created];
         selectionId = null;
-        void syncState();
+        commitObjects([...objects, created]);
       }
     } else if (drag.mode === 'draw-arrow') {
       const pt = physPoint(event);
       const created = createLiveArrow(`live-${nextId++}`, drag.startPhys, pt, surfaceSize, event.shiftKey);
       if (created) {
-        objects = [...objects, created];
         selectionId = null;
-        void syncState();
+        commitObjects([...objects, created]);
       }
     } else if (drag.mode === 'draw-text') {
       const startPhys = drag.startPhys;
@@ -497,6 +557,8 @@
         text: '',
       });
       return;
+    } else if (drag.mode === 'move' || drag.mode === 'resize' || drag.mode === 'drag-arrow-endpoint') {
+      commitObjects(objects);
     }
     drag = null;
     draftRect = null;
@@ -553,12 +615,23 @@
       return;
     }
 
-    if (!enabled || inlineText || editingBadge) return;
+    if (!enabled || inlineText || editingBadge || drag) return;
 
     if (action.type === 'tool') {
       if (IMPLEMENTED_TOOLS.has(action.tool)) {
         event.preventDefault();
         setActiveTool(action.tool, true);
+      }
+    } else if (action.type === 'undo') {
+      event.preventDefault();
+      performUndo();
+    } else if (action.type === 'redo') {
+      event.preventDefault();
+      performRedo();
+    } else if (action.type === 'duplicate') {
+      if (tool === 'select' && selectionId) {
+        event.preventDefault();
+        duplicateSelected();
       }
     } else if (action.type === 'delete') {
       if (selectionId) {
@@ -568,7 +641,8 @@
     } else if (action.type === 'nudge') {
       if (selectedItem) {
         event.preventDefault();
-        replaceObject(selectedItem.id, moveLiveObject(selectedItem, action.dx, action.dy, surfaceSize));
+        const moved = moveLiveObject(selectedItem, action.dx, action.dy, surfaceSize);
+        commitObjects(objects.map(item => (item.id === selectedItem.id ? moved : item)));
       }
     }
   }
@@ -620,12 +694,17 @@
         listen<string>('annotation-action', event => {
           const action = event.payload;
           if (action === 'clear') {
+            clearAll();
+          } else if (action === 'undo') {
             inlineText = null;
             cancelBadgeEdit();
             cancelDrag();
-            objects = [];
-            selectionId = null;
-            void syncState();
+            performUndo();
+          } else if (action === 'redo') {
+            inlineText = null;
+            cancelBadgeEdit();
+            cancelDrag();
+            performRedo();
           } else if (isLiveAnnotationTool(action)) {
             setActiveTool(action, true);
           }

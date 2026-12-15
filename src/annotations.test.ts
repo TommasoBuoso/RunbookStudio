@@ -1,17 +1,28 @@
 import { expect, test } from 'bun:test';
 import {
+  canRedoLive,
+  canUndoLive,
+  clearLiveHistory,
+  commitLiveHistory,
   createLiveArrow,
   createLiveBadge,
+  createLiveHistory,
   createLiveRectangle,
+  duplicateLiveObject,
   isLiveAnnotationTool,
+  liveObjects,
   moveLiveArrowEndpoint,
   moveLiveObject,
   overlayViewport,
   physicalBounds,
   physicalPoint,
+  redoLiveHistory,
   resizeLiveObject,
   resolveLiveShortcut,
+  sanitizeLiveSelection,
+  undoLiveHistory,
 } from './annotations';
+import type { ImageObject } from './projects';
 import { imageToViewport, viewportToImage } from './image-editor/geometry';
 
 test('CSS input maps to capture surface physical pixels at mixed DPI', () => {
@@ -138,4 +149,118 @@ test('creates clamped live badges numbered max + 1 without renumbering on delete
 
   const resized = resizeLiveObject(moved, 'se', 50, 50, bounds);
   expect(resized).toEqual(moved);
+});
+
+test('resolves live undo, redo, and duplicate shortcuts and isolates them in text inputs', () => {
+  const key = (k: string, opts: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean } = {}) => ({
+    key: k,
+    ctrlKey: opts.ctrlKey ?? false,
+    metaKey: opts.metaKey ?? false,
+    shiftKey: opts.shiftKey ?? false,
+  });
+
+  expect(resolveLiveShortcut(key('z', { ctrlKey: true }), null)).toEqual({ type: 'undo' });
+  expect(resolveLiveShortcut(key('Z', { metaKey: true }), null)).toEqual({ type: 'undo' });
+  expect(resolveLiveShortcut(key('y', { ctrlKey: true }), null)).toEqual({ type: 'redo' });
+  expect(resolveLiveShortcut(key('z', { ctrlKey: true, shiftKey: true }), null)).toEqual({ type: 'redo' });
+  expect(resolveLiveShortcut(key('Z', { metaKey: true, shiftKey: true }), null)).toEqual({ type: 'redo' });
+  expect(resolveLiveShortcut(key('d', { ctrlKey: true }), null)).toEqual({ type: 'duplicate' });
+  expect(resolveLiveShortcut(key('D', { metaKey: true }), null)).toEqual({ type: 'duplicate' });
+
+  expect(resolveLiveShortcut(key('z', { ctrlKey: true }), 'TEXTAREA')).toBeNull();
+  expect(resolveLiveShortcut(key('y', { ctrlKey: true }), 'TEXTAREA')).toBeNull();
+  expect(resolveLiveShortcut(key('z', { ctrlKey: true, shiftKey: true }), 'INPUT')).toBeNull();
+  expect(resolveLiveShortcut(key('d', { ctrlKey: true }), 'INPUT')).toBeNull();
+  expect(resolveLiveShortcut(key('d', { ctrlKey: true }), 'TEXTAREA')).toBeNull();
+});
+
+test('records live history steps including clear all, restores badge numbering on undo, and sanitizes selection', () => {
+  const bounds = { width: 600, height: 400 };
+  let history = createLiveHistory();
+  expect(canUndoLive(history)).toBe(false);
+  expect(canRedoLive(history)).toBe(false);
+  expect(liveObjects(history)).toEqual([]);
+
+  const clearedWhenEmpty = clearLiveHistory(history);
+  expect(clearedWhenEmpty).toBe(history);
+  expect(canUndoLive(clearedWhenEmpty)).toBe(false);
+
+  const rect = createLiveRectangle('live-1', { x: 20, y: 20 }, { x: 120, y: 90 }, bounds)!;
+  history = commitLiveHistory(history, [rect]);
+  expect(canUndoLive(history)).toBe(true);
+  expect(canRedoLive(history)).toBe(false);
+
+  const sameStep = commitLiveHistory(history, [{ ...rect }]);
+  expect(sameStep).toBe(history);
+
+  const b1 = createLiveBadge('live-2', { x: 200, y: 120 }, bounds, liveObjects(history));
+  history = commitLiveHistory(history, [...liveObjects(history), b1]);
+  const b2 = createLiveBadge('live-3', { x: 280, y: 120 }, bounds, liveObjects(history));
+  history = commitLiveHistory(history, [...liveObjects(history), b2]);
+  expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2', 'live-3']);
+
+  history = clearLiveHistory(history);
+  expect(liveObjects(history)).toEqual([]);
+  expect(canUndoLive(history)).toBe(true);
+  expect(sanitizeLiveSelection('live-3', liveObjects(history))).toBeNull();
+
+  history = undoLiveHistory(history);
+  expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2', 'live-3']);
+  expect(canRedoLive(history)).toBe(true);
+  const nextBadgeAfterRestore = createLiveBadge('live-4', { x: 350, y: 120 }, bounds, liveObjects(history));
+  expect(nextBadgeAfterRestore.number).toBe(3);
+  expect(sanitizeLiveSelection('live-2', liveObjects(history))).toBe('live-2');
+
+  history = undoLiveHistory(history);
+  expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2']);
+  expect(sanitizeLiveSelection('live-3', liveObjects(history))).toBeNull();
+
+  history = redoLiveHistory(history);
+  expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2', 'live-3']);
+  history = redoLiveHistory(history);
+  expect(liveObjects(history)).toEqual([]);
+  expect(canRedoLive(history)).toBe(false);
+});
+
+test('duplicates all live annotation kinds clamped to surface bounds with incremented badge numbers', () => {
+  const bounds = { width: 300, height: 200 };
+  let seq = 10;
+  const createId = () => `live-${seq++}`;
+
+  const rect = createLiveRectangle('r1', { x: 240, y: 150 }, { x: 300, y: 200 }, bounds)!;
+  const arrow = createLiveArrow('a1', { x: 40, y: 50 }, { x: 140, y: 90 }, bounds)!;
+  const text: ImageObject = { id: 't1', kind: 'text', x: 20, y: 20, width: 100, height: 32, text: 'Etichetta' };
+  const badge = createLiveBadge('b1', { x: 295, y: 195 }, bounds, []);
+  const initial: ImageObject[] = [rect, arrow, text, badge];
+
+  expect(duplicateLiveObject(initial, null, bounds, createId)).toBeNull();
+  expect(duplicateLiveObject(initial, 'missing', bounds, createId)).toBeNull();
+
+  const dupRect = duplicateLiveObject(initial, 'r1', bounds, createId)!;
+  const copiedRect = dupRect.objects.find(item => item.id === dupRect.selectionId)!;
+  expect(copiedRect.kind).toBe('rectangle');
+  expect(copiedRect.x + copiedRect.width).toBeLessThanOrEqual(bounds.width);
+  expect(copiedRect.y + copiedRect.height).toBeLessThanOrEqual(bounds.height);
+  expect(copiedRect.x !== rect.x || copiedRect.y !== rect.y).toBe(true);
+
+  const dupArrow = duplicateLiveObject(dupRect.objects, 'a1', bounds, createId)!;
+  const copiedArrow = dupArrow.objects.find(item => item.id === dupArrow.selectionId)!;
+  expect(copiedArrow.kind).toBe('arrow');
+  expect(copiedArrow.from).toEqual({ x: 56, y: 66 });
+  expect(copiedArrow.to).toEqual({ x: 156, y: 106 });
+
+  const dupText = duplicateLiveObject(dupArrow.objects, 't1', bounds, createId)!;
+  const copiedText = dupText.objects.find(item => item.id === dupText.selectionId)!;
+  expect(copiedText.kind).toBe('text');
+  expect(copiedText.text).toBe('Etichetta');
+  expect(copiedText.x).toBe(36);
+  expect(copiedText.y).toBe(36);
+
+  const dupBadge = duplicateLiveObject(dupText.objects, 'b1', bounds, createId)!;
+  const copiedBadge = dupBadge.objects.find(item => item.id === dupBadge.selectionId)!;
+  expect(copiedBadge.kind).toBe('badge');
+  expect(copiedBadge.number).toBe(2);
+  expect(copiedBadge.x + copiedBadge.width).toBeLessThanOrEqual(bounds.width);
+  expect(copiedBadge.y + copiedBadge.height).toBeLessThanOrEqual(bounds.height);
+  expect(copiedBadge.x !== badge.x || copiedBadge.y !== badge.y).toBe(true);
 });
