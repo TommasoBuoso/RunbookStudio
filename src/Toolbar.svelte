@@ -15,6 +15,7 @@
   const TOOLS: readonly ToolSpec[] = [
     { id: 'select', label: 'Selezione', shortcut: 'V' },
     { id: 'rectangle', label: 'Rettangolo', shortcut: 'R' },
+    { id: 'text', label: 'Testo', shortcut: 'T' },
   ];
 
   let enabled = $state(false);

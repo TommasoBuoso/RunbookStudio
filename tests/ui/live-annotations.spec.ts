@@ -153,6 +153,7 @@ test('compact ShareX toolbar omits legacy text input and delete tool and draws t
     await expect(toolbar.getByRole('button', { name: /Posiziona testo|Cancella un/i })).toHaveCount(0);
 
     await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
     await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: annotazioni');
     await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute(
       'aria-pressed',
@@ -191,6 +192,7 @@ test('selection tool syncs via keyboard shortcut and supports move, clamped 8-ha
   const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
   try {
     await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
     await overlay.mouse.move(100, 100);
     await overlay.mouse.down();
     await overlay.mouse.move(220, 180);
@@ -270,6 +272,7 @@ test('Esc cancels active drag or exits editing mode immediately, and clear all w
   const { context, toolbar, overlay, calls } = await openLivePair(browser);
   try {
     await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
     await overlay.mouse.move(80, 80);
     await overlay.mouse.down();
     await overlay.mouse.move(200, 160);
@@ -330,6 +333,7 @@ test('maps CSS coordinates to physical canvas resolution at 1.5x DPI scale', asy
     await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-surface-height', '450');
 
     await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
     await overlay.mouse.move(100, 100);
     await overlay.mouse.down();
     await overlay.mouse.move(200, 180);
@@ -345,6 +349,297 @@ test('maps CSS coordinates to physical canvas resolution at 1.5x DPI scale', asy
     expect(Math.round(box!.y)).toBe(100);
     expect(Math.round(box!.width)).toBe(100);
     expect(Math.round(box!.height)).toBe(80);
+  } finally {
+    await context.close();
+  }
+});
+
+test('text tool syncs via toolbar and T shortcut, creates auto-sized text on click, confirms without auto-selection, and discards empty drafts', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 640, height: 480 });
+  try {
+    const textBtn = toolbar.getByRole('button', { name: 'Testo (T)', exact: true });
+    await expect(textBtn).toBeVisible();
+    await textBtn.click();
+    await expect(textBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+
+    await overlay.mouse.click(120, 100);
+    const editor = overlay.getByTestId('inline-text-editor');
+    await expect(editor).toBeVisible();
+    await expect(editor).toBeFocused();
+    const initialBox = await editor.boundingBox();
+    expect(initialBox).not.toBeNull();
+
+    await overlay.keyboard.type('Etichetta di prova lunga');
+    const grownBox = await editor.boundingBox();
+    expect(grownBox!.width).toBeGreaterThan(initialBox!.width);
+
+    await overlay.keyboard.press('Control+Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(overlay.locator('[data-handle]')).toHaveCount(0);
+    expect(await countRedPixels(overlay, { x: 110, y: 90, width: 320, height: 80 })).toBeGreaterThan(40);
+
+    await overlay.mouse.click(120, 220);
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('   ');
+    await overlay.mouse.click(40, 40);
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await overlay.keyboard.press('r');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'rectangle');
+    await overlay.keyboard.press('t');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(textBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await overlay.mouse.click(120, 220);
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('Seconda nota');
+    await overlay.mouse.click(40, 40);
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '2');
+  } finally {
+    await context.close();
+  }
+});
+
+test('dragging with text tool creates a fixed-width wrapping box clamped to surface bounds with shared label style', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 360 });
+  try {
+    await toolbar.getByRole('button', { name: 'Testo (T)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+
+    await overlay.mouse.move(380, 100);
+    await overlay.mouse.down();
+    await overlay.mouse.move(540, 140);
+    await overlay.mouse.up();
+
+    const editor = overlay.getByTestId('inline-text-editor');
+    await expect(editor).toBeVisible();
+    const beforeTyping = await editor.boundingBox();
+    expect(beforeTyping).not.toBeNull();
+    expect(Math.round(beforeTyping!.x + beforeTyping!.width)).toBeLessThanOrEqual(500);
+
+    await overlay.keyboard.type('Una frase molto lunga che deve andare a capo nella larghezza fissa');
+    const afterTyping = await editor.boundingBox();
+    expect(Math.round(afterTyping!.width)).toBe(Math.round(beforeTyping!.width));
+    expect(afterTyping!.height).toBeGreaterThan(beforeTyping!.height);
+    expect(Math.round(afterTyping!.x + afterTyping!.width)).toBeLessThanOrEqual(500);
+    expect(Math.round(afterTyping!.y + afterTyping!.height)).toBeLessThanOrEqual(360);
+
+    await overlay.keyboard.press('Control+Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    const pixelProfile = await overlay.evaluate(box => {
+      const canvas = document.querySelector('canvas.annotation-canvas') as HTMLCanvasElement | null;
+      const ctx = canvas?.getContext('2d');
+      if (!canvas || !ctx) return { red: 0, white: 0, dark: 0 };
+      const data = ctx.getImageData(
+        Math.max(0, Math.floor(box.x)),
+        Math.max(0, Math.floor(box.y)),
+        Math.min(canvas.width - Math.floor(box.x), Math.ceil(box.width)),
+        Math.min(canvas.height - Math.floor(box.y), Math.ceil(box.height)),
+      ).data;
+      let red = 0;
+      let white = 0;
+      let dark = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b, a] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
+        if (a < 200) continue;
+        if (r > 180 && g < 70 && b < 70) red++;
+        else if (r > 240 && g > 240 && b > 240) white++;
+        else if (r < 60 && g < 60 && b < 60) dark++;
+      }
+      return { red, white, dark };
+    }, afterTyping!);
+
+    expect(pixelProfile.red).toBeGreaterThan(40);
+    expect(pixelProfile.white).toBeGreaterThan(200);
+    expect(pixelProfile.dark).toBeGreaterThan(40);
+  } finally {
+    await context.close();
+  }
+});
+
+test('inline text editing isolates single-key shortcuts and Esc cancels draft before second Esc exits editing mode', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 600, height: 420 });
+  try {
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.move(40, 40);
+    await overlay.mouse.down();
+    await overlay.mouse.move(140, 120);
+    await overlay.mouse.up();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await overlay.keyboard.press('t');
+    await overlay.mouse.click(200, 150);
+    const editor = overlay.getByTestId('inline-text-editor');
+    await expect(editor).toBeVisible();
+
+    await overlay.keyboard.type('VARTN');
+    await overlay.keyboard.press('ArrowLeft');
+    await overlay.keyboard.press('Delete');
+    await overlay.keyboard.type('X');
+    await expect(editor).toHaveValue('VARTX');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await overlay.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: annotazioni');
+
+    await overlay.keyboard.press('Escape');
+    await expect(overlay.locator('.overlay-surface')).not.toHaveClass(/editing/);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+  } finally {
+    await context.close();
+  }
+});
+
+test('deactivating annotation mode or switching tool from toolbar commits valid inline text and discards empty drafts immediately', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 600, height: 420 });
+  try {
+    await toolbar.getByRole('button', { name: 'Testo (T)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.click(120, 100);
+    const editor = overlay.getByTestId('inline-text-editor');
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('Testo salvato al cambio strumento');
+
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'rectangle');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await toolbar.getByRole('button', { name: 'Testo (T)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.click(120, 200);
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('   ');
+
+    await toolbar.getByRole('button', { name: 'Torna all’applicazione (Esc)', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).not.toHaveClass(/editing/);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await toolbar.getByRole('button', { name: 'Testo (T)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.click(120, 220);
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('Salvato in uscita');
+
+    await toolbar.getByRole('button', { name: 'Torna all’applicazione (Esc)', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).not.toHaveClass(/editing/);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '2');
+  } finally {
+    await context.close();
+  }
+});
+
+test('selection mode supports moving, resizing, double-click inline re-editing, cancelling re-edit, nudging, and deleting text annotations', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 600, height: 420 });
+  try {
+    await toolbar.getByRole('button', { name: 'Testo (T)', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'text');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.click(100, 100);
+    const editor = overlay.getByTestId('inline-text-editor');
+    await expect(editor).toBeVisible();
+    await overlay.keyboard.type('Nota iniziale di prova');
+    await overlay.keyboard.press('Control+Enter');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(130, 115);
+    const box = overlay.getByTestId('selection-box');
+    await expect(box).toBeVisible();
+    await expect(overlay.locator('[data-handle]')).toHaveCount(8);
+
+    const beforeMove = await box.boundingBox();
+    await overlay.mouse.move(beforeMove!.x + 20, beforeMove!.y + 15);
+    await overlay.mouse.down();
+    await overlay.mouse.move(beforeMove!.x + 60, beforeMove!.y + 45);
+    await overlay.mouse.up();
+    const afterMove = await box.boundingBox();
+    expect(Math.round(afterMove!.x - beforeMove!.x)).toBe(40);
+    expect(Math.round(afterMove!.y - beforeMove!.y)).toBe(30);
+
+    const eHandle = overlay.locator('[data-handle="e"]');
+    const eBox = await eHandle.boundingBox();
+    await overlay.mouse.move(eBox!.x + eBox!.width / 2, eBox!.y + eBox!.height / 2);
+    await overlay.mouse.down();
+    await overlay.mouse.move(eBox!.x - 60, eBox!.y + eBox!.height / 2);
+    await overlay.mouse.up();
+    const afterResize = await box.boundingBox();
+    expect(afterResize!.width).toBeLessThan(afterMove!.width);
+
+    const beforeNudge = await box.boundingBox();
+    await overlay.keyboard.press('ArrowRight');
+    const after1px = await box.boundingBox();
+    expect(Math.round(after1px!.x - beforeNudge!.x)).toBe(1);
+    await overlay.keyboard.press('Shift+ArrowDown');
+    const after10px = await box.boundingBox();
+    expect(Math.round(after10px!.y - after1px!.y)).toBe(10);
+
+    await overlay.mouse.dblclick(after10px!.x + 20, after10px!.y + 15);
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveValue('Nota iniziale di prova');
+    await overlay.keyboard.type(' bozza annullata');
+    await overlay.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+
+    await overlay.mouse.dblclick(after10px!.x + 20, after10px!.y + 15);
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveValue('Nota iniziale di prova');
+    await overlay.keyboard.press('Control+a');
+    await overlay.keyboard.type('Nota aggiornata');
+    await overlay.keyboard.press('Control+Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    const updatedBox = await box.boundingBox();
+    await overlay.mouse.dblclick(updatedBox!.x + 20, updatedBox!.y + 15);
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveValue('Nota aggiornata');
+    await overlay.keyboard.press('Control+a');
+    await overlay.keyboard.press('Backspace');
+    await overlay.keyboard.press('Control+Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+
+    await overlay.keyboard.press('t');
+    await overlay.mouse.click(120, 120);
+    await overlay.keyboard.type('Da eliminare');
+    await overlay.keyboard.press('Control+Enter');
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(140, 135);
+    await expect(box).toBeVisible();
+    await overlay.keyboard.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
   } finally {
     await context.close();
   }
