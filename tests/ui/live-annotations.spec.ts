@@ -349,3 +349,191 @@ test('maps CSS coordinates to physical canvas resolution at 1.5x DPI scale', asy
     await context.close();
   }
 });
+
+test('arrow tool syncs between toolbar and overlay, draws free-point arrows with live preview and Shift 45° snap, and avoids auto-selection', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 640, height: 480 });
+  try {
+    const arrowBtn = toolbar.getByRole('button', { name: 'Freccia (A)', exact: true });
+    await expect(arrowBtn).toBeVisible();
+    await arrowBtn.click();
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: annotazioni');
+    await expect(arrowBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'arrow');
+
+    await overlay.keyboard.press('r');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'rectangle');
+    await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await toolbar.keyboard.press('a');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'arrow');
+    await expect(arrowBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await overlay.mouse.move(80, 90);
+    await overlay.mouse.down();
+    await overlay.mouse.move(280, 170);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    expect(await countRedPixels(overlay, { x: 70, y: 80, width: 225, height: 105 })).toBeGreaterThan(80);
+    await overlay.mouse.up();
+
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'arrow');
+    await expect(overlay.locator('[data-arrow-handle]')).toHaveCount(0);
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: 'Cancella tutte', exact: true })).toBeEnabled();
+
+    await overlay.keyboard.down('Shift');
+    await overlay.mouse.move(100, 300);
+    await overlay.mouse.down();
+    await overlay.mouse.move(260, 322);
+    await overlay.mouse.up();
+    await overlay.keyboard.up('Shift');
+
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '2');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'arrow');
+    await expect(overlay.locator('[data-arrow-handle]')).toHaveCount(0);
+
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(180, 300);
+    const fromHandle = overlay.locator('[data-arrow-handle="from"]');
+    const toHandle = overlay.locator('[data-arrow-handle="to"]');
+    await expect(fromHandle).toBeVisible();
+    await expect(toHandle).toBeVisible();
+
+    const fromBox = await fromHandle.boundingBox();
+    const toBox = await toHandle.boundingBox();
+    expect(Math.round(fromBox!.x + fromBox!.width / 2)).toBe(100);
+    expect(Math.round(fromBox!.y + fromBox!.height / 2)).toBe(300);
+    expect(Math.round(toBox!.y + toBox!.height / 2)).toBe(300);
+    expect(Math.round(toBox!.x + toBox!.width / 2)).toBeGreaterThan(250);
+  } finally {
+    await context.close();
+  }
+});
+
+async function handleCenter(page: Page, endpoint: 'from' | 'to') {
+  const box = await page.locator(`[data-arrow-handle="${endpoint}"]`).boundingBox();
+  expect(box).not.toBeNull();
+  return {
+    x: Math.round(box!.x + box!.width / 2),
+    y: Math.round(box!.y + box!.height / 2),
+  };
+}
+
+test('selected arrow supports endpoint dragging with Shift 45° snap and bounds clamping, move, nudge, Esc cancel/exit, and Delete/Backspace', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
+  try {
+    await toolbar.getByRole('button', { name: 'Freccia (A)', exact: true }).click();
+    await overlay.mouse.move(100, 120);
+    await overlay.mouse.down();
+    await overlay.mouse.move(260, 200);
+    await overlay.mouse.up();
+
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(180, 160);
+    await expect(overlay.locator('[data-arrow-handle="from"]')).toBeVisible();
+    await expect(overlay.locator('[data-arrow-handle="to"]')).toBeVisible();
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(overlay.locator('[data-handle]')).toHaveCount(0);
+
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 100, y: 120 });
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 260, y: 200 });
+
+    await overlay.keyboard.down('Shift');
+    await overlay.mouse.move(260, 200);
+    await overlay.mouse.down();
+    await overlay.mouse.move(250, 138);
+    await overlay.mouse.up();
+    await overlay.keyboard.up('Shift');
+
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 100, y: 120 });
+    const snappedTip = await handleCenter(overlay, 'to');
+    expect(snappedTip.y).toBe(120);
+    expect(snappedTip.x).toBeGreaterThan(240);
+
+    await overlay.mouse.move(100, 120);
+    await overlay.mouse.down();
+    await overlay.mouse.move(-40, -30);
+    await overlay.mouse.up();
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 0, y: 0 });
+
+    await overlay.mouse.move(snappedTip.x, snappedTip.y);
+    await overlay.mouse.down();
+    await overlay.mouse.move(620, 480);
+    await overlay.mouse.up();
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 500, y: 400 });
+
+    await overlay.mouse.move(4, 4);
+    await overlay.mouse.down();
+    await overlay.mouse.move(100, 100);
+    await overlay.mouse.up();
+    await overlay.mouse.move(495, 395);
+    await overlay.mouse.down();
+    await overlay.mouse.move(220, 100);
+    await overlay.mouse.up();
+
+    await overlay.mouse.move(160, 100);
+    await overlay.mouse.down();
+    await overlay.mouse.move(200, 140);
+    await overlay.mouse.up();
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 140, y: 140 });
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 260, y: 140 });
+
+    await overlay.mouse.move(260, 140);
+    await overlay.mouse.down();
+    await overlay.mouse.move(360, 240);
+    await overlay.keyboard.press('Escape');
+    await overlay.mouse.up();
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 260, y: 140 });
+
+    await overlay.keyboard.press('ArrowRight');
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 141, y: 140 });
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 261, y: 140 });
+
+    await overlay.keyboard.press('Shift+ArrowDown');
+    expect(await handleCenter(overlay, 'from')).toEqual({ x: 141, y: 150 });
+    expect(await handleCenter(overlay, 'to')).toEqual({ x: 261, y: 150 });
+
+    await overlay.keyboard.press('Escape');
+    await expect(overlay.locator('[data-arrow-handle]')).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).not.toHaveClass(/editing/);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+    expect(await countRedPixels(overlay)).toBeGreaterThan(80);
+
+    await toolbar.getByRole('button', { name: 'Attiva annotazioni', exact: true }).click();
+    await overlay.mouse.click(200, 150);
+    await expect(overlay.locator('[data-arrow-handle="from"]')).toBeVisible();
+    await overlay.keyboard.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    await expect(overlay.locator('[data-arrow-handle]')).toHaveCount(0);
+
+    await overlay.keyboard.press('a');
+    await overlay.mouse.move(80, 80);
+    await overlay.mouse.down();
+    await overlay.mouse.move(220, 180);
+    await overlay.keyboard.press('Escape');
+    await overlay.mouse.up();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+
+    await overlay.mouse.move(80, 80);
+    await overlay.mouse.down();
+    await overlay.mouse.move(220, 180);
+    await overlay.mouse.up();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(150, 130);
+    await expect(overlay.locator('[data-arrow-handle="from"]')).toBeVisible();
+    await overlay.keyboard.press('Backspace');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+  } finally {
+    await context.close();
+  }
+});

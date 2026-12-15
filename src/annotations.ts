@@ -1,5 +1,12 @@
 import type { ImageObject } from './projects';
-import { moveArrow } from './image-editor/arrows';
+import {
+  clampPoint,
+  createFreePointArrow,
+  moveArrow,
+  moveArrowEndpoint,
+  snapPoint45,
+  type ArrowEndpoint,
+} from './image-editor/arrows';
 import {
   moveRect,
   rectFromDrag,
@@ -77,6 +84,30 @@ export function createLiveRectangle(
   const rect = rectFromDrag(start, end, bounds);
   if (!rect) return null;
   return { id, kind: 'rectangle', ...rect };
+}
+
+export function createLiveArrow(
+  id: string,
+  start: Point,
+  end: Point,
+  bounds: Size,
+  shiftKey = false,
+  minLength = 4,
+): ImageObject | null {
+  const from = clampPoint(start, bounds);
+  const to = shiftKey ? snapPoint45(from, end, bounds) : clampPoint(end, bounds);
+  return createFreePointArrow(id, from, to, bounds, minLength);
+}
+
+export function moveLiveArrowEndpoint(
+  item: ImageObject,
+  endpoint: ArrowEndpoint,
+  target: Point,
+  bounds: Size,
+  shiftKey = false,
+): ImageObject {
+  if (item.kind !== 'arrow') return item;
+  return moveArrowEndpoint(item, endpoint, target, bounds, shiftKey);
 }
 
 export function moveLiveObject(item: ImageObject, dx: number, dy: number, bounds: Size): ImageObject {

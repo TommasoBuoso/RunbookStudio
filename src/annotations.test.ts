@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import {
+  createLiveArrow,
   createLiveRectangle,
   isLiveAnnotationTool,
+  moveLiveArrowEndpoint,
   moveLiveObject,
   overlayViewport,
   physicalBounds,
@@ -37,6 +39,42 @@ test('creates, moves, and resizes live rectangles clamped within surface bounds'
 
   const resized = resizeLiveObject(moved, 'se', 80, 100, bounds);
   expect(resized).toEqual({ id: 'rect-1', kind: 'rectangle', x: 0, y: 250, width: 130, height: 50 });
+});
+
+test('creates, snaps at 45°, moves, and adjusts endpoints of live arrows clamped within surface bounds', () => {
+  const bounds = { width: 400, height: 300 };
+  expect(createLiveArrow('arrow-0', { x: 20, y: 20 }, { x: 22, y: 21 }, bounds)).toBeNull();
+
+  const freeArrow = createLiveArrow('arrow-1', { x: 50, y: 60 }, { x: 450, y: 350 }, bounds);
+  expect(freeArrow).toEqual({
+    id: 'arrow-1',
+    kind: 'arrow',
+    from: { x: 50, y: 60 },
+    to: { x: 400, y: 300 },
+    x: 50,
+    y: 60,
+    width: 350,
+    height: 240,
+  });
+
+  const snappedHorizontal = createLiveArrow('arrow-2', { x: 100, y: 100 }, { x: 220, y: 118 }, bounds, true);
+  expect(snappedHorizontal?.from).toEqual({ x: 100, y: 100 });
+  expect(snappedHorizontal?.to).toEqual({ x: 221, y: 100 });
+
+  const snappedDiagonal = createLiveArrow('arrow-3', { x: 100, y: 100 }, { x: 195, y: 185 }, bounds, true);
+  expect(snappedDiagonal!.to!.x - snappedDiagonal!.from!.x).toBe(snappedDiagonal!.to!.y - snappedDiagonal!.from!.y);
+
+  const moved = moveLiveObject(snappedHorizontal!, 250, -150, bounds);
+  expect(moved.from).toEqual({ x: 279, y: 0 });
+  expect(moved.to).toEqual({ x: 400, y: 0 });
+
+  const draggedTip = moveLiveArrowEndpoint(moved, 'to', { x: 285, y: 120 }, bounds, true);
+  expect(draggedTip.from).toEqual({ x: 279, y: 0 });
+  expect(draggedTip.to).toEqual({ x: 279, y: 120 });
+
+  const draggedTail = moveLiveArrowEndpoint(draggedTip, 'from', { x: -50, y: 500 }, bounds, false);
+  expect(draggedTail.from).toEqual({ x: 0, y: 300 });
+  expect(draggedTail.to).toEqual({ x: 279, y: 120 });
 });
 
 test('resolves ShareX live shortcuts without crop, mask, zoom, or apply and isolates text inputs', () => {
