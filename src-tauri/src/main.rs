@@ -83,6 +83,7 @@ fn main() {
             recording::trim_recording,
             overlay::set_annotation_input,
             overlay::annotation_action,
+            overlay::annotation_state_sync,
             overlay::annotation_overlay_ready,
         ])
         .run(tauri::generate_context!())

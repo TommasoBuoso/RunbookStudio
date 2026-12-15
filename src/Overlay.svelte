@@ -2,119 +2,461 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { Annotations, physicalPoint } from './annotations';
-  import type { Annotation, AnnotationKind, Point } from './annotations';
+  import type { ImageObject, ImageRect } from './projects';
+  import {
+    createLiveRectangle,
+    isLiveAnnotationTool,
+    moveLiveObject,
+    overlayViewport,
+    physicalBounds,
+    physicalPoint,
+    resizeLiveObject,
+    resolveLiveShortcut,
+    type LiveAnnotationStateSync,
+    type LiveAnnotationTool,
+    type Point,
+  } from './annotations';
+  import {
+    HANDLE_IDS,
+    handlePositions,
+    hitTestHandle,
+    hitTestScene,
+    imageToViewport,
+    rectFromDrag,
+    type HandleId,
+    type Size,
+  } from './image-editor/geometry';
+  import { drawAnnotations } from './image-editor/render';
 
-  const annotations = new Annotations();
-  let items = $state<Annotation[]>([]);
+  type DragState =
+    | { mode: 'draw-rectangle'; pointerId: number; startPhys: Point }
+    | { mode: 'move'; pointerId: number; objectId: string; startPhys: Point; origItem: ImageObject }
+    | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject };
+
+  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'rectangle']);
+
+  let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
-  let tool = $state<AnnotationKind | 'delete'>('rectangle');
-  let text = $state('');
-  let start = $state<Point | null>(null);
-  let end = $state<Point | null>(null);
+  let tool = $state<LiveAnnotationTool>('rectangle');
+  let selectionId = $state<string | null>(null);
+  let draftRect = $state<ImageRect | null>(null);
+  let drag = $state<DragState | null>(null);
   let error = $state('');
-  let scale = $state(window.devicePixelRatio);
-  const refresh = () => { items = [...annotations.items]; };
-  const point = (event: PointerEvent) => physicalPoint({ x: event.clientX, y: event.clientY }, window.devicePixelRatio);
+  let scale = $state(window.devicePixelRatio || 1);
+  let surfaceSize = $state<Size>(physicalBounds(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1));
+  let surface = $state<HTMLDivElement | undefined>(undefined);
+  let canvas = $state<HTMLCanvasElement | undefined>(undefined);
+  let nextId = 1;
+
+  let viewport = $derived(overlayViewport(scale));
+  let selectedItem = $derived(selectionId ? objects.find(item => item.id === selectionId) ?? null : null);
+  let showSelection = $derived(enabled && tool === 'select' && selectedItem !== null);
+
+  function updateMetrics() {
+    const dpr = window.devicePixelRatio || 1;
+    scale = dpr;
+    surfaceSize = physicalBounds(window.innerWidth, window.innerHeight, dpr);
+  }
+
+  function cssPoint(event: PointerEvent): Point {
+    const rect = surface?.getBoundingClientRect();
+    return {
+      x: event.clientX - (rect?.left ?? 0),
+      y: event.clientY - (rect?.top ?? 0),
+    };
+  }
+
+  function physPoint(event: PointerEvent): Point {
+    return physicalPoint(cssPoint(event), scale);
+  }
+
+  function screenBox(rect: ImageRect) {
+    const tl = imageToViewport({ x: rect.x, y: rect.y }, viewport);
+    return {
+      left: tl.x,
+      top: tl.y,
+      width: rect.width * viewport.scale,
+      height: rect.height * viewport.scale,
+    };
+  }
+
+  function screenHandles(rect: ImageRect) {
+    const positions = handlePositions(rect);
+    return HANDLE_IDS.map(id => {
+      const pt = imageToViewport(positions[id], viewport);
+      return { id, left: pt.x, top: pt.y };
+    });
+  }
+
+  async function syncState() {
+    const state: LiveAnnotationStateSync = {
+      tool,
+      canUndo: false,
+      canRedo: false,
+      hasAnnotations: objects.length > 0,
+    };
+    try {
+      await invoke('annotation_state_sync', { state });
+    } catch (cause) {
+      error = String(cause);
+    }
+  }
 
   async function returnToApplication() {
-    try { await invoke('set_annotation_input', { enabled: false }); }
-    catch (cause) { error = String(cause); }
+    selectionId = null;
+    cancelDrag();
+    try {
+      await invoke('set_annotation_input', { enabled: false });
+    } catch (cause) {
+      error = String(cause);
+    }
   }
 
-  function down(event: PointerEvent) {
-    if (!enabled || event.button !== 0) return;
-    error = '';
-    scale = window.devicePixelRatio;
-    const target = event.target as Element;
-    if (tool === 'delete') {
-      const id = target.closest('[data-annotation-id]')?.getAttribute('data-annotation-id');
-      if (id) { annotations.delete(Number(id)); refresh(); }
+  function replaceObject(id: string, next: ImageObject) {
+    objects = objects.map(item => (item.id === id ? next : item));
+  }
+
+  function cancelDrag() {
+    if (!drag) {
+      draftRect = null;
       return;
     }
-    start = point(event);
-    end = start;
-    (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+    if (drag.mode === 'move' || drag.mode === 'resize') {
+      replaceObject(drag.objectId, drag.origItem);
+    }
+    if (surface?.hasPointerCapture(drag.pointerId)) {
+      surface.releasePointerCapture(drag.pointerId);
+    }
+    drag = null;
+    draftRect = null;
   }
 
-  function up(event: PointerEvent) {
-    if (!start || !enabled || tool === 'delete') return;
-    const finish = point(event);
-    try {
-      annotations.add(tool, start, finish, text);
-      refresh();
-    } catch (cause) { error = String(cause); }
-    start = end = null;
+  function setActiveTool(next: LiveAnnotationTool, notify = true) {
+    if (!IMPLEMENTED_TOOLS.has(next)) return;
+    cancelDrag();
+    tool = next;
+    if (next !== 'select') selectionId = null;
+    if (notify) void syncState();
   }
+
+  function deleteSelected() {
+    if (!selectionId) return;
+    objects = objects.filter(item => item.id !== selectionId);
+    selectionId = null;
+    void syncState();
+  }
+
+  function handlePointerDown(event: PointerEvent) {
+    if (!enabled || event.button !== 0 || !surface) return;
+    error = '';
+    updateMetrics();
+    const cssPt = cssPoint(event);
+    const pt = physPoint(event);
+
+    if (tool === 'select') {
+      if (selectedItem && (selectedItem.kind === 'rectangle' || selectedItem.kind === 'text')) {
+        const handle = hitTestHandle(cssPt, selectedItem, viewport, 8);
+        if (handle) {
+          drag = {
+            mode: 'resize',
+            pointerId: event.pointerId,
+            objectId: selectedItem.id,
+            handle,
+            startPhys: pt,
+            origItem: { ...selectedItem },
+          };
+          surface.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+      const tolerance = Math.max(8 * scale, 6);
+      const hit = hitTestScene(pt, objects, [], tolerance);
+      if (hit && hit.type === 'object') {
+        const item = objects.find(entry => entry.id === hit.id);
+        if (item) {
+          selectionId = item.id;
+          drag = {
+            mode: 'move',
+            pointerId: event.pointerId,
+            objectId: item.id,
+            startPhys: pt,
+            origItem: { ...item },
+          };
+          surface.setPointerCapture(event.pointerId);
+          return;
+        }
+      }
+      selectionId = null;
+      return;
+    }
+
+    if (tool === 'rectangle') {
+      selectionId = null;
+      drag = { mode: 'draw-rectangle', pointerId: event.pointerId, startPhys: pt };
+      draftRect = null;
+      surface.setPointerCapture(event.pointerId);
+    }
+  }
+
+  function handlePointerMove(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const pt = physPoint(event);
+    if (drag.mode === 'draw-rectangle') {
+      draftRect = rectFromDrag(drag.startPhys, pt, surfaceSize);
+    } else if (drag.mode === 'move') {
+      const moved = moveLiveObject(
+        drag.origItem,
+        pt.x - drag.startPhys.x,
+        pt.y - drag.startPhys.y,
+        surfaceSize,
+      );
+      replaceObject(drag.objectId, moved);
+    } else if (drag.mode === 'resize') {
+      const resized = resizeLiveObject(
+        drag.origItem,
+        drag.handle,
+        pt.x - drag.startPhys.x,
+        pt.y - drag.startPhys.y,
+        surfaceSize,
+      );
+      replaceObject(drag.objectId, resized);
+    }
+  }
+
+  function finishPointer(event: PointerEvent) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (event.type === 'pointercancel') {
+      cancelDrag();
+      return;
+    }
+    if (surface?.hasPointerCapture(event.pointerId)) {
+      surface.releasePointerCapture(event.pointerId);
+    }
+    if (drag.mode === 'draw-rectangle') {
+      const pt = physPoint(event);
+      const created = createLiveRectangle(`live-${nextId++}`, drag.startPhys, pt, surfaceSize);
+      if (created) {
+        objects = [...objects, created];
+        selectionId = null;
+        void syncState();
+      }
+    }
+    drag = null;
+    draftRect = null;
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName ?? null;
+    const action = resolveLiveShortcut(
+      { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey },
+      activeTag,
+    );
+    if (!action) return;
+
+    if (action.type === 'escape') {
+      event.preventDefault();
+      if (drag) {
+        cancelDrag();
+      } else {
+        void returnToApplication();
+      }
+      return;
+    }
+
+    if (!enabled) return;
+
+    if (action.type === 'tool') {
+      if (IMPLEMENTED_TOOLS.has(action.tool)) {
+        event.preventDefault();
+        setActiveTool(action.tool, true);
+      }
+    } else if (action.type === 'delete') {
+      if (selectionId) {
+        event.preventDefault();
+        deleteSelected();
+      }
+    } else if (action.type === 'nudge') {
+      if (selectedItem) {
+        event.preventDefault();
+        replaceObject(selectedItem.id, moveLiveObject(selectedItem, action.dx, action.dy, surfaceSize));
+      }
+    }
+  }
+
+  $effect(() => {
+    const target = canvas;
+    if (!target) return;
+    const width = surfaceSize.width;
+    const height = surfaceSize.height;
+    if (target.width !== width) target.width = width;
+    if (target.height !== height) target.height = height;
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    const renderList: ImageObject[] = draftRect
+      ? [...objects, { id: '__draft__', kind: 'rectangle', ...draftRect }]
+      : objects;
+    drawAnnotations(ctx, width, height, renderList);
+  });
 
   onMount(() => {
     let disposed = false;
     const stops: (() => void)[] = [];
+    const onResize = () => updateMetrics();
+    window.addEventListener('resize', onResize);
+
     async function subscribe() {
       let ready = true;
       for (const pending of [
         listen<boolean>('annotation-input', event => {
           enabled = event.payload;
-          annotations.setInput(enabled);
-          start = end = null;
+          if (!enabled) {
+            selectionId = null;
+            cancelDrag();
+          }
         }),
-        listen<[string, string | null]>('annotation-action', event => {
-          const [action, value] = event.payload;
-          if (action === 'clear') { annotations.clear(); refresh(); }
-          else if (['rectangle', 'arrow', 'text', 'delete'].includes(action)) {
-            tool = action as typeof tool;
-            text = value ?? '';
-            start = end = null;
+        listen<string>('annotation-action', event => {
+          const action = event.payload;
+          if (action === 'clear') {
+            cancelDrag();
+            objects = [];
+            selectionId = null;
+            void syncState();
+          } else if (isLiveAnnotationTool(action)) {
+            setActiveTool(action, true);
           }
         }),
       ]) {
         try {
           const stop = await pending;
-          if (disposed) stop(); else stops.push(stop);
-        } catch (cause) { ready = false; error = String(cause); }
+          if (disposed) stop();
+          else stops.push(stop);
+        } catch (cause) {
+          ready = false;
+          error = String(cause);
+        }
       }
       if (ready && !disposed) {
-        try { await invoke('annotation_overlay_ready'); }
-        catch (cause) { error = String(cause); }
+        try {
+          await invoke('annotation_overlay_ready');
+          await syncState();
+        } catch (cause) {
+          error = String(cause);
+        }
       }
     }
     void subscribe();
-    return () => { disposed = true; stops.forEach(stop => stop()); };
+    return () => {
+      disposed = true;
+      window.removeEventListener('resize', onResize);
+      stops.forEach(stop => stop());
+    };
   });
 </script>
 
-<svelte:window onkeydown={event => {
-  if (event.key === 'Escape') { event.preventDefault(); void returnToApplication(); }
-}} />
+<svelte:window onkeydown={handleKeyDown} />
 
-<svg class="overlay-surface" class:editing={enabled} aria-label="Annotazioni sul monitor; Esc torna all’applicazione" role="img"
-  width="100%" height="100%" onpointerdown={down} onpointermove={event => { if (start) end = point(event); }}
-  onpointerup={up} onpointercancel={() => { start = end = null; }}>
-  <defs><marker id="arrowhead" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 Z" fill="#ff3030" /></marker></defs>
-  <g transform={`scale(${1 / scale})`} fill="none" stroke="#ff3030" stroke-width={3 * scale}>
-    {#each items as item (item.id)}
-      <g data-annotation-id={item.id} style:pointer-events={tool === 'delete' ? 'all' : 'none'}>
-        {#if item.kind === 'rectangle'}
-          <rect x={Math.min(item.from.x, item.to.x)} y={Math.min(item.from.y, item.to.y)} width={Math.abs(item.to.x - item.from.x)} height={Math.abs(item.to.y - item.from.y)} />
-        {:else if item.kind === 'arrow'}
-          <line x1={item.from.x} y1={item.from.y} x2={item.to.x} y2={item.to.y} marker-end="url(#arrowhead)" />
-        {:else}
-          <text x={item.from.x} y={item.from.y} font-size={24 * scale} fill="#ff3030" stroke="none" dominant-baseline="hanging">{item.text}</text>
-        {/if}
-      </g>
-    {/each}
-    {#if start && end && tool === 'rectangle'}
-      <rect x={Math.min(start.x, end.x)} y={Math.min(start.y, end.y)} width={Math.abs(end.x - start.x)} height={Math.abs(end.y - start.y)} stroke-dasharray="8 4" />
-    {:else if start && end && tool === 'arrow'}
-      <line x1={start.x} y1={start.y} x2={end.x} y2={end.y} marker-end="url(#arrowhead)" />
+<div
+  bind:this={surface}
+  class="overlay-surface"
+  class:editing={enabled}
+  class:selecting={enabled && tool === 'select'}
+  data-tool={tool}
+  data-annotation-count={objects.length}
+  data-selected-id={selectionId ?? ''}
+  data-surface-width={surfaceSize.width}
+  data-surface-height={surfaceSize.height}
+  role="application"
+  aria-label="Annotazioni in diretta; Esc torna all’applicazione"
+  onpointerdown={handlePointerDown}
+  onpointermove={handlePointerMove}
+  onpointerup={finishPointer}
+  onpointercancel={finishPointer}
+>
+  <canvas bind:this={canvas} class="annotation-canvas"></canvas>
+
+  {#if showSelection && selectedItem}
+    {@const box = screenBox(selectedItem)}
+    <div
+      class="selection-box"
+      data-testid="selection-box"
+      style:left={`${box.left}px`}
+      style:top={`${box.top}px`}
+      style:width={`${box.width}px`}
+      style:height={`${box.height}px`}
+    ></div>
+    {#if selectedItem.kind === 'rectangle' || selectedItem.kind === 'text'}
+      {#each screenHandles(selectedItem) as handle (handle.id)}
+        <div
+          class="resize-handle"
+          data-handle={handle.id}
+          style:left={`${handle.left}px`}
+          style:top={`${handle.top}px`}
+        ></div>
+      {/each}
     {/if}
-  </g>
-</svg>
+  {/if}
+</div>
+
 {#if error}<p role="alert">{error} — Esc per tornare all’applicazione.</p>{/if}
 
 <style>
-  :global(html:has(.overlay-surface)), :global(body:has(.overlay-surface)), :global(#app:has(.overlay-surface)) { margin: 0; width: 100%; height: 100%; background: transparent !important; overflow: hidden; }
-  svg { position: fixed; inset: 0; touch-action: none; }
-  .editing { cursor: crosshair; }
-  p { position: fixed; left: 1rem; bottom: 1rem; background: white; color: #a00000; padding: .5rem; font: 16px system-ui; }
+  :global(html:has(.overlay-surface)),
+  :global(body:has(.overlay-surface)),
+  :global(#app:has(.overlay-surface)) {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+  }
+  .overlay-surface {
+    position: fixed;
+    inset: 0;
+    touch-action: none;
+    background: transparent;
+    user-select: none;
+  }
+  .overlay-surface.editing {
+    cursor: crosshair;
+  }
+  .overlay-surface.editing.selecting {
+    cursor: default;
+  }
+  .annotation-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  .selection-box {
+    position: absolute;
+    border: 1.5px dashed #176599;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+    pointer-events: none;
+    box-sizing: border-box;
+  }
+  .resize-handle {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    background: #ffffff;
+    border: 2px solid #176599;
+    border-radius: 2px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  p[role='alert'] {
+    position: fixed;
+    left: 1rem;
+    bottom: 1rem;
+    background: white;
+    color: #a00000;
+    padding: 0.5rem;
+    font: 16px system-ui;
+    margin: 0;
+  }
 </style>

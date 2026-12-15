@@ -1,6 +1,41 @@
-export type Point = { x: number; y: number };
-export type AnnotationKind = 'rectangle' | 'arrow' | 'text';
-export type Annotation = { id: number; kind: AnnotationKind; from: Point; to: Point; text: string };
+import type { ImageObject } from './projects';
+import { moveArrow } from './image-editor/arrows';
+import {
+  moveRect,
+  rectFromDrag,
+  resizeRect,
+  type HandleId,
+  type Point,
+  type Size,
+  type ViewportState,
+} from './image-editor/geometry';
+import { resolveShortcut, type KeyInput } from './image-editor/shortcuts';
+
+export type { Point };
+
+export type LiveAnnotationTool = 'select' | 'arrow' | 'rectangle' | 'text' | 'badge';
+export type LiveAnnotationAction = LiveAnnotationTool | 'undo' | 'redo' | 'clear';
+export type LiveAnnotationStateSync = {
+  tool: LiveAnnotationTool;
+  canUndo: boolean;
+  canRedo: boolean;
+  hasAnnotations: boolean;
+};
+
+export type LiveShortcutAction =
+  | { type: 'tool'; tool: LiveAnnotationTool }
+  | { type: 'escape' }
+  | { type: 'delete' }
+  | { type: 'undo' }
+  | { type: 'redo' }
+  | { type: 'duplicate' }
+  | { type: 'nudge'; dx: number; dy: number };
+
+const LIVE_TOOLS = new Set<string>(['select', 'arrow', 'rectangle', 'text', 'badge']);
+
+export function isLiveAnnotationTool(value: string): value is LiveAnnotationTool {
+  return LIVE_TOOLS.has(value);
+}
 
 export function physicalPoint(point: Point, scale: number): Point {
   if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
@@ -9,18 +44,65 @@ export function physicalPoint(point: Point, scale: number): Point {
   return { x: Math.round(point.x * scale), y: Math.round(point.y * scale) };
 }
 
-export class Annotations {
-  items: Annotation[] = [];
-  input = false;
-  private nextId = 1;
-
-  setInput(enabled: boolean) { this.input = enabled; }
-
-  delete(id: number) { this.items = this.items.filter(item => item.id !== id); }
-  clear() { this.items = []; }
-
-  add(kind: AnnotationKind, from: Point, to: Point, text = '') {
-    if (!this.input) throw new Error('Attivare la modalità annotazione.');
-    this.items = [...this.items, { id: this.nextId++, kind, from: { ...from }, to: { ...to }, text }];
+export function physicalBounds(cssWidth: number, cssHeight: number, scale: number): Size {
+  if (
+    !Number.isFinite(scale) ||
+    scale <= 0 ||
+    !Number.isFinite(cssWidth) ||
+    !Number.isFinite(cssHeight) ||
+    cssWidth < 0 ||
+    cssHeight < 0
+  ) {
+    throw new Error('Dimensioni superficie o scala DPI non valide.');
   }
+  return {
+    width: Math.max(1, Math.round(cssWidth * scale)),
+    height: Math.max(1, Math.round(cssHeight * scale)),
+  };
+}
+
+export function overlayViewport(scale: number): ViewportState {
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new Error('Scala DPI non valida.');
+  }
+  return { scale: 1 / scale, offsetX: 0, offsetY: 0 };
+}
+
+export function createLiveRectangle(
+  id: string,
+  start: Point,
+  end: Point,
+  bounds: Size,
+): ImageObject | null {
+  const rect = rectFromDrag(start, end, bounds);
+  if (!rect) return null;
+  return { id, kind: 'rectangle', ...rect };
+}
+
+export function moveLiveObject(item: ImageObject, dx: number, dy: number, bounds: Size): ImageObject {
+  if (item.kind === 'arrow') {
+    return moveArrow(item, dx, dy, bounds);
+  }
+  return { ...item, ...moveRect(item, dx, dy, bounds) };
+}
+
+export function resizeLiveObject(
+  item: ImageObject,
+  handle: HandleId,
+  dx: number,
+  dy: number,
+  bounds: Size,
+): ImageObject {
+  if (item.kind !== 'rectangle' && item.kind !== 'text') return item;
+  return { ...item, ...resizeRect(item, handle, dx, dy, bounds) };
+}
+
+export function resolveLiveShortcut(input: KeyInput, activeTag: string | null): LiveShortcutAction | null {
+  const action = resolveShortcut(input, activeTag);
+  if (!action) return null;
+  if (action.type === 'apply' || action.type === 'zoom') return null;
+  if (action.type === 'tool') {
+    return isLiveAnnotationTool(action.tool) ? { type: 'tool', tool: action.tool } : null;
+  }
+  return action;
 }

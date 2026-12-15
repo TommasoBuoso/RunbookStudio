@@ -149,13 +149,13 @@ try {
   await button(toolbar!, 'Pausa').click();
   await expect(toolbar!.getByRole('status').filter({ hasText: /In pausa/ })).toBeVisible();
   await button(toolbar!, 'Riprendi').click();
-  await button(toolbar!, 'Rettangolo').click();
+  await button(toolbar!, 'Rettangolo (R)').click();
   await expect(overlay!.locator('.overlay-surface')).toHaveClass(/editing/);
   overlay!.on('pageerror', error => console.error('Own overlay error', error));
   const scale = await overlay!.evaluate(() => devicePixelRatio);
   await overlay!.mouse.move(220 / scale, 370 / scale);
   await overlay!.mouse.down(); await overlay!.mouse.move(420 / scale, 450 / scale); await overlay!.mouse.up();
-  await expect(overlay!.locator('[data-annotation-id]')).toHaveCount(1);
+  await expect(overlay!.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
   await expect.poll(async () => (await status()).elapsed_ms, { timeout: 15000 }).toBeGreaterThan(4000);
   await button(toolbar!, 'Termina e salva').click();
   await page.getByLabel('Descrizione video 6', { exact: true }).fill('Registrazione controllata annotata');

@@ -386,7 +386,7 @@ pub async fn start_recording(
         session.failure = None;
         let result = (|| {
             close_monitor_numbers(&app)?;
-            crate::overlay::open_recording_overlay(&app, tauri::PhysicalPosition::new(monitor.x, monitor.y), tauri::PhysicalSize::new(monitor.width, monitor.height), scale)?;
+            crate::overlay::open_recording_overlay(&app, tauri::PhysicalPosition::new(monitor.x, monitor.y), tauri::PhysicalSize::new(monitor.width, monitor.height), area.clone(), scale)?;
             crate::overlay::wait_overlay_ready()?;
             crate::overlay::ensure_toolbar_excluded(&app)?;
             window.hide().map_err(|e| e.to_string())?;

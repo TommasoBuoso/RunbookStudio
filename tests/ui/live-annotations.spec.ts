@@ -1,0 +1,351 @@
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
+
+type BridgeCall = { source: 'toolbar' | 'overlay'; command: string; args: Record<string, unknown> | undefined };
+
+type LivePair = {
+  context: BrowserContext;
+  toolbar: Page;
+  overlay: Page;
+  calls: BridgeCall[];
+};
+
+const TAURI_MOCK_SCRIPT = () => {
+  let nextCallbackId = 1;
+  let nextEventId = 1;
+  const callbacks = new Map<number, (payload: unknown) => void>();
+  const listeners = new Map<number, { event: string; cbId: number }>();
+
+  (globalThis as any).isTauri = true;
+  (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener(_event: string, eventId: number) {
+      listeners.delete(eventId);
+    },
+  };
+  (window as any).__emitMockEvent = (event: string, payload: unknown) => {
+    for (const [id, entry] of listeners.entries()) {
+      if (entry.event === event) {
+        const cb = callbacks.get(entry.cbId);
+        cb?.({ event, id, payload });
+      }
+    }
+  };
+  (window as any).__TAURI_INTERNALS__ = {
+    transformCallback(cb: (payload: unknown) => void) {
+      const id = nextCallbackId++;
+      callbacks.set(id, cb);
+      return id;
+    },
+    async invoke(command: string, args?: Record<string, unknown>) {
+      if (command === 'plugin:event|listen') {
+        const id = nextEventId++;
+        listeners.set(id, { event: String(args?.event ?? ''), cbId: Number(args?.handler ?? 0) });
+        return id;
+      }
+      if (command === 'plugin:event|unlisten') {
+        listeners.delete(Number(args?.eventId ?? 0));
+        return null;
+      }
+      return (window as any).__bridgeInvoke(command, args ?? {});
+    },
+  };
+};
+
+async function openLivePair(
+  browser: Browser,
+  options: { width?: number; height?: number; deviceScaleFactor?: number } = {},
+): Promise<LivePair> {
+  const width = options.width ?? 640;
+  const height = options.height ?? 480;
+  const deviceScaleFactor = options.deviceScaleFactor ?? 1;
+  const context = await browser.newContext({
+    viewport: { width, height },
+    deviceScaleFactor,
+  });
+  const calls: BridgeCall[] = [];
+  const toolbar = await context.newPage();
+  const overlay = await context.newPage();
+  let overlayReady = false;
+
+  const emitTo = async (page: Page, event: string, payload: unknown) => {
+    await page.evaluate(
+      ({ ev, data }) => (window as any).__emitMockEvent?.(ev, data),
+      { ev: event, data: payload },
+    );
+  };
+
+  const handleInvoke = async (source: 'toolbar' | 'overlay', command: string, args: Record<string, unknown>) => {
+    calls.push({ source, command, args });
+    if (command === 'recording_status') {
+      return { phase: 'recording', elapsed_ms: 1500, path: null, error: null };
+    }
+    if (command === 'annotation_overlay_ready') {
+      overlayReady = true;
+      return null;
+    }
+    if (command === 'set_annotation_input') {
+      const enabled = Boolean(args.enabled);
+      if (enabled && !overlayReady) throw new Error('Overlay in preparazione');
+      await emitTo(overlay, 'annotation-input', enabled);
+      await emitTo(toolbar, 'annotation-input', enabled);
+      return null;
+    }
+    if (command === 'annotation_action') {
+      if (!overlayReady) throw new Error('Overlay in preparazione');
+      await emitTo(overlay, 'annotation-action', String(args.action ?? ''));
+      return null;
+    }
+    if (command === 'annotation_state_sync') {
+      await emitTo(toolbar, 'annotation-state', args.state);
+      return null;
+    }
+    return null;
+  };
+
+  await toolbar.addInitScript(TAURI_MOCK_SCRIPT);
+  await overlay.addInitScript(TAURI_MOCK_SCRIPT);
+  await toolbar.exposeFunction('__bridgeInvoke', (cmd: string, args: Record<string, unknown>) =>
+    handleInvoke('toolbar', cmd, args),
+  );
+  await overlay.exposeFunction('__bridgeInvoke', (cmd: string, args: Record<string, unknown>) =>
+    handleInvoke('overlay', cmd, args),
+  );
+
+  await overlay.goto('/?view=overlay');
+  await toolbar.goto('/?view=toolbar');
+  await expect.poll(() => overlayReady).toBe(true);
+  await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toBeVisible();
+  return { context, toolbar, overlay, calls };
+}
+
+async function countRedPixels(page: Page, region?: { x: number; y: number; width: number; height: number }) {
+  return page.evaluate(box => {
+    const canvas = document.querySelector('canvas.annotation-canvas') as HTMLCanvasElement | null;
+    if (!canvas) return 0;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return 0;
+    const x = box ? Math.max(0, Math.floor(box.x)) : 0;
+    const y = box ? Math.max(0, Math.floor(box.y)) : 0;
+    const w = box ? Math.min(canvas.width - x, Math.ceil(box.width)) : canvas.width;
+    const h = box ? Math.min(canvas.height - y, Math.ceil(box.height)) : canvas.height;
+    if (w <= 0 || h <= 0) return 0;
+    const data = ctx.getImageData(x, y, w, h).data;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i] > 180 && data[i + 1] < 70 && data[i + 2] < 70 && data[i + 3] > 200) {
+        count++;
+      }
+    }
+    return count;
+  }, region);
+}
+
+test('compact ShareX toolbar omits legacy text input and delete tool and draws transparent ShareX rectangles without auto-selection', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser);
+  try {
+    await expect(toolbar.getByRole('button', { name: 'Attiva annotazioni', exact: true })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: 'Selezione (V)', exact: true })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: 'Cancella tutte', exact: true })).toBeDisabled();
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+    await expect(toolbar.locator('input')).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: /Posiziona testo|Cancella un/i })).toHaveCount(0);
+
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: annotazioni');
+    await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+
+    const surfaceStyle = await overlay.locator('.overlay-surface').evaluate(el => {
+      const style = getComputedStyle(el);
+      return { backgroundColor: style.backgroundColor, borderWidth: style.borderTopWidth };
+    });
+    expect(surfaceStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+    expect(surfaceStyle.borderWidth).toBe('0px');
+
+    await overlay.mouse.move(100, 80);
+    await overlay.mouse.down();
+    await overlay.mouse.move(260, 180);
+    await overlay.mouse.up();
+
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'rectangle');
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(overlay.locator('[data-handle]')).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: 'Cancella tutte', exact: true })).toBeEnabled();
+
+    expect(await countRedPixels(overlay, { x: 95, y: 75, width: 170, height: 110 })).toBeGreaterThan(200);
+    expect(await countRedPixels(overlay, { x: 140, y: 110, width: 80, height: 40 })).toBe(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('selection tool syncs via keyboard shortcut and supports move, clamped 8-handle resize, nudge, and delete', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
+  try {
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await overlay.mouse.move(100, 100);
+    await overlay.mouse.down();
+    await overlay.mouse.move(220, 180);
+    await overlay.mouse.up();
+
+    await overlay.keyboard.press('v');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'select');
+    await expect(toolbar.getByRole('button', { name: 'Selezione (V)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    await overlay.mouse.click(100, 140);
+    const box = overlay.getByTestId('selection-box');
+    await expect(box).toBeVisible();
+    await expect(overlay.locator('[data-handle]')).toHaveCount(8);
+
+    const beforeMove = await box.boundingBox();
+    expect(beforeMove).not.toBeNull();
+    await overlay.mouse.move(100, 120);
+    await overlay.mouse.down();
+    await overlay.mouse.move(140, 140);
+    await overlay.mouse.up();
+
+    const afterMove = await box.boundingBox();
+    expect(Math.round(afterMove!.x - beforeMove!.x)).toBe(40);
+    expect(Math.round(afterMove!.y - beforeMove!.y)).toBe(20);
+
+    const seHandle = overlay.locator('[data-handle="se"]');
+    const seBox = await seHandle.boundingBox();
+    await overlay.mouse.move(seBox!.x + seBox!.width / 2, seBox!.y + seBox!.height / 2);
+    await overlay.mouse.down();
+    await overlay.mouse.move(580, 460);
+    await overlay.mouse.up();
+
+    const afterResize = await box.boundingBox();
+    expect(Math.round(afterResize!.x + afterResize!.width)).toBeLessThanOrEqual(500);
+    expect(Math.round(afterResize!.y + afterResize!.height)).toBeLessThanOrEqual(400);
+    expect(afterResize!.width).toBeGreaterThan(afterMove!.width);
+
+    const beforeNudge = await box.boundingBox();
+    await overlay.keyboard.press('ArrowLeft');
+    const after1px = await box.boundingBox();
+    expect(Math.round(beforeNudge!.x - after1px!.x)).toBe(1);
+
+    await overlay.keyboard.press('Shift+ArrowUp');
+    const after10px = await box.boundingBox();
+    expect(Math.round(after1px!.y - after10px!.y)).toBe(10);
+
+    await overlay.keyboard.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    await expect(box).toHaveCount(0);
+    await expect(toolbar.getByRole('button', { name: 'Cancella tutte', exact: true })).toBeDisabled();
+
+    await overlay.keyboard.press('r');
+    await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await overlay.mouse.move(60, 60);
+    await overlay.mouse.down();
+    await overlay.mouse.move(160, 140);
+    await overlay.mouse.up();
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(60, 100);
+    await expect(box).toBeVisible();
+    await overlay.keyboard.press('Backspace');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+  } finally {
+    await context.close();
+  }
+});
+
+test('Esc cancels active drag or exits editing mode immediately, and clear all works while input is on external app', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay, calls } = await openLivePair(browser);
+  try {
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await overlay.mouse.move(80, 80);
+    await overlay.mouse.down();
+    await overlay.mouse.move(200, 160);
+    await overlay.keyboard.press('Escape');
+    await overlay.mouse.up();
+
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+
+    await overlay.mouse.move(80, 80);
+    await overlay.mouse.down();
+    await overlay.mouse.move(200, 160);
+    await overlay.mouse.up();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(80, 120);
+    await expect(overlay.getByTestId('selection-box')).toBeVisible();
+
+    await overlay.keyboard.press('Escape');
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).not.toHaveClass(/editing/);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+    expect(await countRedPixels(overlay)).toBeGreaterThan(200);
+
+    await toolbar.getByRole('button', { name: 'Attiva annotazioni', exact: true }).click();
+    await overlay.mouse.click(80, 120);
+    await expect(overlay.getByTestId('selection-box')).toBeVisible();
+    await toolbar.getByRole('button', { name: 'Torna all’applicazione (Esc)', exact: true }).click();
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+
+    const inputCallsBeforeClear = calls.filter(
+      c => c.command === 'set_annotation_input' && c.args?.enabled === true,
+    ).length;
+    await toolbar.getByRole('button', { name: 'Cancella tutte', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+    await expect(toolbar.getByRole('button', { name: 'Cancella tutte', exact: true })).toBeDisabled();
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+    expect(await countRedPixels(overlay)).toBe(0);
+    const inputCallsAfterClear = calls.filter(
+      c => c.command === 'set_annotation_input' && c.args?.enabled === true,
+    ).length;
+    expect(inputCallsAfterClear).toBe(inputCallsBeforeClear);
+  } finally {
+    await context.close();
+  }
+});
+
+test('maps CSS coordinates to physical canvas resolution at 1.5x DPI scale', async ({ browser }) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, {
+    width: 400,
+    height: 300,
+    deviceScaleFactor: 1.5,
+  });
+  try {
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-surface-width', '600');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-surface-height', '450');
+
+    await toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true }).click();
+    await overlay.mouse.move(100, 100);
+    await overlay.mouse.down();
+    await overlay.mouse.move(200, 180);
+    await overlay.mouse.up();
+
+    expect(await countRedPixels(overlay, { x: 145, y: 145, width: 160, height: 130 })).toBeGreaterThan(200);
+
+    await overlay.keyboard.press('v');
+    await overlay.mouse.click(100, 140);
+    const box = await overlay.getByTestId('selection-box').boundingBox();
+    expect(box).not.toBeNull();
+    expect(Math.round(box!.x)).toBe(100);
+    expect(Math.round(box!.y)).toBe(100);
+    expect(Math.round(box!.width)).toBe(100);
+    expect(Math.round(box!.height)).toBe(80);
+  } finally {
+    await context.close();
+  }
+});

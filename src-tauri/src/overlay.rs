@@ -1,9 +1,96 @@
+use runbook_recorder::Area;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 
 const OVERLAY: &str = "annotation-overlay";
 const TOOLBAR: &str = "recording-toolbar";
+const TOOLBAR_LOGICAL_WIDTH: f64 = 740.0;
+const TOOLBAR_LOGICAL_HEIGHT: f64 = 160.0;
 static OVERLAY_READY: (std::sync::Mutex<bool>, std::sync::Condvar) =
     (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayLayout {
+    pub overlay_position: PhysicalPosition<i32>,
+    pub overlay_size: PhysicalSize<u32>,
+    pub toolbar_position: PhysicalPosition<i32>,
+    pub toolbar_size: PhysicalSize<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationOverlayState {
+    pub tool: String,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub has_annotations: bool,
+}
+
+pub fn validate_annotation_tool(tool: &str) -> Result<&str, String> {
+    if matches!(tool, "select" | "arrow" | "rectangle" | "text" | "badge") {
+        Ok(tool)
+    } else {
+        Err("Strumento annotazione non valido".into())
+    }
+}
+
+pub fn validate_annotation_action(action: &str) -> Result<&str, String> {
+    if matches!(
+        action,
+        "select" | "arrow" | "rectangle" | "text" | "badge" | "undo" | "redo" | "clear"
+    ) {
+        Ok(action)
+    } else {
+        Err("Azione annotazione non valida".into())
+    }
+}
+
+pub fn compute_overlay_layout(
+    monitor_position: PhysicalPosition<i32>,
+    monitor_size: PhysicalSize<u32>,
+    area: Option<Area>,
+    scale: f64,
+) -> Result<OverlayLayout, String> {
+    if monitor_size.width == 0
+        || monitor_size.height == 0
+        || !scale.is_finite()
+        || scale <= 0.0
+    {
+        return Err("Geometria monitor non valida".into());
+    }
+    let (overlay_position, overlay_size) = match area {
+        Some(roi) => {
+            if roi.width == 0
+                || roi.height == 0
+                || roi.x.checked_add(roi.width).is_none_or(|end| end > monitor_size.width)
+                || roi.y.checked_add(roi.height).is_none_or(|end| end > monitor_size.height)
+            {
+                return Err("Area di registrazione non valida per il monitor selezionato".into());
+            }
+            let ox = i32::try_from(roi.x)
+                .ok()
+                .and_then(|dx| monitor_position.x.checked_add(dx))
+                .ok_or("Coordinate area fuori intervallo")?;
+            let oy = i32::try_from(roi.y)
+                .ok()
+                .and_then(|dy| monitor_position.y.checked_add(dy))
+                .ok_or("Coordinate area fuori intervallo")?;
+            (
+                PhysicalPosition::new(ox, oy),
+                PhysicalSize::new(roi.width, roi.height),
+            )
+        }
+        None => (monitor_position, monitor_size),
+    };
+    let toolbar_width = ((TOOLBAR_LOGICAL_WIDTH * scale).round() as u32).min(monitor_size.width);
+    let toolbar_height = ((TOOLBAR_LOGICAL_HEIGHT * scale).round() as u32).min(monitor_size.height);
+    Ok(OverlayLayout {
+        overlay_position,
+        overlay_size,
+        toolbar_position: monitor_position,
+        toolbar_size: PhysicalSize::new(toolbar_width.max(1), toolbar_height.max(1)),
+    })
+}
 
 #[cfg(windows)]
 mod focus {
@@ -223,6 +310,7 @@ pub fn open_recording_overlay(
     app: &tauri::AppHandle,
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
+    area: Option<Area>,
     scale: f64,
 ) -> Result<(), String> {
     #[cfg(windows)]
@@ -232,9 +320,7 @@ pub fn open_recording_overlay(
     if app.get_webview_window(OVERLAY).is_some() || app.get_webview_window(TOOLBAR).is_some() {
         return Err("Overlay già aperto; terminare la registrazione corrente.".into());
     }
-    if size.width == 0 || size.height == 0 || !scale.is_finite() || scale <= 0.0 {
-        return Err("Geometria monitor non valida".into());
-    }
+    let layout = compute_overlay_layout(position, size, area, scale)?;
     *OVERLAY_READY.0.lock().map_err(|e| e.to_string())? = false;
     let result = (|| -> Result<(), String> {
         let overlay = WebviewWindowBuilder::new(
@@ -252,8 +338,12 @@ pub fn open_recording_overlay(
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-        overlay.set_position(position).map_err(|e| e.to_string())?;
-        overlay.set_size(size).map_err(|e| e.to_string())?;
+        overlay
+            .set_position(layout.overlay_position)
+            .map_err(|e| e.to_string())?;
+        overlay
+            .set_size(layout.overlay_size)
+            .map_err(|e| e.to_string())?;
         overlay
             .set_ignore_cursor_events(true)
             .map_err(|e| e.to_string())?;
@@ -263,21 +353,18 @@ pub fn open_recording_overlay(
             WebviewUrl::App("index.html?view=toolbar".into()),
         )
         .title("RunbookStudio · controlli registrazione")
-        .inner_size(740.0, 220.0)
+        .inner_size(TOOLBAR_LOGICAL_WIDTH, TOOLBAR_LOGICAL_HEIGHT)
         .always_on_top(true)
         .resizable(false)
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
-        let width = (740.0 * scale).round() as u32;
-        let height = (220.0 * scale).round() as u32;
         toolbar
-            .set_size(PhysicalSize::new(
-                width.min(size.width),
-                height.min(size.height),
-            ))
+            .set_size(layout.toolbar_size)
             .map_err(|e| e.to_string())?;
-        toolbar.set_position(position).map_err(|e| e.to_string())?;
+        toolbar
+            .set_position(layout.toolbar_position)
+            .map_err(|e| e.to_string())?;
         ensure_toolbar_excluded(app)?;
         overlay.show().map_err(|e| e.to_string())?;
         toolbar.show().map_err(|e| e.to_string())?;
@@ -348,30 +435,33 @@ pub fn set_annotation_input(app: tauri::AppHandle, enabled: bool) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn annotation_action(
-    app: tauri::AppHandle,
-    action: String,
-    text: Option<String>,
-) -> Result<(), String> {
+pub fn annotation_action(app: tauri::AppHandle, action: String) -> Result<(), String> {
     if !*OVERLAY_READY.0.lock().map_err(|e| e.to_string())? {
         return Err("Overlay in preparazione; riprovare tra un momento.".into());
     }
-    if !matches!(
-        action.as_str(),
-        "rectangle" | "arrow" | "text" | "delete" | "clear"
-    ) {
-        return Err("Azione annotazione non valida".into());
-    }
-    if text
-        .as_ref()
-        .is_some_and(|value| value.chars().count() > 500)
-    {
-        return Err("Testo troppo lungo (massimo 500 caratteri)".into());
-    }
+    validate_annotation_action(&action)?;
     app.get_webview_window(OVERLAY)
         .ok_or("Overlay non disponibile")?
-        .emit("annotation-action", (action, text))
+        .emit("annotation-action", action)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn annotation_state_sync(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: AnnotationOverlayState,
+) -> Result<(), String> {
+    if window.label() != OVERLAY {
+        return Err("Finestra annotazioni non valida".into());
+    }
+    validate_annotation_tool(&state.tool)?;
+    if let Some(toolbar) = app.get_webview_window(TOOLBAR) {
+        toolbar
+            .emit("annotation-state", state)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 pub fn close_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
@@ -387,5 +477,122 @@ pub fn close_recording_overlay(app: tauri::AppHandle) -> Result<(), String> {
         Ok(())
     } else {
         Err(errors.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runbook_recorder::Area;
+
+    #[test]
+    fn full_monitor_layout_matches_monitor_and_clamps_toolbar_to_monitor() {
+        let layout = compute_overlay_layout(
+            PhysicalPosition::new(1920, 0),
+            PhysicalSize::new(1920, 1080),
+            None,
+            1.25,
+        )
+        .expect("valid full monitor layout");
+        assert_eq!(layout.overlay_position, PhysicalPosition::new(1920, 0));
+        assert_eq!(layout.overlay_size, PhysicalSize::new(1920, 1080));
+        assert_eq!(layout.toolbar_position, PhysicalPosition::new(1920, 0));
+        assert_eq!(
+            layout.toolbar_size,
+            PhysicalSize::new(
+                (TOOLBAR_LOGICAL_WIDTH * 1.25).round() as u32,
+                (TOOLBAR_LOGICAL_HEIGHT * 1.25).round() as u32,
+            )
+        );
+    }
+
+    #[test]
+    fn partial_area_layout_scopes_overlay_to_roi_and_keeps_toolbar_sized_for_monitor() {
+        let layout = compute_overlay_layout(
+            PhysicalPosition::new(100, 50),
+            PhysicalSize::new(1920, 1080),
+            Some(Area {
+                x: 200,
+                y: 150,
+                width: 256,
+                height: 128,
+            }),
+            1.5,
+        )
+        .expect("valid roi layout");
+        assert_eq!(layout.overlay_position, PhysicalPosition::new(300, 200));
+        assert_eq!(layout.overlay_size, PhysicalSize::new(256, 128));
+        assert_eq!(layout.toolbar_position, PhysicalPosition::new(100, 50));
+        assert!(layout.toolbar_size.width > 256);
+        assert!(layout.toolbar_size.height > 128);
+        assert!(layout.toolbar_size.width <= 1920);
+        assert!(layout.toolbar_size.height <= 1080);
+    }
+
+    #[test]
+    fn layout_rejects_invalid_monitor_scale_or_out_of_bounds_roi() {
+        assert!(compute_overlay_layout(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(0, 1080),
+            None,
+            1.0,
+        )
+        .is_err());
+        assert!(compute_overlay_layout(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1080),
+            None,
+            0.0,
+        )
+        .is_err());
+        assert!(compute_overlay_layout(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1080),
+            Some(Area {
+                x: 1800,
+                y: 0,
+                width: 200,
+                height: 100,
+            }),
+            1.0,
+        )
+        .is_err());
+        assert!(compute_overlay_layout(
+            PhysicalPosition::new(0, 0),
+            PhysicalSize::new(1920, 1080),
+            Some(Area {
+                x: 10,
+                y: 10,
+                width: 0,
+                height: 100,
+            }),
+            1.0,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn validates_live_annotation_actions_and_tools() {
+        for action in [
+            "select",
+            "arrow",
+            "rectangle",
+            "text",
+            "badge",
+            "undo",
+            "redo",
+            "clear",
+        ] {
+            assert!(validate_annotation_action(action).is_ok(), "{action}");
+        }
+        for invalid in ["delete", "", "crop", "mask", "unknown"] {
+            assert!(validate_annotation_action(invalid).is_err(), "{invalid}");
+        }
+        for tool in ["select", "arrow", "rectangle", "text", "badge"] {
+            assert!(validate_annotation_tool(tool).is_ok(), "{tool}");
+        }
+        for invalid in ["undo", "redo", "clear", "delete", "crop"] {
+            assert!(validate_annotation_tool(invalid).is_err(), "{invalid}");
+        }
     }
 }

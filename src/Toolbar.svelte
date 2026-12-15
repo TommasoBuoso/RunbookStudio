@@ -3,74 +3,224 @@
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import Recording from './Recording.svelte';
+  import {
+    resolveLiveShortcut,
+    type LiveAnnotationAction,
+    type LiveAnnotationStateSync,
+    type LiveAnnotationTool,
+  } from './annotations';
+
+  type ToolSpec = { id: LiveAnnotationTool; label: string; shortcut: string };
+
+  const TOOLS: readonly ToolSpec[] = [
+    { id: 'select', label: 'Selezione', shortcut: 'V' },
+    { id: 'rectangle', label: 'Rettangolo', shortcut: 'R' },
+  ];
 
   let enabled = $state(false);
-  let tool = $state('rectangle');
-  let text = $state('');
+  let tool = $state<LiveAnnotationTool>('rectangle');
+  let hasAnnotations = $state(false);
   let busy = $state(false);
   let error = $state('');
 
-  async function input(value: boolean) {
-    busy = true;
-    error = '';
-    try { await invoke('set_annotation_input', { enabled: value }); enabled = value; }
-    catch (cause) { error = String(cause); }
-    finally { busy = false; }
-  }
-
-  async function action(value: string) {
+  async function setInput(value: boolean) {
     busy = true;
     error = '';
     try {
-      if (value === 'text' && !text.trim()) throw new Error('Scrivere un testo prima di posizionarlo.');
-      await invoke('annotation_action', { action: value, text: value === 'text' ? text : null });
-      if (value !== 'clear') {
-        tool = value;
-        await invoke('set_annotation_input', { enabled: true });
-        enabled = true;
-      }
-    } catch (cause) { error = String(cause); }
-    finally { busy = false; }
+      await invoke('set_annotation_input', { enabled: value });
+      enabled = value;
+    } catch (cause) {
+      error = String(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function selectTool(value: LiveAnnotationTool) {
+    busy = true;
+    error = '';
+    try {
+      await invoke('annotation_action', { action: value });
+      tool = value;
+      await invoke('set_annotation_input', { enabled: true });
+      enabled = true;
+    } catch (cause) {
+      error = String(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runAction(value: Exclude<LiveAnnotationAction, LiveAnnotationTool>) {
+    busy = true;
+    error = '';
+    try {
+      await invoke('annotation_action', { action: value });
+    } catch (cause) {
+      error = String(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    const activeTag = (document.activeElement as HTMLElement | null)?.tagName ?? null;
+    const action = resolveLiveShortcut(
+      { key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey },
+      activeTag,
+    );
+    if (!action) return;
+    if (action.type === 'escape') {
+      event.preventDefault();
+      void setInput(false);
+    } else if (action.type === 'tool' && TOOLS.some(item => item.id === action.tool)) {
+      event.preventDefault();
+      void selectTool(action.tool);
+    }
   }
 
   onMount(() => {
     let disposed = false;
-    let stop: (() => void) | undefined;
-    void listen<boolean>('annotation-input', event => { enabled = event.payload; })
-      .then(unlisten => { if (disposed) unlisten(); else stop = unlisten; })
-      .catch(cause => { error = String(cause); });
-    return () => { disposed = true; stop?.(); };
+    const stops: (() => void)[] = [];
+    async function subscribe() {
+      for (const pending of [
+        listen<boolean>('annotation-input', event => {
+          enabled = event.payload;
+        }),
+        listen<LiveAnnotationStateSync>('annotation-state', event => {
+          tool = event.payload.tool;
+          hasAnnotations = event.payload.hasAnnotations;
+        }),
+      ]) {
+        try {
+          const stop = await pending;
+          if (disposed) stop();
+          else stops.push(stop);
+        } catch (cause) {
+          error = String(cause);
+        }
+      }
+    }
+    void subscribe();
+    return () => {
+      disposed = true;
+      stops.forEach(stop => stop());
+    };
   });
 </script>
 
-<svelte:window onkeydown={event => {
-  if (event.key === 'Escape') { event.preventDefault(); void input(false); }
-}} />
+<svelte:window onkeydown={handleKeyDown} />
 
 <main>
   <Recording compact />
-  <div role="group" aria-label="Annotazioni in diretta">
-    <button disabled={busy} aria-pressed={enabled} onclick={() => input(!enabled)}>{enabled ? 'Torna all’applicazione (Esc)' : 'Attiva annotazioni'}</button>
-    <button disabled={busy} aria-pressed={enabled && tool === 'rectangle'} onclick={() => action('rectangle')}>Rettangolo</button>
-    <button disabled={busy} aria-pressed={enabled && tool === 'arrow'} onclick={() => action('arrow')}>Freccia</button>
-    <button disabled={busy} aria-pressed={enabled && tool === 'delete'} onclick={() => action('delete')}>Cancella un’annotazione</button>
-    <button disabled={busy} onclick={() => action('clear')}>Cancella tutte</button>
+
+  <div class="annotation-bar" role="toolbar" aria-label="Annotazioni in diretta">
+    <button
+      type="button"
+      class="mode-toggle"
+      disabled={busy}
+      aria-pressed={enabled}
+      onclick={() => setInput(!enabled)}
+    >
+      {enabled ? 'Torna all’applicazione (Esc)' : 'Attiva annotazioni'}
+    </button>
+
+    <div class="tool-group" role="group" aria-label="Strumenti annotazione in diretta">
+      {#each TOOLS as item (item.id)}
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={enabled && tool === item.id}
+          onclick={() => selectTool(item.id)}
+        >
+          {item.label} ({item.shortcut})
+        </button>
+      {/each}
+    </div>
+
+    <div class="action-group" role="group" aria-label="Azioni annotazioni in diretta">
+      <button
+        type="button"
+        disabled={busy || !hasAnnotations}
+        onclick={() => runAction('clear')}
+      >
+        Cancella tutte
+      </button>
+    </div>
+
+    <span class="input-pill" class:active={enabled} data-testid="input-mode-status">
+      {enabled ? 'Input: annotazioni' : 'Input: applicazione'}
+    </span>
   </div>
-  <div class="text">
-    <label>Testo <input bind:value={text} maxlength="500" placeholder="Testo da posizionare" /></label>
-    <button disabled={busy || !text.trim()} aria-pressed={enabled && tool === 'text'} onclick={() => action('text')}>Posiziona testo</button>
-  </div>
-  <p>{enabled ? 'Disegna con il mouse; cancella facendo clic su un’annotazione. Esc restituisce l’input all’applicazione.' : 'Input all’applicazione. Le annotazioni restano visibili nel filmato.'}</p>
-  <p>Per concludere usa «Termina e salva»; la X non arresta la registrazione.</p>
+
   {#if error}<p role="alert">{error}</p>{/if}
 </main>
 
 <style>
-  main { padding: .7rem; min-height: 100vh; box-sizing: border-box; background: var(--page); font: 14px system-ui, sans-serif; color: var(--text); }
-  [role='group'], .text { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; align-items: center; }
-  button, input { font: inherit; padding: .35rem .5rem; }
-  button { cursor: pointer; }
-  button[aria-pressed='true'] { background: #172b4d; color: white; }
-  p { margin: .4rem 0; }
-  [role='alert'] { color: var(--error); overflow-wrap: anywhere; }
+  main {
+    padding: 0.45rem 0.6rem;
+    min-height: 100vh;
+    box-sizing: border-box;
+    background: var(--page);
+    font: 13px system-ui, sans-serif;
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .annotation-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid rgba(128, 136, 152, 0.3);
+  }
+  .tool-group,
+  .action-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  button {
+    font: inherit;
+    padding: 0.26rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 136, 152, 0.45);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button[aria-pressed='true'] {
+    background: #e02020;
+    border-color: #b81818;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  button.mode-toggle[aria-pressed='true'] {
+    background: #172b4d;
+    border-color: #10203a;
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .input-pill {
+    margin-left: auto;
+    padding: 0.18rem 0.5rem;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(128, 136, 152, 0.16);
+    white-space: nowrap;
+  }
+  .input-pill.active {
+    background: rgba(224, 32, 32, 0.14);
+    color: #b81818;
+  }
+  [role='alert'] {
+    color: var(--error);
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
 </style>
