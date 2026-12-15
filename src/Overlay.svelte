@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import type { ImageObject, ImageRect } from './projects';
@@ -27,6 +27,7 @@
   } from './image-editor/arrows';
   import {
     HANDLE_IDS,
+    clampRect,
     handlePositions,
     hitTestHandle,
     hitTestScene,
@@ -36,15 +37,33 @@
     type Size,
   } from './image-editor/geometry';
   import { drawAnnotations } from './image-editor/render';
+  import { proportionalStyle } from './image-editor/style';
+  import {
+    MAX_TEXT_LENGTH,
+    computeTextBoxRect,
+    createInitialTextDraft,
+    normalizeTextDraft,
+    textMetrics,
+  } from './image-editor/text';
+
+  type InlineTextState = {
+    editingId: string | null;
+    anchor: Point;
+    rect: ImageRect;
+    fixedWidth: number | null;
+    minHeight: number;
+    text: string;
+  };
 
   type DragState =
     | { mode: 'draw-rectangle'; pointerId: number; startPhys: Point }
     | { mode: 'draw-arrow'; pointerId: number; startPhys: Point }
+    | { mode: 'draw-text'; pointerId: number; startPhys: Point }
     | { mode: 'move'; pointerId: number; objectId: string; startPhys: Point; origItem: ImageObject }
     | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject }
     | { mode: 'drag-arrow-endpoint'; pointerId: number; objectId: string; endpoint: ArrowEndpoint; origItem: ImageObject };
 
-  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'arrow', 'rectangle']);
+  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'arrow', 'rectangle', 'text']);
 
   let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
@@ -53,6 +72,9 @@
   let draftRect = $state<ImageRect | null>(null);
   let draftArrow = $state<{ from: Point; to: Point } | null>(null);
   let drag = $state<DragState | null>(null);
+  let inlineText = $state<InlineTextState | null>(null);
+  let textEditor = $state<HTMLTextAreaElement | undefined>(undefined);
+  let measureCtx: CanvasRenderingContext2D | null = null;
   let error = $state('');
   let scale = $state(window.devicePixelRatio || 1);
   let surfaceSize = $state<Size>(physicalBounds(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1));
@@ -61,8 +83,10 @@
   let nextId = 1;
 
   let viewport = $derived(overlayViewport(scale));
+  let style = $derived(proportionalStyle(surfaceSize.width, surfaceSize.height));
+  let currentTextMetrics = $derived(textMetrics(style));
   let selectedItem = $derived(selectionId ? objects.find(item => item.id === selectionId) ?? null : null);
-  let showSelection = $derived(enabled && tool === 'select' && selectedItem !== null);
+  let showSelection = $derived(enabled && tool === 'select' && selectedItem !== null && inlineText === null);
   let selectedArrowEndpoints = $derived.by<{ from: Point; to: Point } | null>(() => {
     if (!showSelection || !selectedItem || selectedItem.kind !== 'arrow') return null;
     return arrowEndpoints(selectedItem, surfaceSize);
@@ -149,8 +173,99 @@
     draftArrow = null;
   }
 
+  function measureInlineText(text: string): number {
+    if (!measureCtx) {
+      measureCtx = document.createElement('canvas').getContext('2d');
+    }
+    if (!measureCtx) return text.length * style.fontSize * 0.6;
+    measureCtx.font = currentTextMetrics.font;
+    return measureCtx.measureText(text).width;
+  }
+
+  async function openInlineText(state: InlineTextState) {
+    inlineText = state;
+    selectionId = null;
+    await tick();
+    if (textEditor) {
+      textEditor.focus();
+      const len = textEditor.value.length;
+      textEditor.setSelectionRange(len, len);
+    }
+  }
+
+  function handleInlineTextInput(event: Event) {
+    if (!inlineText) return;
+    const value = (event.currentTarget as HTMLTextAreaElement).value.slice(0, MAX_TEXT_LENGTH);
+    inlineText.text = value;
+    inlineText.rect = computeTextBoxRect({
+      anchor: inlineText.anchor,
+      text: value,
+      fixedWidth: inlineText.fixedWidth,
+      minHeight: inlineText.minHeight,
+      bounds: surfaceSize,
+      style,
+      measure: measureInlineText,
+    });
+  }
+
+  function commitInlineText() {
+    if (!inlineText) return;
+    const current = inlineText;
+    inlineText = null;
+    const normalized = normalizeTextDraft(current.text);
+    if (!normalized) {
+      if (current.editingId) {
+        objects = objects.filter(item => item.id !== current.editingId);
+        selectionId = null;
+        void syncState();
+      }
+      return;
+    }
+    const finalRect = clampRect(current.rect, surfaceSize);
+    if (current.editingId) {
+      const existing = objects.find(item => item.id === current.editingId);
+      if (existing) {
+        replaceObject(existing.id, { ...existing, text: normalized, ...finalRect });
+        selectionId = enabled && tool === 'select' ? existing.id : null;
+        void syncState();
+      }
+    } else {
+      const created: ImageObject = {
+        id: `live-${nextId++}`,
+        kind: 'text',
+        text: normalized,
+        ...finalRect,
+      };
+      objects = [...objects, created];
+      selectionId = null;
+      void syncState();
+    }
+  }
+
+  function cancelInlineText() {
+    if (!inlineText) return;
+    const editingId = inlineText.editingId;
+    inlineText = null;
+    selectionId = enabled && tool === 'select' && editingId ? editingId : null;
+  }
+
+  function handleInlineTextKeyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && event.key === 'Enter') {
+      event.preventDefault();
+      commitInlineText();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelInlineText();
+    }
+  }
+
   function setActiveTool(next: LiveAnnotationTool, notify = true) {
     if (!IMPLEMENTED_TOOLS.has(next)) return;
+    commitInlineText();
     cancelDrag();
     tool = next;
     if (next !== 'select') selectionId = null;
@@ -166,6 +281,11 @@
 
   function handlePointerDown(event: PointerEvent) {
     if (!enabled || event.button !== 0 || !surface) return;
+    if (inlineText) {
+      if (textEditor && textEditor.contains(event.target as Node)) return;
+      commitInlineText();
+      return;
+    }
     error = '';
     updateMetrics();
     const cssPt = cssPoint(event);
@@ -232,6 +352,11 @@
       drag = { mode: 'draw-arrow', pointerId: event.pointerId, startPhys: clampPoint(pt, surfaceSize) };
       draftArrow = null;
       surface.setPointerCapture(event.pointerId);
+    } else if (tool === 'text') {
+      selectionId = null;
+      drag = { mode: 'draw-text', pointerId: event.pointerId, startPhys: pt };
+      draftRect = null;
+      surface.setPointerCapture(event.pointerId);
     }
   }
 
@@ -243,6 +368,8 @@
     } else if (drag.mode === 'draw-arrow') {
       const endPhys = event.shiftKey ? snapPoint45(drag.startPhys, pt, surfaceSize) : clampPoint(pt, surfaceSize);
       draftArrow = { from: drag.startPhys, to: endPhys };
+    } else if (drag.mode === 'draw-text') {
+      draftRect = rectFromDrag(drag.startPhys, pt, surfaceSize, 6);
     } else if (drag.mode === 'move') {
       const moved = moveLiveObject(
         drag.origItem,
@@ -297,10 +424,49 @@
         selectionId = null;
         void syncState();
       }
+    } else if (drag.mode === 'draw-text') {
+      const startPhys = drag.startPhys;
+      const dragged = draftRect;
+      drag = null;
+      draftRect = null;
+      draftArrow = null;
+      const pt = physPoint(event);
+      const initial = createInitialTextDraft(startPhys, dragged ? pt : null, surfaceSize, style);
+      void openInlineText({
+        editingId: null,
+        anchor: { x: initial.rect.x, y: initial.rect.y },
+        rect: initial.rect,
+        fixedWidth: initial.fixedWidth,
+        minHeight: initial.minHeight,
+        text: '',
+      });
+      return;
     }
     drag = null;
     draftRect = null;
     draftArrow = null;
+  }
+
+  function handleDoubleClick(event: MouseEvent) {
+    if (!enabled || tool !== 'select' || inlineText || !surface) return;
+    if (textEditor && textEditor.contains(event.target as Node)) return;
+    updateMetrics();
+    const rect = surface.getBoundingClientRect();
+    const pt = physicalPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top }, scale);
+    const tolerance = Math.max(8 * scale, 6);
+    const hit = hitTestScene(pt, objects, [], tolerance);
+    if (!hit || hit.type !== 'object') return;
+    const item = objects.find(entry => entry.id === hit.id);
+    if (!item || item.kind !== 'text') return;
+    event.preventDefault();
+    void openInlineText({
+      editingId: item.id,
+      anchor: { x: item.x, y: item.y },
+      rect: { x: item.x, y: item.y, width: item.width, height: item.height },
+      fixedWidth: null,
+      minHeight: currentTextMetrics.minHeight,
+      text: item.text ?? '',
+    });
   }
 
   function handleKeyDown(event: KeyboardEvent) {
@@ -313,7 +479,9 @@
 
     if (action.type === 'escape') {
       event.preventDefault();
-      if (drag) {
+      if (inlineText) {
+        cancelInlineText();
+      } else if (drag) {
         cancelDrag();
       } else {
         void returnToApplication();
@@ -321,7 +489,7 @@
       return;
     }
 
-    if (!enabled) return;
+    if (!enabled || inlineText) return;
 
     if (action.type === 'tool') {
       if (IMPLEMENTED_TOOLS.has(action.tool)) {
@@ -350,14 +518,17 @@
     if (target.height !== height) target.height = height;
     const ctx = target.getContext('2d');
     if (!ctx) return;
+    const hiddenId = inlineText?.editingId ?? null;
+    const visible = hiddenId ? objects.filter(item => item.id !== hiddenId) : objects;
     const previewArrow = draftArrow
       ? createLiveArrow('__draft__', draftArrow.from, draftArrow.to, surfaceSize, false, 1)
       : null;
-    const renderList: ImageObject[] = draftRect
-      ? [...objects, { id: '__draft__', kind: 'rectangle', ...draftRect }]
-      : previewArrow
-        ? [...objects, previewArrow]
-        : objects;
+    const renderList: ImageObject[] =
+      draftRect && drag?.mode === 'draw-rectangle'
+        ? [...visible, { id: '__draft__', kind: 'rectangle', ...draftRect }]
+        : previewArrow
+          ? [...visible, previewArrow]
+          : visible;
     drawAnnotations(ctx, width, height, renderList);
   });
 
@@ -371,15 +542,20 @@
       let ready = true;
       for (const pending of [
         listen<boolean>('annotation-input', event => {
-          enabled = event.payload;
-          if (!enabled) {
+          const next = event.payload;
+          if (!next) {
+            commitInlineText();
+            enabled = false;
             selectionId = null;
             cancelDrag();
+          } else {
+            enabled = true;
           }
         }),
         listen<string>('annotation-action', event => {
           const action = event.payload;
           if (action === 'clear') {
+            inlineText = null;
             cancelDrag();
             objects = [];
             selectionId = null;
@@ -423,6 +599,7 @@
   class="overlay-surface"
   class:editing={enabled}
   class:selecting={enabled && tool === 'select'}
+  class:text-tool={enabled && tool === 'text'}
   data-tool={tool}
   data-annotation-count={objects.length}
   data-selected-id={selectionId ?? ''}
@@ -434,8 +611,50 @@
   onpointermove={handlePointerMove}
   onpointerup={finishPointer}
   onpointercancel={finishPointer}
+  ondblclick={handleDoubleClick}
 >
   <canvas bind:this={canvas} class="annotation-canvas"></canvas>
+
+  {#if draftRect && drag?.mode === 'draw-text'}
+    {@const box = screenBox(draftRect)}
+    <div
+      class="draft-text"
+      style:left={`${box.left}px`}
+      style:top={`${box.top}px`}
+      style:width={`${box.width}px`}
+      style:height={`${box.height}px`}
+    ></div>
+  {/if}
+
+  {#if inlineText}
+    {@const textBox = screenBox(inlineText.rect)}
+    {@const scaledBorder = Math.max(1, currentTextMetrics.border * viewport.scale)}
+    {@const scaledPadX = Math.max(1, (currentTextMetrics.padX - currentTextMetrics.border) * viewport.scale)}
+    {@const scaledPadY = Math.max(1, (currentTextMetrics.padY - currentTextMetrics.border) * viewport.scale)}
+    {@const scaledRadius = Math.min(style.cornerRadius, inlineText.rect.width / 4, inlineText.rect.height / 4) * viewport.scale}
+    <textarea
+      bind:this={textEditor}
+      class="inline-text-editor"
+      data-testid="inline-text-editor"
+      aria-label="Testo annotazione"
+      maxlength={MAX_TEXT_LENGTH}
+      value={inlineText.text}
+      style:left={`${textBox.left}px`}
+      style:top={`${textBox.top}px`}
+      style:width={`${textBox.width}px`}
+      style:height={`${textBox.height}px`}
+      style:background={style.labelBackground}
+      style:color={style.textColor}
+      style:border={`${scaledBorder}px solid ${style.strokeColor}`}
+      style:border-radius={`${scaledRadius}px`}
+      style:font-size={`${style.fontSize * viewport.scale}px`}
+      style:line-height={`${currentTextMetrics.lineHeight * viewport.scale}px`}
+      style:padding={`${scaledPadY}px ${scaledPadX}px`}
+      oninput={handleInlineTextInput}
+      onkeydown={handleInlineTextKeyDown}
+      onblur={() => commitInlineText()}
+    ></textarea>
+  {/if}
 
   {#if showSelection && selectedItem}
     {#if selectedItem.kind === 'arrow' && selectedArrowEndpoints}
@@ -501,6 +720,31 @@
   }
   .overlay-surface.editing.selecting {
     cursor: default;
+  }
+  .overlay-surface.editing.text-tool {
+    cursor: text;
+  }
+  .draft-text {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.92);
+    border: 2px solid #e02020;
+    border-radius: 4px;
+    box-sizing: border-box;
+    pointer-events: none;
+  }
+  .inline-text-editor {
+    position: absolute;
+    margin: 0;
+    box-sizing: border-box;
+    font-family: sans-serif;
+    font-weight: 600;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+    z-index: 4;
   }
   .annotation-canvas {
     position: absolute;

@@ -16,6 +16,7 @@
     { id: 'select', label: 'Selezione', shortcut: 'V' },
     { id: 'arrow', label: 'Freccia', shortcut: 'A' },
     { id: 'rectangle', label: 'Rettangolo', shortcut: 'R' },
+    { id: 'text', label: 'Testo', shortcut: 'T' },
   ];
 
   let enabled = $state(false);
