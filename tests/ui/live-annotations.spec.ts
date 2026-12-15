@@ -349,3 +349,241 @@ test('maps CSS coordinates to physical canvas resolution at 1.5x DPI scale', asy
     await context.close();
   }
 });
+
+test('places clamped numbered badges via toolbar or N shortcut without auto-selection, and supports move, nudge, and delete without resize handles', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
+  try {
+    const badgeButton = toolbar.getByRole('button', { name: 'Badge (N)', exact: true });
+    await expect(badgeButton).toBeVisible();
+
+    await badgeButton.click();
+    await expect(badgeButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'badge');
+
+    await overlay.mouse.click(2, 3);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'badge');
+    await expect(overlay.getByTestId('selection-box')).toHaveCount(0);
+    await expect(overlay.locator('[data-handle]')).toHaveCount(0);
+    expect(await countRedPixels(overlay, { x: 0, y: 0, width: 40, height: 40 })).toBeGreaterThan(100);
+
+    await overlay.mouse.click(498, 398);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '2');
+
+    await overlay.keyboard.press('v');
+    await expect(toolbar.getByRole('button', { name: 'Selezione (V)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await overlay.mouse.click(12, 12);
+    const box = overlay.getByTestId('selection-box');
+    await expect(box).toBeVisible();
+    await expect(overlay.locator('[data-handle]')).toHaveCount(0);
+
+    const firstBox = await box.boundingBox();
+    expect(firstBox).not.toBeNull();
+    expect(Math.round(firstBox!.x)).toBe(0);
+    expect(Math.round(firstBox!.y)).toBe(0);
+
+    await overlay.mouse.move(firstBox!.x + firstBox!.width / 2, firstBox!.y + firstBox!.height / 2);
+    await overlay.mouse.down();
+    await overlay.mouse.move(firstBox!.x + firstBox!.width / 2 + 50, firstBox!.y + firstBox!.height / 2 + 30);
+    await overlay.mouse.up();
+    const afterMove = await box.boundingBox();
+    expect(Math.round(afterMove!.x - firstBox!.x)).toBe(50);
+    expect(Math.round(afterMove!.y - firstBox!.y)).toBe(30);
+
+    await overlay.keyboard.press('ArrowRight');
+    const after1px = await box.boundingBox();
+    expect(Math.round(after1px!.x - afterMove!.x)).toBe(1);
+
+    await overlay.keyboard.press('Shift+ArrowDown');
+    const after10px = await box.boundingBox();
+    expect(Math.round(after10px!.y - after1px!.y)).toBe(10);
+
+    await overlay.keyboard.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '1');
+    await expect(box).toHaveCount(0);
+
+    await overlay.mouse.click(488, 388);
+    const secondBox = await box.boundingBox();
+    expect(secondBox).not.toBeNull();
+    expect(Math.round(secondBox!.x + secondBox!.width)).toBeLessThanOrEqual(500);
+    expect(Math.round(secondBox!.y + secondBox!.height)).toBeLessThanOrEqual(400);
+
+    await overlay.keyboard.press('Backspace');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+
+    await toolbar.keyboard.press('n');
+    await expect(badgeButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'badge');
+
+    await overlay.keyboard.press('r');
+    await expect(toolbar.getByRole('button', { name: 'Rettangolo (R)', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await overlay.keyboard.press('n');
+    await expect(badgeButton).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'badge');
+  } finally {
+    await context.close();
+  }
+});
+
+async function selectToolbarTool(toolbar: Page, overlay: Page, label: string, toolId: string) {
+  await toolbar.getByRole('button', { name: label, exact: true }).click();
+  await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+  await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', toolId);
+}
+
+test('numbered badges increment max + 1 without renumbering on delete, restart at 1 after clear all, and support validated inline editing', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
+  try {
+    await selectToolbarTool(toolbar, overlay, 'Badge (N)', 'badge');
+    await overlay.mouse.click(100, 100);
+    await overlay.mouse.click(220, 100);
+    await overlay.mouse.click(340, 100);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '3');
+
+    await overlay.keyboard.press('v');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'select');
+    const editor = overlay.getByTestId('badge-number-editor');
+    const input = editor.getByRole('textbox', { name: 'Numero badge' });
+
+    await overlay.mouse.dblclick(100, 100);
+    await expect(input).toBeVisible();
+    await expect(input).toHaveValue('1');
+    await overlay.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: annotazioni');
+
+    await overlay.mouse.dblclick(220, 100);
+    await expect(input).toHaveValue('2');
+    await overlay.keyboard.press('Escape');
+    await overlay.mouse.click(220, 100);
+    await overlay.keyboard.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '2');
+
+    await overlay.mouse.dblclick(100, 100);
+    await expect(input).toHaveValue('1');
+    await overlay.keyboard.press('Escape');
+    await overlay.mouse.dblclick(340, 100);
+    await expect(input).toHaveValue('3');
+    await overlay.keyboard.press('Escape');
+
+    await overlay.keyboard.press('n');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'badge');
+    await overlay.mouse.click(220, 220);
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '3');
+
+    await overlay.keyboard.press('v');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'select');
+    await overlay.mouse.dblclick(220, 220);
+    await expect(input).toHaveValue('4');
+
+    await input.fill('');
+    await input.press('v');
+    await input.press('r');
+    await input.press('n');
+    await input.press('ArrowLeft');
+    await input.press('Backspace');
+    await input.press('Delete');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'select');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '3');
+
+    await input.fill('0');
+    await input.press('Enter');
+    await expect(editor.getByRole('alert')).toBeVisible();
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(editor).toBeVisible();
+
+    await input.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(overlay.locator('.overlay-surface')).toHaveClass(/editing/);
+    await overlay.mouse.dblclick(220, 220);
+    await expect(input).toHaveValue('4');
+
+    await input.fill('12');
+    await input.press('Enter');
+    await expect(editor).toHaveCount(0);
+    await overlay.mouse.dblclick(220, 220);
+    await expect(input).toHaveValue('12');
+
+    await input.fill('25');
+    await overlay.mouse.click(450, 350);
+    await expect(editor).toHaveCount(0);
+    await overlay.mouse.dblclick(220, 220);
+    await expect(input).toHaveValue('25');
+    await input.press('Escape');
+
+    await toolbar.getByRole('button', { name: 'Cancella tutte', exact: true }).click();
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-annotation-count', '0');
+
+    await selectToolbarTool(toolbar, overlay, 'Badge (N)', 'badge');
+    await overlay.mouse.click(150, 150);
+    await overlay.keyboard.press('v');
+    await expect(overlay.locator('.overlay-surface')).toHaveAttribute('data-tool', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('1');
+  } finally {
+    await context.close();
+  }
+});
+
+test('exiting annotation mode or switching tool from toolbar commits valid badge edit or reverts invalid edit immediately', async ({
+  browser,
+}) => {
+  const { context, toolbar, overlay } = await openLivePair(browser, { width: 500, height: 400 });
+  try {
+    await selectToolbarTool(toolbar, overlay, 'Badge (N)', 'badge');
+    await overlay.mouse.click(150, 150);
+
+    const editor = overlay.getByTestId('badge-number-editor');
+    const input = editor.getByRole('textbox', { name: 'Numero badge' });
+
+    await selectToolbarTool(toolbar, overlay, 'Selezione (V)', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('1');
+    await input.fill('9');
+
+    await toolbar.getByRole('button', { name: 'Torna all’applicazione (Esc)', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(toolbar.getByTestId('input-mode-status')).toHaveText('Input: applicazione');
+
+    await selectToolbarTool(toolbar, overlay, 'Selezione (V)', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('9');
+    await input.fill('0');
+
+    await toolbar.getByRole('button', { name: 'Torna all’applicazione (Esc)', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+
+    await selectToolbarTool(toolbar, overlay, 'Selezione (V)', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('9');
+    await input.fill('15');
+
+    await selectToolbarTool(toolbar, overlay, 'Rettangolo (R)', 'rectangle');
+    await expect(editor).toHaveCount(0);
+
+    await selectToolbarTool(toolbar, overlay, 'Selezione (V)', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('15');
+    await input.fill('abc');
+
+    await selectToolbarTool(toolbar, overlay, 'Badge (N)', 'badge');
+    await expect(editor).toHaveCount(0);
+
+    await selectToolbarTool(toolbar, overlay, 'Selezione (V)', 'select');
+    await overlay.mouse.dblclick(150, 150);
+    await expect(input).toHaveValue('15');
+  } finally {
+    await context.close();
+  }
+});

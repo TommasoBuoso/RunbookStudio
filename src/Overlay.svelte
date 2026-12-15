@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import type { ImageObject, ImageRect } from './projects';
   import {
+    createLiveBadge,
     createLiveRectangle,
     isLiveAnnotationTool,
     moveLiveObject,
@@ -26,6 +27,7 @@
     type HandleId,
     type Size,
   } from './image-editor/geometry';
+  import { hitTestBadge, parseBadgeNumber } from './image-editor/badges';
   import { drawAnnotations } from './image-editor/render';
 
   type DragState =
@@ -33,7 +35,7 @@
     | { mode: 'move'; pointerId: number; objectId: string; startPhys: Point; origItem: ImageObject }
     | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject };
 
-  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'rectangle']);
+  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'rectangle', 'badge']);
 
   let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
@@ -41,6 +43,8 @@
   let selectionId = $state<string | null>(null);
   let draftRect = $state<ImageRect | null>(null);
   let drag = $state<DragState | null>(null);
+  let editingBadge = $state<{ id: string; value: string; error: string } | null>(null);
+  let badgeInput = $state<HTMLInputElement | undefined>(undefined);
   let error = $state('');
   let scale = $state(window.devicePixelRatio || 1);
   let surfaceSize = $state<Size>(physicalBounds(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1));
@@ -103,6 +107,7 @@
   }
 
   async function returnToApplication() {
+    commitBadgeEdit(true);
     selectionId = null;
     cancelDrag();
     try {
@@ -114,6 +119,49 @@
 
   function replaceObject(id: string, next: ImageObject) {
     objects = objects.map(item => (item.id === id ? next : item));
+  }
+
+  async function startBadgeEdit(badge: ImageObject) {
+    selectionId = badge.id;
+    editingBadge = { id: badge.id, value: String(badge.number ?? 1), error: '' };
+    await tick();
+    badgeInput?.focus();
+    badgeInput?.select();
+  }
+
+  function commitBadgeEdit(revertOnInvalid = false): boolean {
+    const current = editingBadge;
+    if (!current) return true;
+    const parsed = parseBadgeNumber(current.value);
+    if (parsed === null) {
+      if (revertOnInvalid) {
+        editingBadge = null;
+        return true;
+      }
+      editingBadge = { ...current, error: 'Inserire un numero intero positivo (> 0)' };
+      return false;
+    }
+    const target = objects.find(item => item.id === current.id && item.kind === 'badge');
+    if (target) {
+      replaceObject(target.id, { ...target, number: parsed });
+    }
+    editingBadge = null;
+    return true;
+  }
+
+  function cancelBadgeEdit() {
+    editingBadge = null;
+  }
+
+  function handleBadgeInputKeyDown(event: KeyboardEvent) {
+    event.stopPropagation();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitBadgeEdit(false);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelBadgeEdit();
+    }
   }
 
   function cancelDrag() {
@@ -133,6 +181,7 @@
 
   function setActiveTool(next: LiveAnnotationTool, notify = true) {
     if (!IMPLEMENTED_TOOLS.has(next)) return;
+    commitBadgeEdit(true);
     cancelDrag();
     tool = next;
     if (next !== 'select') selectionId = null;
@@ -148,6 +197,8 @@
 
   function handlePointerDown(event: PointerEvent) {
     if (!enabled || event.button !== 0 || !surface) return;
+    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
+    if (editingBadge) commitBadgeEdit(true);
     error = '';
     updateMetrics();
     const cssPt = cssPoint(event);
@@ -195,6 +246,10 @@
       drag = { mode: 'draw-rectangle', pointerId: event.pointerId, startPhys: pt };
       draftRect = null;
       surface.setPointerCapture(event.pointerId);
+    } else if (tool === 'badge') {
+      selectionId = null;
+      objects = [...objects, createLiveBadge(`live-${nextId++}`, pt, surfaceSize, objects)];
+      void syncState();
     }
   }
 
@@ -245,6 +300,20 @@
     draftRect = null;
   }
 
+  function handleDoubleClick(event: MouseEvent) {
+    if (!enabled || tool !== 'select' || !surface) return;
+    if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
+    const rect = surface.getBoundingClientRect();
+    const pt = physicalPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top }, scale);
+    const tolerance = Math.max(8 * scale, 6);
+    const hit = hitTestScene(pt, objects, [], tolerance);
+    if (!hit || hit.type !== 'object') return;
+    const item = objects.find(entry => entry.id === hit.id);
+    if (!item || item.kind !== 'badge' || !hitTestBadge(pt, item, tolerance)) return;
+    event.preventDefault();
+    void startBadgeEdit(item);
+  }
+
   function handleKeyDown(event: KeyboardEvent) {
     const activeTag = (document.activeElement as HTMLElement | null)?.tagName ?? null;
     const action = resolveLiveShortcut(
@@ -255,7 +324,9 @@
 
     if (action.type === 'escape') {
       event.preventDefault();
-      if (drag) {
+      if (editingBadge) {
+        cancelBadgeEdit();
+      } else if (drag) {
         cancelDrag();
       } else {
         void returnToApplication();
@@ -310,6 +381,7 @@
         listen<boolean>('annotation-input', event => {
           enabled = event.payload;
           if (!enabled) {
+            commitBadgeEdit(true);
             selectionId = null;
             cancelDrag();
           }
@@ -317,6 +389,7 @@
         listen<string>('annotation-action', event => {
           const action = event.payload;
           if (action === 'clear') {
+            cancelBadgeEdit();
             cancelDrag();
             objects = [];
             selectionId = null;
@@ -371,6 +444,7 @@
   onpointermove={handlePointerMove}
   onpointerup={finishPointer}
   onpointercancel={finishPointer}
+  ondblclick={handleDoubleClick}
 >
   <canvas bind:this={canvas} class="annotation-canvas"></canvas>
 
@@ -393,6 +467,38 @@
           style:top={`${handle.top}px`}
         ></div>
       {/each}
+    {/if}
+  {/if}
+
+  {#if enabled && editingBadge}
+    {@const badge = objects.find(item => item.id === editingBadge?.id)}
+    {#if badge}
+      {@const badgeBox = screenBox(badge)}
+      <div
+        class="badge-editor"
+        data-testid="badge-number-editor"
+        style:left={`${badgeBox.left + badgeBox.width / 2}px`}
+        style:top={`${badgeBox.top + badgeBox.height / 2}px`}
+      >
+        <input
+          bind:this={badgeInput}
+          type="text"
+          inputmode="numeric"
+          aria-label="Numero badge"
+          aria-invalid={editingBadge.error ? 'true' : undefined}
+          value={editingBadge.value}
+          oninput={event => {
+            if (editingBadge) {
+              editingBadge = { ...editingBadge, value: (event.currentTarget as HTMLInputElement).value, error: '' };
+            }
+          }}
+          onkeydown={handleBadgeInputKeyDown}
+          onblur={() => commitBadgeEdit(true)}
+        />
+        {#if editingBadge.error}
+          <span class="badge-editor-error" role="alert">{editingBadge.error}</span>
+        {/if}
+      </div>
     {/if}
   {/if}
 </div>
@@ -448,6 +554,34 @@
     border-radius: 2px;
     box-sizing: border-box;
     pointer-events: none;
+  }
+  .badge-editor {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    z-index: 5;
+  }
+  .badge-editor input {
+    width: 3.4rem;
+    padding: 0.2rem 0.35rem;
+    text-align: center;
+    font: 700 0.95rem/1.2 sans-serif;
+    border: 2px solid #e02020;
+    border-radius: 999px;
+    background: #ffffff;
+    color: #1a1a1a;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  }
+  .badge-editor-error {
+    padding: 0.18rem 0.45rem;
+    border-radius: 4px;
+    background: #7f1d1d;
+    color: #ffffff;
+    font-size: 0.78rem;
+    white-space: nowrap;
   }
   p[role='alert'] {
     position: fixed;

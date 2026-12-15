@@ -1,5 +1,6 @@
 import type { ImageObject } from './projects';
 import { moveArrow } from './image-editor/arrows';
+import { badgeRectAt, nextBadgeNumber } from './image-editor/badges';
 import {
   moveRect,
   rectFromDrag,
@@ -77,6 +78,16 @@ export function createLiveRectangle(
   const rect = rectFromDrag(start, end, bounds);
   if (!rect) return null;
   return { id, kind: 'rectangle', ...rect };
+}
+
+export function createLiveBadge(
+  id: string,
+  center: Point,
+  bounds: Size,
+  objects: readonly ImageObject[],
+): ImageObject {
+  const rect = badgeRectAt(center, bounds);
+  return { id, kind: 'badge', number: nextBadgeNumber(objects), ...rect };
 }
 
 export function moveLiveObject(item: ImageObject, dx: number, dy: number, bounds: Size): ImageObject {
