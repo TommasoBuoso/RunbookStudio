@@ -1,7 +1,5 @@
 import { expect, test } from 'bun:test';
 import {
-  canRedoLive,
-  canUndoLive,
   clearLiveHistory,
   commitLiveHistory,
   createLiveArrow,
@@ -16,14 +14,13 @@ import {
   overlayViewport,
   physicalBounds,
   physicalPoint,
-  redoLiveHistory,
   resizeLiveObject,
   resolveLiveShortcut,
   sanitizeLiveSelection,
-  undoLiveHistory,
 } from './annotations';
 import type { ImageObject } from './projects';
 import { imageToViewport, viewportToImage } from './image-editor/geometry';
+import { canRedo, canUndo, redoHistory, undoHistory } from './image-editor/history';
 
 test('CSS input maps to capture surface physical pixels at mixed DPI', () => {
   expect(physicalPoint({ x: 120, y: 80 }, 1.5)).toEqual({ x: 180, y: 120 });
@@ -177,18 +174,18 @@ test('resolves live undo, redo, and duplicate shortcuts and isolates them in tex
 test('records live history steps including clear all, restores badge numbering on undo, and sanitizes selection', () => {
   const bounds = { width: 600, height: 400 };
   let history = createLiveHistory();
-  expect(canUndoLive(history)).toBe(false);
-  expect(canRedoLive(history)).toBe(false);
+  expect(canUndo(history)).toBe(false);
+  expect(canRedo(history)).toBe(false);
   expect(liveObjects(history)).toEqual([]);
 
   const clearedWhenEmpty = clearLiveHistory(history);
   expect(clearedWhenEmpty).toBe(history);
-  expect(canUndoLive(clearedWhenEmpty)).toBe(false);
+  expect(canUndo(clearedWhenEmpty)).toBe(false);
 
   const rect = createLiveRectangle('live-1', { x: 20, y: 20 }, { x: 120, y: 90 }, bounds)!;
   history = commitLiveHistory(history, [rect]);
-  expect(canUndoLive(history)).toBe(true);
-  expect(canRedoLive(history)).toBe(false);
+  expect(canUndo(history)).toBe(true);
+  expect(canRedo(history)).toBe(false);
 
   const sameStep = commitLiveHistory(history, [{ ...rect }]);
   expect(sameStep).toBe(history);
@@ -201,25 +198,25 @@ test('records live history steps including clear all, restores badge numbering o
 
   history = clearLiveHistory(history);
   expect(liveObjects(history)).toEqual([]);
-  expect(canUndoLive(history)).toBe(true);
+  expect(canUndo(history)).toBe(true);
   expect(sanitizeLiveSelection('live-3', liveObjects(history))).toBeNull();
 
-  history = undoLiveHistory(history);
+  history = undoHistory(history);
   expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2', 'live-3']);
-  expect(canRedoLive(history)).toBe(true);
+  expect(canRedo(history)).toBe(true);
   const nextBadgeAfterRestore = createLiveBadge('live-4', { x: 350, y: 120 }, bounds, liveObjects(history));
   expect(nextBadgeAfterRestore.number).toBe(3);
   expect(sanitizeLiveSelection('live-2', liveObjects(history))).toBe('live-2');
 
-  history = undoLiveHistory(history);
+  history = undoHistory(history);
   expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2']);
   expect(sanitizeLiveSelection('live-3', liveObjects(history))).toBeNull();
 
-  history = redoLiveHistory(history);
+  history = redoHistory(history);
   expect(liveObjects(history).map(item => item.id)).toEqual(['live-1', 'live-2', 'live-3']);
-  history = redoLiveHistory(history);
+  history = redoHistory(history);
   expect(liveObjects(history)).toEqual([]);
-  expect(canRedoLive(history)).toBe(false);
+  expect(canRedo(history)).toBe(false);
 });
 
 test('duplicates all live annotation kinds clamped to surface bounds with incremented badge numbers', () => {

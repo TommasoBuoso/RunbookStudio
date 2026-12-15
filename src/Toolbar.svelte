@@ -84,7 +84,7 @@
     } else if (action.type === 'redo') {
       event.preventDefault();
       if (!busy && canRedo) void runAction('redo');
-    } else if (action.type === 'tool' && TOOLS.some(item => item.id === action.tool)) {
+    } else if (action.type === 'tool') {
       event.preventDefault();
       void selectTool(action.tool);
     }

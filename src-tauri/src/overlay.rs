@@ -17,32 +17,38 @@ pub struct OverlayLayout {
     pub toolbar_size: PhysicalSize<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveAnnotationTool {
+    Select,
+    Arrow,
+    Rectangle,
+    Text,
+    Badge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveAnnotationCommand {
+    Undo,
+    Redo,
+    Clear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LiveAnnotationAction {
+    Tool(LiveAnnotationTool),
+    Command(LiveAnnotationCommand),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationOverlayState {
-    pub tool: String,
+    pub tool: LiveAnnotationTool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub has_annotations: bool,
-}
-
-pub fn validate_annotation_tool(tool: &str) -> Result<&str, String> {
-    if matches!(tool, "select" | "arrow" | "rectangle" | "text" | "badge") {
-        Ok(tool)
-    } else {
-        Err("Strumento annotazione non valido".into())
-    }
-}
-
-pub fn validate_annotation_action(action: &str) -> Result<&str, String> {
-    if matches!(
-        action,
-        "select" | "arrow" | "rectangle" | "text" | "badge" | "undo" | "redo" | "clear"
-    ) {
-        Ok(action)
-    } else {
-        Err("Azione annotazione non valida".into())
-    }
 }
 
 pub fn compute_overlay_layout(
@@ -435,11 +441,13 @@ pub fn set_annotation_input(app: tauri::AppHandle, enabled: bool) -> Result<(), 
 }
 
 #[tauri::command]
-pub fn annotation_action(app: tauri::AppHandle, action: String) -> Result<(), String> {
+pub fn annotation_action(
+    app: tauri::AppHandle,
+    action: LiveAnnotationAction,
+) -> Result<(), String> {
     if !*OVERLAY_READY.0.lock().map_err(|e| e.to_string())? {
         return Err("Overlay in preparazione; riprovare tra un momento.".into());
     }
-    validate_annotation_action(&action)?;
     app.get_webview_window(OVERLAY)
         .ok_or("Overlay non disponibile")?
         .emit("annotation-action", action)
@@ -455,7 +463,6 @@ pub fn annotation_state_sync(
     if window.label() != OVERLAY {
         return Err("Finestra annotazioni non valida".into());
     }
-    validate_annotation_tool(&state.tool)?;
     if let Some(toolbar) = app.get_webview_window(TOOLBAR) {
         toolbar
             .emit("annotation-state", state)
@@ -572,27 +579,37 @@ mod tests {
     }
 
     #[test]
-    fn validates_live_annotation_actions_and_tools() {
-        for action in [
-            "select",
-            "arrow",
-            "rectangle",
-            "text",
-            "badge",
-            "undo",
-            "redo",
-            "clear",
+    fn deserializes_live_annotation_actions_and_tools_with_exact_wire_names() {
+        use serde::de::IntoDeserializer;
+
+        let parse_action = |raw: &str| {
+            LiveAnnotationAction::deserialize(IntoDeserializer::<serde::de::value::Error>::into_deserializer(raw))
+        };
+        let parse_tool = |raw: &str| {
+            LiveAnnotationTool::deserialize(IntoDeserializer::<serde::de::value::Error>::into_deserializer(raw))
+        };
+
+        for (raw, expected) in [
+            ("select", LiveAnnotationTool::Select),
+            ("arrow", LiveAnnotationTool::Arrow),
+            ("rectangle", LiveAnnotationTool::Rectangle),
+            ("text", LiveAnnotationTool::Text),
+            ("badge", LiveAnnotationTool::Badge),
         ] {
-            assert!(validate_annotation_action(action).is_ok(), "{action}");
+            assert_eq!(parse_tool(raw).expect(raw), expected);
+            assert_eq!(parse_action(raw).expect(raw), LiveAnnotationAction::Tool(expected));
         }
-        for invalid in ["delete", "", "crop", "mask", "unknown"] {
-            assert!(validate_annotation_action(invalid).is_err(), "{invalid}");
+        for (raw, expected) in [
+            ("undo", LiveAnnotationCommand::Undo),
+            ("redo", LiveAnnotationCommand::Redo),
+            ("clear", LiveAnnotationCommand::Clear),
+        ] {
+            assert_eq!(parse_action(raw).expect(raw), LiveAnnotationAction::Command(expected));
+            assert!(parse_tool(raw).is_err(), "{raw}");
         }
-        for tool in ["select", "arrow", "rectangle", "text", "badge"] {
-            assert!(validate_annotation_tool(tool).is_ok(), "{tool}");
-        }
-        for invalid in ["undo", "redo", "clear", "delete", "crop"] {
-            assert!(validate_annotation_tool(invalid).is_err(), "{invalid}");
+        for invalid in ["delete", "", "crop", "mask", "unknown", "Select", "UNDO"] {
+            assert!(parse_action(invalid).is_err(), "{invalid}");
+            assert!(parse_tool(invalid).is_err(), "{invalid}");
         }
     }
 }

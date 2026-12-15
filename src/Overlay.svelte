@@ -4,8 +4,6 @@
   import { listen } from '@tauri-apps/api/event';
   import type { ImageObject, ImageRect } from './projects';
   import {
-    canRedoLive,
-    canUndoLive,
     clearLiveHistory,
     commitLiveHistory,
     createLiveArrow,
@@ -20,16 +18,15 @@
     overlayViewport,
     physicalBounds,
     physicalPoint,
-    redoLiveHistory,
     resizeLiveObject,
     resolveLiveShortcut,
     sanitizeLiveSelection,
-    undoLiveHistory,
     type LiveAnnotationStateSync,
     type LiveAnnotationTool,
     type LiveHistoryState,
     type Point,
   } from './annotations';
+  import { canRedo, canUndo, redoHistory, undoHistory } from './image-editor/history';
   import {
     arrowEndpoints,
     clampPoint,
@@ -76,8 +73,6 @@
     | { mode: 'resize'; pointerId: number; objectId: string; handle: HandleId; startPhys: Point; origItem: ImageObject }
     | { mode: 'drag-arrow-endpoint'; pointerId: number; objectId: string; endpoint: ArrowEndpoint; origItem: ImageObject };
 
-  const IMPLEMENTED_TOOLS = new Set<LiveAnnotationTool>(['select', 'arrow', 'rectangle', 'text', 'badge']);
-
   let history = $state.raw<LiveHistoryState>(createLiveHistory());
   let objects = $state<ImageObject[]>([]);
   let enabled = $state(false);
@@ -114,7 +109,7 @@
     surfaceSize = physicalBounds(window.innerWidth, window.innerHeight, dpr);
   }
 
-  function cssPoint(event: PointerEvent): Point {
+  function cssPoint(event: MouseEvent): Point {
     const rect = surface?.getBoundingClientRect();
     return {
       x: event.clientX - (rect?.left ?? 0),
@@ -122,7 +117,7 @@
     };
   }
 
-  function physPoint(event: PointerEvent): Point {
+  function physPoint(event: MouseEvent): Point {
     return physicalPoint(cssPoint(event), scale);
   }
 
@@ -147,8 +142,8 @@
   async function syncState() {
     const state: LiveAnnotationStateSync = {
       tool,
-      canUndo: canUndoLive(history),
-      canRedo: canRedoLive(history),
+      canUndo: canUndo(history),
+      canRedo: canRedo(history),
       hasAnnotations: objects.length > 0,
     };
     try {
@@ -178,17 +173,27 @@
   }
 
   function performUndo() {
-    applyHistory(undoLiveHistory(history));
+    applyHistory(undoHistory(history));
   }
 
   function performRedo() {
-    applyHistory(redoLiveHistory(history));
+    applyHistory(redoHistory(history));
   }
 
-  function clearAll() {
+  function commitPendingEdits() {
+    commitInlineText();
+    commitBadgeEdit(true);
+    cancelDrag();
+  }
+
+  function cancelPendingEdits() {
     inlineText = null;
     cancelBadgeEdit();
     cancelDrag();
+  }
+
+  function clearAll() {
+    cancelPendingEdits();
     const updated = clearLiveHistory(history);
     if (updated === history) return;
     history = updated;
@@ -198,10 +203,8 @@
   }
 
   async function returnToApplication() {
-    commitInlineText();
-    commitBadgeEdit(true);
+    commitPendingEdits();
     selectionId = null;
-    cancelDrag();
     try {
       await invoke('set_annotation_input', { enabled: false });
     } catch (cause) {
@@ -363,10 +366,7 @@
   }
 
   function setActiveTool(next: LiveAnnotationTool, notify = true) {
-    if (!IMPLEMENTED_TOOLS.has(next)) return;
-    commitInlineText();
-    commitBadgeEdit(true);
-    cancelDrag();
+    commitPendingEdits();
     tool = next;
     if (next !== 'select') selectionId = null;
     if (notify) void syncState();
@@ -570,8 +570,7 @@
     if (textEditor && textEditor.contains(event.target as Node)) return;
     if ((event.target as HTMLElement | null)?.closest('.badge-editor')) return;
     updateMetrics();
-    const rect = surface.getBoundingClientRect();
-    const pt = physicalPoint({ x: event.clientX - rect.left, y: event.clientY - rect.top }, scale);
+    const pt = physPoint(event);
     const tolerance = Math.max(8 * scale, 6);
     const hit = hitTestScene(pt, objects, [], tolerance);
     if (!hit || hit.type !== 'object') return;
@@ -618,10 +617,8 @@
     if (!enabled || inlineText || editingBadge || drag) return;
 
     if (action.type === 'tool') {
-      if (IMPLEMENTED_TOOLS.has(action.tool)) {
-        event.preventDefault();
-        setActiveTool(action.tool, true);
-      }
+      event.preventDefault();
+      setActiveTool(action.tool, true);
     } else if (action.type === 'undo') {
       event.preventDefault();
       performUndo();
@@ -682,11 +679,9 @@
         listen<boolean>('annotation-input', event => {
           const next = event.payload;
           if (!next) {
-            commitInlineText();
-            commitBadgeEdit(true);
+            commitPendingEdits();
             enabled = false;
             selectionId = null;
-            cancelDrag();
           } else {
             enabled = true;
           }
@@ -696,14 +691,10 @@
           if (action === 'clear') {
             clearAll();
           } else if (action === 'undo') {
-            inlineText = null;
-            cancelBadgeEdit();
-            cancelDrag();
+            cancelPendingEdits();
             performUndo();
           } else if (action === 'redo') {
-            inlineText = null;
-            cancelBadgeEdit();
-            cancelDrag();
+            cancelPendingEdits();
             performRedo();
           } else if (isLiveAnnotationTool(action)) {
             setActiveTool(action, true);

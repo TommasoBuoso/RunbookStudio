@@ -18,14 +18,10 @@ import {
   type ViewportState,
 } from './image-editor/geometry';
 import {
-  canRedo,
-  canUndo,
   commitHistory,
   createHistory,
   duplicateSelection,
-  redoHistory,
   sanitizeSelection,
-  undoHistory,
   type HistoryState,
 } from './image-editor/history';
 import { resolveShortcut, type KeyInput } from './image-editor/shortcuts';
@@ -180,14 +176,6 @@ export function createLiveHistory(initial: readonly ImageObject[] = [], limit?: 
   return createHistory(toLiveEdit(initial), limit);
 }
 
-export function canUndoLive(history: LiveHistoryState): boolean {
-  return canUndo(history);
-}
-
-export function canRedoLive(history: LiveHistoryState): boolean {
-  return canRedo(history);
-}
-
 export function liveObjects(history: LiveHistoryState): ImageObject[] {
   return history.present.objects;
 }
@@ -201,14 +189,6 @@ export function commitLiveHistory(
 
 export function clearLiveHistory(history: LiveHistoryState): LiveHistoryState {
   return commitLiveHistory(history, []);
-}
-
-export function undoLiveHistory(history: LiveHistoryState): LiveHistoryState {
-  return undoHistory(history);
-}
-
-export function redoLiveHistory(history: LiveHistoryState): LiveHistoryState {
-  return redoHistory(history);
 }
 
 export function sanitizeLiveSelection(selectionId: string | null, objects: readonly ImageObject[]): string | null {
