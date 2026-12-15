@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
+  createLiveBadge,
   createLiveRectangle,
   isLiveAnnotationTool,
   moveLiveObject,
@@ -64,4 +65,39 @@ test('resolves ShareX live shortcuts without crop, mask, zoom, or apply and isol
   expect(resolveLiveShortcut(key('r'), 'TEXTAREA')).toBeNull();
   expect(isLiveAnnotationTool('select')).toBe(true);
   expect(isLiveAnnotationTool('crop')).toBe(false);
+});
+
+test('creates clamped live badges numbered max + 1 without renumbering on delete and ignores resize', () => {
+  const bounds = { width: 800, height: 600 };
+  const b1 = createLiveBadge('b1', { x: 2, y: 3 }, bounds, []);
+  expect(b1.kind).toBe('badge');
+  expect(b1.number).toBe(1);
+  expect(b1.x).toBe(0);
+  expect(b1.y).toBe(0);
+  expect(b1.width).toBe(b1.height);
+  expect(b1.width).toBeGreaterThanOrEqual(24);
+
+  const b2 = createLiveBadge('b2', { x: 200, y: 150 }, bounds, [b1]);
+  expect(b2.number).toBe(2);
+
+  const b3 = createLiveBadge('b3', { x: 799, y: 599 }, bounds, [b1, b2]);
+  expect(b3.number).toBe(3);
+  expect(b3.x + b3.width).toBeLessThanOrEqual(bounds.width);
+  expect(b3.y + b3.height).toBeLessThanOrEqual(bounds.height);
+
+  const withoutMiddle = [b1, b3];
+  const b4 = createLiveBadge('b4', { x: 400, y: 300 }, bounds, withoutMiddle);
+  expect(b4.number).toBe(4);
+  expect(withoutMiddle.map(item => item.number)).toEqual([1, 3]);
+
+  const afterClear = createLiveBadge('b5', { x: 100, y: 100 }, bounds, []);
+  expect(afterClear.number).toBe(1);
+
+  const moved = moveLiveObject(b2, 30, -20, bounds);
+  expect(moved.x).toBe(b2.x + 30);
+  expect(moved.y).toBe(b2.y - 20);
+  expect(moved.number).toBe(2);
+
+  const resized = resizeLiveObject(moved, 'se', 50, 50, bounds);
+  expect(resized).toEqual(moved);
 });
