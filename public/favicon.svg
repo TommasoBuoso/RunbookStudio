@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    :root { --bg: #ffffff; --fg: #000000; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #000000; --fg: #ffffff; } }
+    .bg { fill: var(--bg); }
+    .fg { fill: var(--fg); }
+    .stroke-fg { fill: none; stroke: var(--fg); }
+  </style>
+  <path class="bg" d="M6 6 H38 L50 18 V58 H6 Z" stroke="var(--fg)" stroke-width="4" stroke-linejoin="miter" />
+  <line class="stroke-fg" x1="14" y1="18" x2="34" y2="18" stroke-width="4" stroke-linecap="square" />
+  <line class="stroke-fg" x1="14" y1="26" x2="26" y2="26" stroke-width="4" stroke-linecap="square" />
+  <rect class="bg" x="22" y="34" width="36" height="18" stroke="var(--fg)" stroke-width="4" />
+  <rect class="fg" x="29" y="41" width="22" height="4" />
+</svg>

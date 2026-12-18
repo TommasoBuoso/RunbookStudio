@@ -620,3 +620,27 @@ fn validation_collects_all_blockers_with_step_and_block_location() {
         assert!(err.contains(expected), "Missing {expected} in:\n{err}");
     }
 }
+
+#[test]
+fn published_guide_emits_adaptive_svg_favicon_without_inline_header_logo() {
+    let root = TempDir::new().unwrap();
+    let project = project_copy(root.path());
+    let destination = root.path().join("published");
+    publish(&project, &destination).unwrap();
+    let html = fs::read_to_string(destination.join("index.html")).unwrap();
+    assert!(html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\">"));
+    assert!(!html.contains("brand-mark"));
+    assert_eq!(
+        fs::read(destination.join("favicon.svg")).unwrap(),
+        include_bytes!("../../../public/favicon.svg")
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(destination.join("manifest.json")).unwrap()).unwrap();
+    let files: Vec<&str> = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    assert!(files.contains(&"favicon.svg"));
+}

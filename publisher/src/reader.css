@@ -10,6 +10,12 @@ button, input { font: inherit; }
 button { padding: .6rem 1rem; cursor: pointer; color: #000; background: #fff; border: 1px solid #000; }
 body { position: relative; }
 body > h1, body > header > h1 { margin-top: 0; padding-right: 3.5rem; overflow-wrap: anywhere; }
+.brand-heading { display: flex; align-items: center; gap: .6rem; }
+.brand-mark { width: 1.15em; height: 1.15em; flex: none; --brand-bg: #fff; --brand-fg: #000; }
+.brand-mark .bg { fill: var(--brand-bg); }
+.brand-mark .fg { fill: var(--brand-fg); }
+.brand-mark .stroke-fg { fill: none; stroke: var(--brand-fg); }
+html[data-theme="dark"] .brand-mark { --brand-bg: #000; --brand-fg: #fff; }
 .theme-toggle { position: absolute; top: 1.5rem; right: 1.5rem; width: 2.75rem; height: 2.75rem; padding: 0; font-size: 1.5rem; line-height: 1; }
 :focus-visible { outline: 3px solid #a44b00; outline-offset: 3px; }
 figure { margin: 1rem 0; }

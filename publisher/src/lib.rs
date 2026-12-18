@@ -742,10 +742,11 @@ fn prepare_project(p: Project, project: &Path, catalog: bool) -> Result<(Project
     let now_secs = now_unix_secs();
     let (y, m, d) = civil_from_days((now_secs / 86_400) as i64);
     let published_date = format!("{y:04}-{m:02}-{d:02}");
-    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Pubblicata: {}</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&published_date), escape(&p.tags.join(", ")));
+    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self'; media-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\"><link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\"><link rel=\"stylesheet\" href=\"reader.css\"><title>{}</title></head><body><h1>{}</h1><p>Revisione {} · Autori: {} · Responsabile manutenzione: {} · Pubblicata: {}</p><p>Attribuzioni dichiarative. Tag: {}</p>", escape(&p.title), escape(&p.title), p.revision, escape(&p.authors.join(", ")), escape(&p.maintainer), escape(&published_date), escape(&p.tags.join(", ")));
     let url_map = catalog.then_some(&media_urls);
     html.push_str(&content_html(&p, false, url_map));
     html.push_str("<script src=\"reader.js\" defer></script></body></html>");
+    artifacts.insert("favicon.svg".into(), include_bytes!("../../public/favicon.svg").to_vec());
     artifacts.insert("reader.js".into(), include_bytes!("reader.js").to_vec());
     artifacts.insert("reader.css".into(), include_bytes!("reader.css").to_vec());
     artifacts.insert("index.html".into(), html.into_bytes());
@@ -1028,9 +1029,34 @@ fn active_guides(state: &CatalogState) -> impl Iterator<Item = (&str, &CatalogGu
         .map(|(id, guide)| (id.as_str(), guide))
 }
 
-fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a CatalogGuide)>, themed: bool) -> String {
-    let style = if themed { "<link rel=\"stylesheet\" href=\"catalog.css\">" } else { "" };
-    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\">{style}<title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogHtmlVariant {
+    LegacyUnthemed,
+    LegacyThemed,
+    Branded,
+}
+
+const CATALOG_BRAND_SVG: &str = "<svg class=\"brand-mark\" viewBox=\"0 0 64 64\" width=\"32\" height=\"32\" aria-hidden=\"true\"><path class=\"bg\" d=\"M6 6 H38 L50 18 V58 H6 Z\" stroke=\"var(--brand-fg)\" stroke-width=\"4\" stroke-linejoin=\"miter\"/><line class=\"stroke-fg\" x1=\"14\" y1=\"18\" x2=\"34\" y2=\"18\" stroke-width=\"4\" stroke-linecap=\"square\"/><line class=\"stroke-fg\" x1=\"14\" y1=\"26\" x2=\"26\" y2=\"26\" stroke-width=\"4\" stroke-linecap=\"square\"/><rect class=\"bg\" x=\"22\" y=\"34\" width=\"36\" height=\"18\" stroke=\"var(--brand-fg)\" stroke-width=\"4\"/><rect class=\"fg\" x=\"29\" y=\"41\" width=\"22\" height=\"4\"/></svg>";
+
+fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a CatalogGuide)>, variant: CatalogHtmlVariant) -> String {
+    let (csp, head_links, heading) = match variant {
+        CatalogHtmlVariant::LegacyUnthemed => (
+            "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'",
+            "",
+            "<h1>Catalogo</h1>".to_owned(),
+        ),
+        CatalogHtmlVariant::LegacyThemed => (
+            "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'",
+            "<link rel=\"stylesheet\" href=\"catalog.css\">",
+            "<h1>Catalogo</h1>".to_owned(),
+        ),
+        CatalogHtmlVariant::Branded => (
+            "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'",
+            "<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\"><link rel=\"stylesheet\" href=\"catalog.css\">",
+            format!("<h1 class=\"brand-heading\">{CATALOG_BRAND_SVG}<span>Catalogo</span></h1>"),
+        ),
+    };
+    let mut html = format!("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">{head_links}<title>Catalogo</title></head><body>{heading}<label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
     for (id, guide) in guides {
         html.push_str(&format!("<li data-title=\"{}\" data-tags=\"{}\"><a href=\"guides/{}/index.html\">{}</a></li>", escape(&guide.title), escape(&guide.tags.join(" ")), id, escape(&guide.title)));
     }
@@ -1038,23 +1064,29 @@ fn render_catalog_html<'a>(guides: impl IntoIterator<Item = (&'a str, &'a Catalo
     html
 }
 
-fn sorted_catalog_html(state: &CatalogState, themed: bool) -> String {
+fn sorted_catalog_html(state: &CatalogState, variant: CatalogHtmlVariant) -> String {
     let mut guides: Vec<_> = active_guides(state).collect();
     guides.sort_by_cached_key(|(id, guide)| guide_sort_key(&guide.title, id));
-    render_catalog_html(guides, themed)
+    render_catalog_html(guides, variant)
 }
 
 fn catalog_html(state: &CatalogState) -> String {
-    sorted_catalog_html(state, true)
+    sorted_catalog_html(state, CatalogHtmlVariant::Branded)
 }
 
-fn legacy_catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
-    actual == sorted_catalog_html(state, false).as_bytes()
-        || actual == render_catalog_html(active_guides(state), false).as_bytes()
+fn legacy_unthemed_catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
+    actual == sorted_catalog_html(state, CatalogHtmlVariant::LegacyUnthemed).as_bytes()
+        || actual == render_catalog_html(active_guides(state), CatalogHtmlVariant::LegacyUnthemed).as_bytes()
+}
+
+fn legacy_themed_catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
+    actual == sorted_catalog_html(state, CatalogHtmlVariant::LegacyThemed).as_bytes()
 }
 
 fn catalog_html_matches(actual: &[u8], state: &CatalogState) -> bool {
-    actual == catalog_html(state).as_bytes() || legacy_catalog_html_matches(actual, state)
+    actual == catalog_html(state).as_bytes()
+        || legacy_themed_catalog_html_matches(actual, state)
+        || legacy_unthemed_catalog_html_matches(actual, state)
 }
 
 fn pointer(version: &str) -> String {
@@ -1217,7 +1249,7 @@ fn parse_manifest<'a>(
     }
     match schema_version {
         1 => {
-            if names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) {
+            if names.iter().any(|name| !["index.html", "reader.css", "reader.js", "favicon.svg"].contains(name) && !valid_asset(name, ".png") && !valid_asset(name, ".mp4")) {
                 return Err("File del manifest non validi".into());
             }
             Ok(ParsedManifest { schema_version, files: names, media: Vec::new(), published_at: None })
@@ -1227,8 +1259,9 @@ fn parse_manifest<'a>(
             let Some(published_at_secs) = parse_utc_rfc3339(published_at) else {
                 return Err("Manifest non valido".into());
             };
-            if names.len() != 3
-                || names.iter().any(|name| !["index.html", "reader.css", "reader.js"].contains(name))
+            let expected_count = if names.contains(&"favicon.svg") { 4 } else { 3 };
+            if names.len() != expected_count
+                || names.iter().any(|name| !["index.html", "reader.css", "reader.js", "favicon.svg"].contains(name))
                 || names.iter().collect::<HashSet<_>>().len() != names.len()
             {
                 return Err("File del manifest non validi".into());
@@ -1293,23 +1326,28 @@ fn validate_version_artifacts(
     media_dir: &Path,
     parsed: &ParsedManifest<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let has_favicon = parsed.files.contains(&"favicon.svg");
     if parsed.schema_version == 1 {
         let media: Vec<_> = parsed
             .files
             .iter()
             .filter_map(|name| name.strip_prefix("risorse/"))
             .collect();
-        only_entries(
-            revision,
-            &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"],
-        )?;
+        let expected: &[&str] = if has_favicon {
+            &["index.html", "reader.css", "reader.js", "favicon.svg", "manifest.json", "risorse"]
+        } else {
+            &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"]
+        };
+        only_entries(revision, expected)?;
         only_entries(&revision.join("risorse"), &media)?;
         validate_current_artifacts(revision, &parsed.files)?;
     } else {
-        only_entries(
-            revision,
-            &["index.html", "reader.css", "reader.js", "manifest.json"],
-        )?;
+        let expected: &[&str] = if has_favicon {
+            &["index.html", "reader.css", "reader.js", "favicon.svg", "manifest.json"]
+        } else {
+            &["index.html", "reader.css", "reader.js", "manifest.json"]
+        };
+        only_entries(revision, expected)?;
         validate_current_artifacts(revision, &parsed.files)?;
         if !parsed.media.is_empty() {
             checked_existing(media_dir)?;
@@ -1379,8 +1417,18 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
         };
+        let has_favicon = match fs::symlink_metadata(catalog.join("favicon.svg")) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if has_favicon && !has_style {
+            return Err("Catalogo non riconosciuto".into());
+        }
         let index_html = read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?;
-        let expected_entries: &[&str] = if has_style {
+        let expected_entries: &[&str] = if has_style && has_favicon {
+            &["catalog-state.json", "catalog.css", "catalog.js", "favicon.svg", "index.html", "guides"]
+        } else if has_style {
             &["catalog-state.json", "catalog.css", "catalog.js", "index.html", "guides"]
         } else {
             &["catalog-state.json", "catalog.js", "index.html", "guides"]
@@ -1391,17 +1439,32 @@ fn validate_catalog_files(catalog: &Path, state: &CatalogState, transitioning: O
             let style = read_source(&catalog.join("catalog.css"), 1024 * 1024)?;
             let script_ok = generated_text_matches(&script, include_bytes!("catalog.js"))
                 || (migrating_assets && generated_text_matches(&script, include_bytes!("catalog.legacy.js")));
-            script_ok && generated_text_matches(&style, include_bytes!("reader.css"))
+            let style_ok = if has_favicon {
+                generated_text_matches(&style, include_bytes!("reader.css"))
+                    || (migrating_assets && generated_text_matches(&style, include_bytes!("reader.prebrand.css")))
+            } else {
+                generated_text_matches(&style, include_bytes!("reader.prebrand.css"))
+                    || generated_text_matches(&style, include_bytes!("reader.css"))
+            };
+            let favicon_ok = if has_favicon {
+                let favicon = read_source(&catalog.join("favicon.svg"), 1024 * 1024)?;
+                generated_text_matches(&favicon, include_bytes!("../../public/favicon.svg"))
+            } else {
+                true
+            };
+            script_ok && style_ok && favicon_ok
         } else {
             generated_text_matches(&script, include_bytes!("catalog.legacy.js"))
                 || (migrating_assets && generated_text_matches(&script, include_bytes!("catalog.js")))
         };
         if !assets_ok { return Err("Catalogo non riconosciuto".into()); }
         if transitioning.is_none() {
-            let html_ok = if has_style {
+            let html_ok = if has_style && has_favicon {
                 index_html == catalog_html(state).as_bytes()
+            } else if has_style {
+                legacy_themed_catalog_html_matches(&index_html, state)
             } else {
-                legacy_catalog_html_matches(&index_html, state)
+                legacy_unthemed_catalog_html_matches(&index_html, state)
             };
             if !html_ok { return Err("Stato del catalogo incoerente".into()); }
         }
@@ -1529,6 +1592,9 @@ fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublicati
         let mut style = fs::OpenOptions::new().write(true).create_new(true).open(catalog.join("catalog.css"))?;
         style.write_all(include_bytes!("reader.css"))?;
         style.sync_all()?;
+        let mut favicon = fs::OpenOptions::new().write(true).create_new(true).open(catalog.join("favicon.svg"))?;
+        favicon.write_all(include_bytes!("../../public/favicon.svg"))?;
+        favicon.sync_all()?;
     }
     if new_guide {
         fs::create_dir(&guide)?;
@@ -1612,7 +1678,7 @@ fn auto_cleanup_version(
     if now.saturating_sub(published_at) <= 86_400 {
         return Ok(());
     }
-    let allowed = ["index.html", "reader.css", "reader.js", "manifest.json"];
+    let allowed = ["index.html", "reader.css", "reader.js", "favicon.svg", "manifest.json"];
     for entry in fs::read_dir(&revision)? {
         let entry = entry?;
         if !allowed.iter().any(|name| entry.file_name() == *name) {
@@ -1785,28 +1851,85 @@ fn append_catalog_asset_migration(catalog: &Path, updates: &mut Vec<ControlUpdat
         let previous_script = read_source(&catalog.join("catalog.js"), 1024 * 1024)?;
         updates.push((catalog.join("catalog.js"), include_bytes!("catalog.js").to_vec(), Some(previous_script)));
         updates.push((catalog.join("catalog.css"), include_bytes!("reader.css").to_vec(), None));
+        updates.push((catalog.join("favicon.svg"), include_bytes!("../../public/favicon.svg").to_vec(), None));
+    } else if fs::symlink_metadata(catalog.join("favicon.svg")).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        let previous_style = read_source(&catalog.join("catalog.css"), 1024 * 1024)?;
+        updates.push((catalog.join("catalog.css"), include_bytes!("reader.css").to_vec(), Some(previous_style)));
+        updates.push((catalog.join("favicon.svg"), include_bytes!("../../public/favicon.svg").to_vec(), None));
     }
     Ok(())
 }
 
-fn catalog_control_paths(catalog: &Path, guide: &str, count: usize) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    let mut paths = vec![catalog.join("guides").join(guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
-    if count == 5 {
-        paths.push(catalog.join("catalog.js"));
-        paths.push(catalog.join("catalog.css"));
-    } else if count != 3 {
-        return Err("Operazione locale non valida".into());
-    }
-    Ok(paths)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogMigration {
+    None,
+    LegacyUnthemedToThemed,
+    PrebrandToBranded,
+    UnthemedToBranded,
 }
 
-fn catalog_asset_migration_valid(operation: &Operation) -> bool {
-    if operation.new.len() == 3 { return true; }
-    operation.new.len() == 5
-        && operation.old[3].as_deref().is_some_and(|js| generated_text_matches(js, include_bytes!("catalog.legacy.js")))
-        && operation.old[4].is_none()
-        && generated_text_matches(&operation.new[3], include_bytes!("catalog.js"))
-        && generated_text_matches(&operation.new[4], include_bytes!("reader.css"))
+fn catalog_migration(operation: &Operation) -> Option<CatalogMigration> {
+    if operation.old.len() != operation.new.len() {
+        return None;
+    }
+    match operation.new.len() {
+        3 => Some(CatalogMigration::None),
+        5 => {
+            if operation.old[3].as_deref().is_some_and(|js| generated_text_matches(js, include_bytes!("catalog.legacy.js")))
+                && operation.old[4].is_none()
+                && generated_text_matches(&operation.new[3], include_bytes!("catalog.js"))
+                && (generated_text_matches(&operation.new[4], include_bytes!("reader.prebrand.css"))
+                    || generated_text_matches(&operation.new[4], include_bytes!("reader.css")))
+            {
+                Some(CatalogMigration::LegacyUnthemedToThemed)
+            } else if operation.old[3].as_deref().is_some_and(|css| {
+                generated_text_matches(css, include_bytes!("reader.prebrand.css"))
+                    || generated_text_matches(css, include_bytes!("reader.css"))
+            }) && operation.old[4].is_none()
+                && generated_text_matches(&operation.new[3], include_bytes!("reader.css"))
+                && generated_text_matches(&operation.new[4], include_bytes!("../../public/favicon.svg"))
+            {
+                Some(CatalogMigration::PrebrandToBranded)
+            } else {
+                None
+            }
+        }
+        6 => {
+            if operation.old[3].as_deref().is_some_and(|js| generated_text_matches(js, include_bytes!("catalog.legacy.js")))
+                && operation.old[4].is_none()
+                && operation.old[5].is_none()
+                && generated_text_matches(&operation.new[3], include_bytes!("catalog.js"))
+                && generated_text_matches(&operation.new[4], include_bytes!("reader.css"))
+                && generated_text_matches(&operation.new[5], include_bytes!("../../public/favicon.svg"))
+            {
+                Some(CatalogMigration::UnthemedToBranded)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn catalog_control_paths(catalog: &Path, guide: &str, migration: CatalogMigration) -> Vec<PathBuf> {
+    let mut paths = vec![catalog.join("guides").join(guide).join("index.html"), catalog.join("index.html"), catalog.join("catalog-state.json")];
+    match migration {
+        CatalogMigration::None => {}
+        CatalogMigration::LegacyUnthemedToThemed => {
+            paths.push(catalog.join("catalog.js"));
+            paths.push(catalog.join("catalog.css"));
+        }
+        CatalogMigration::PrebrandToBranded => {
+            paths.push(catalog.join("catalog.css"));
+            paths.push(catalog.join("favicon.svg"));
+        }
+        CatalogMigration::UnthemedToBranded => {
+            paths.push(catalog.join("catalog.js"));
+            paths.push(catalog.join("catalog.css"));
+            paths.push(catalog.join("favicon.svg"));
+        }
+    }
+    paths
 }
 
 fn withdraw_catalog(catalog: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -1921,7 +2044,7 @@ fn clear_cleanup_pending(catalog: &Path) -> Result<(), Box<dyn std::error::Error
         Ok(_) => {}
     }
     checked_existing(catalog)?;
-    known_entries(catalog, &["catalog.js", "catalog.css", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
+    known_entries(catalog, &["catalog.js", "catalog.css", "favicon.svg", "guides", "index.html", "catalog-state.json", ".runbook-catalog-state.json.pending"])?;
     let mut state: CatalogState = serde_json::from_slice(&read_source(&state_path, 1024 * 1024)?)?;
     if state.schema_version != 1 || !catalog_html_matches(&read_source(&catalog.join("index.html"), 8 * 1024 * 1024)?, &state) {
         return Err("Catalogo non riconosciuto".into());
@@ -1955,17 +2078,19 @@ fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> 
     let old = before.guides.get(&operation.guide).ok_or("Guida precedente mancante")?;
     let mut expected = before.clone();
     expected.guides.get_mut(&operation.guide).unwrap().withdrawn = true;
+    let Some(migration) = catalog_migration(operation) else {
+        return Err("Operazione di ritiro locale non riconosciuta".into());
+    };
     if before.schema_version != 1 || after.schema_version != 1 || old.withdrawn || operation.version != old.current
         || !operation.artifacts.is_empty() || expected.guides != after.guides
         || before.guides.iter().any(|(id, guide)| id != &operation.guide && !guide.withdrawn && guide.references.contains(&operation.guide))
         || operation.old[0].as_deref() != Some(guide_pointer(old).as_bytes())
         || operation.old[1].as_deref().is_none_or(|html| !catalog_html_matches(html, &before))
         || operation.new[0] != guide_pointer(&expected.guides[&operation.guide]).as_bytes()
-        || !catalog_html_matches(&operation.new[1], &expected)
-        || !catalog_asset_migration_valid(operation) {
+        || !catalog_html_matches(&operation.new[1], &expected) {
         return Err("Operazione di ritiro locale non riconosciuta".into());
     }
-    let paths = catalog_control_paths(catalog, &operation.guide, operation.new.len())?;
+    let paths = catalog_control_paths(catalog, &operation.guide, migration);
     for (i, path) in paths.iter().enumerate() {
         let actual = match fs::symlink_metadata(path) {
             Ok(_) => Some(read_source(path, 8 * 1024 * 1024)?),
@@ -1977,7 +2102,7 @@ fn recover_withdrawal(catalog: &Path, journal: &Path, operation: &Operation) -> 
         }
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
-    validate_catalog_files(catalog, &before, Some(&operation.guide), operation.new.len() == 5)?;
+    validate_catalog_files(catalog, &before, Some(&operation.guide), migration != CatalogMigration::None)?;
     let updates: Vec<_> = paths.into_iter().zip(operation.new.iter().cloned()).zip(operation.old.iter().cloned()).map(|((path, new), old)| (path, new, old)).collect();
     rollback_controls(&updates, updates.len())?;
     fs::remove_file(journal)?;
@@ -1995,15 +2120,16 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
         Ok(_) => {}
     }
     let operation: Operation = serde_json::from_slice(&read_source(&journal, 1024 * 1024 * 1024)?)?;
-    if operation.catalog != catalog || !identity(&operation.guide) || !identity(&operation.version)
-        || operation.old.len() != operation.new.len()
-        || !matches!(operation.new.len(), 3 | 5) {
+    let Some(migration) = catalog_migration(&operation) else {
+        return Err("Operazione locale non valida".into());
+    };
+    if operation.catalog != catalog || !identity(&operation.guide) || !identity(&operation.version) {
         return Err("Operazione locale non valida".into());
     }
     if operation.withdrawal { return recover_withdrawal(&catalog, &journal, &operation); }
     let base = catalog.join("guides").join(&operation.guide);
     let revision = base.join("versions").join(&operation.version);
-    let valid_files = operation.artifacts.keys().all(|name| name == "index.html" || name == "reader.css" || name == "reader.js" || name == "manifest.json" || valid_asset(name, ".png") || valid_asset(name, ".mp4"));
+    let valid_files = operation.artifacts.keys().all(|name| name == "index.html" || name == "reader.css" || name == "reader.js" || name == "favicon.svg" || name == "manifest.json" || valid_asset(name, ".png") || valid_asset(name, ".mp4"));
     if !valid_files || ["index.html", "reader.css", "reader.js", "manifest.json"].iter().any(|required| !operation.artifacts.contains_key(*required)) {
         return Err("File locali non validi".into());
     }
@@ -2017,7 +2143,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if revision_number.parse::<u32>().ok().filter(|n| *n > 0).is_none() || suffix != ordinal.to_string() {
         return Err("Numero versione non valido".into());
     }
-    let controls = catalog_control_paths(&catalog, &operation.guide, operation.new.len())?;
+    let controls = catalog_control_paths(&catalog, &operation.guide, migration);
     for (i, path) in controls.iter().enumerate() {
         clear_pending(path, operation.old[i].as_deref(), &operation.new[i])?;
     }
@@ -2043,8 +2169,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             || operation.new[0] != pointer(&operation.version).as_bytes()
             || !catalog_html_matches(&operation.new[1], &state)
             || operation.old[1].as_ref().is_some_and(|html| !catalog_html_matches(html, &before))
-            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes()))
-            || !catalog_asset_migration_valid(&operation) {
+            || before.guides.get(&operation.guide).is_some_and(|old| operation.old[0].as_ref().is_none_or(|html| html != guide_pointer(old).as_bytes())) {
             return Err("Operazione parziale incoerente".into());
         }
         expected.insert(operation.guide.clone(), guide.clone());
@@ -2096,7 +2221,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
             checked_existing(&catalog)?;
             for entry in fs::read_dir(&catalog)? {
                 let entry = entry?;
-                if entry.file_name() != "catalog.js" && entry.file_name() != "catalog.css" && entry.file_name() != "guides" {
+                if entry.file_name() != "catalog.js" && entry.file_name() != "catalog.css" && entry.file_name() != "favicon.svg" && entry.file_name() != "guides" {
                     return Err("File estraneo nel nuovo catalogo".into());
                 }
                 checked_existing(&entry.path())?;
@@ -2116,6 +2241,13 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Stile catalogo non riconosciuto".into());
                 }
                 fs::remove_file(style)?;
+            }
+            let favicon = catalog.join("favicon.svg");
+            if fs::symlink_metadata(&favicon).is_ok() {
+                if !generated_text_prefix_matches(&fs::read(&favicon)?, include_bytes!("../../public/favicon.svg")) {
+                    return Err("Favicon catalogo non riconosciuta".into());
+                }
+                remove_publication_file(&favicon)?;
             }
             let guides = catalog.join("guides");
             if fs::symlink_metadata(&guides).is_ok() { fs::remove_dir(guides)?; }
@@ -2147,8 +2279,7 @@ fn recover_inner(catalog: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if state.schema_version != 1 || guide.withdrawn || guide.current != operation.version
         || !guide.versions.contains(&operation.version)
         || operation.new[0] != pointer(&operation.version).as_bytes()
-        || !catalog_html_matches(&operation.new[1], &state)
-        || !catalog_asset_migration_valid(&operation) {
+        || !catalog_html_matches(&operation.new[1], &state) {
         return Err("Operazione locale incoerente".into());
     }
     let before = if let Some(old_state) = &operation.old[2] {
@@ -2202,11 +2333,18 @@ fn validate_current_artifacts(revision: &Path, names: &[&str]) -> Result<(), Box
     let style = read_source(&revision.join("reader.css"), 1024 * 1024)?;
     let recognized_reader = [
         (include_bytes!("reader.js").as_slice(), include_bytes!("reader.css").as_slice()),
+        (include_bytes!("reader.js").as_slice(), include_bytes!("reader.prebrand.css").as_slice()),
         (include_bytes!("reader.legacy.js").as_slice(), include_bytes!("reader.legacy.css").as_slice()),
         (include_bytes!("reader.theme.js").as_slice(), include_bytes!("reader.theme.css").as_slice()),
     ].iter().any(|(js, css)| generated_text_matches(&script, js) && generated_text_matches(&style, css));
     if !html.starts_with(b"<!doctype html>") || !html.ends_with(b"</body></html>") || !recognized_reader {
         return Err("Pubblicazione corrente incompleta".into());
+    }
+    if names.contains(&"favicon.svg") {
+        let favicon = read_source(&revision.join("favicon.svg"), 1024 * 1024)?;
+        if !generated_text_matches(&favicon, include_bytes!("../../public/favicon.svg")) {
+            return Err("Pubblicazione corrente incompleta".into());
+        }
     }
     for name in names {
         if name.starts_with("risorse/") {
@@ -2274,9 +2412,9 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
         let manifest: serde_json::Value = serde_json::from_slice(&read_source(&revision.join("manifest.json"), 1024 * 1024)?)?;
         let parsed = parse_manifest(&manifest, guide_id, None)?;
         let allowed: &[&str] = if parsed.schema_version == 1 {
-            &["index.html", "reader.css", "reader.js", "manifest.json", "risorse"]
+            &["index.html", "reader.css", "reader.js", "favicon.svg", "manifest.json", "risorse"]
         } else {
-            &["index.html", "reader.css", "reader.js", "manifest.json"]
+            &["index.html", "reader.css", "reader.js", "favicon.svg", "manifest.json"]
         };
         for entry in fs::read_dir(&revision)? {
             let entry = entry?;
@@ -2291,6 +2429,15 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
                 let entry = entry?;
                 if !media.iter().any(|name| entry.file_name() == *name) { return Err("Allegato estraneo".into()); }
                 checked_existing(&entry.path())?;
+            }
+        }
+        for name in parsed.files.iter().copied().chain(std::iter::once("manifest.json")) {
+            let path = revision.join(name);
+            if fs::symlink_metadata(&path).is_ok() {
+                checked_existing(&path)?;
+                if fs::metadata(&path)?.permissions().readonly() {
+                    return Err("File protetto da scrittura nella versione".into());
+                }
             }
         }
         for name in &parsed.files {

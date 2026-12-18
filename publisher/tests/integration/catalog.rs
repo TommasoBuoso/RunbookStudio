@@ -684,6 +684,7 @@ fn legacy_id_ordered_catalog_can_be_recovered_cleaned_republished_and_migrated()
     fs::write(catalog.join("index.html"), &legacy).unwrap();
     fs::write(catalog.join("catalog.js"), include_bytes!("../../src/catalog.legacy.js")).unwrap();
     fs::remove_file(catalog.join("catalog.css")).unwrap();
+    fs::remove_file(catalog.join("favicon.svg")).unwrap();
     assert_eq!(catalog_guide_ids(&catalog), vec!["guida-a", "guida-b"]);
 
     recover_catalog(&catalog).unwrap();
@@ -764,6 +765,7 @@ fn legacy_unthemed_catalog_recovers_cleans_and_migrates_on_publish() {
             include_str!("../../src/catalog.legacy.js").replace("\r\n", "\n").replace('\n', ending),
         ).unwrap();
         fs::remove_file(catalog.join("catalog.css")).unwrap();
+        fs::remove_file(catalog.join("favicon.svg")).unwrap();
 
         recover_catalog(&catalog).unwrap();
         cleanup_previous(&catalog, "guida-a", true).unwrap();
@@ -776,4 +778,52 @@ fn legacy_unthemed_catalog_recovers_cleans_and_migrates_on_publish() {
         assert_eq!(fs::read(catalog.join("catalog.css")).unwrap(), include_bytes!("../../src/reader.css"));
         assert_eq!(fs::read(catalog.join("catalog.js")).unwrap(), include_bytes!("../../src/catalog.js"));
     }
+}
+
+#[test]
+fn published_catalog_emits_adaptive_favicon_inline_logo_and_migrates_prebrand_catalog() {
+    let root = TempDir::new().unwrap();
+    let catalog = root.path().join("catalogo");
+    let a = project(root.path(), "guida-a", "Alfa");
+    publish_to_catalog(&a, &catalog).unwrap();
+
+    let html = fs::read_to_string(catalog.join("index.html")).unwrap();
+    assert!(html.contains("img-src 'self'"));
+    assert!(html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\">"));
+    assert!(html.contains("class=\"brand-mark\""));
+    assert!(html.contains("aria-hidden=\"true\""));
+    assert!(html.contains("M6 6 H38 L50 18 V58 H6 Z"));
+    assert_eq!(
+        fs::read(catalog.join("favicon.svg")).unwrap(),
+        include_bytes!("../../../public/favicon.svg")
+    );
+
+    fs::write(catalog.join("favicon.svg"), b"<svg>tampered</svg>").unwrap();
+    let tampered = snapshot(&catalog);
+    assert!(publish_to_catalog(&a, &catalog).is_err());
+    assert_eq!(snapshot(&catalog), tampered);
+
+    let prebrand_html = "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><link rel=\"stylesheet\" href=\"catalog.css\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\"><li data-title=\"Alfa\" data-tags=\"assistenza offline\"><a href=\"guides/guida-a/index.html\">Alfa</a></li></ul><script src=\"catalog.js\" defer></script></body></html>";
+    let current_a = current_guide(&catalog, "guida-a");
+    fs::write(current_a.with_file_name("reader.css"), include_bytes!("../../src/reader.prebrand.css")).unwrap();
+    fs::write(catalog.join("index.html"), prebrand_html).unwrap();
+    fs::remove_file(catalog.join("favicon.svg")).unwrap();
+    fs::write(catalog.join("catalog.css"), include_bytes!("../../src/reader.prebrand.css")).unwrap();
+
+    recover_catalog(&catalog).unwrap();
+    cleanup_previous(&catalog, "guida-a", true).unwrap();
+    let b = project(root.path(), "guida-b", "Beta");
+    publish_to_catalog(&b, &catalog).unwrap();
+
+    let migrated = fs::read_to_string(catalog.join("index.html")).unwrap();
+    assert!(migrated.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\">"));
+    assert!(migrated.contains("class=\"brand-mark\""));
+    assert_eq!(
+        fs::read(catalog.join("catalog.css")).unwrap(),
+        include_bytes!("../../src/reader.css")
+    );
+    assert_eq!(
+        fs::read(catalog.join("favicon.svg")).unwrap(),
+        include_bytes!("../../../public/favicon.svg")
+    );
 }

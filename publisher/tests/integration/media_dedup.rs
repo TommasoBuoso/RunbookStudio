@@ -73,7 +73,7 @@ fn publish_to_catalog_creates_per_guide_media_pool_manifest_v2_and_relative_html
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
-    assert_eq!(files, vec!["index.html", "reader.css", "reader.js"]);
+    assert_eq!(files, vec!["favicon.svg", "index.html", "reader.css", "reader.js"]);
 
     let media: Vec<&str> = manifest["media"]
         .as_array()

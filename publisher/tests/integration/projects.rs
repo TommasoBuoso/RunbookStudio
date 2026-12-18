@@ -1622,6 +1622,7 @@ fn withdrawing_from_legacy_id_ordered_catalog_migrates_index_to_title_order() {
     fs::write(catalog.join("index.html"), &legacy).unwrap();
     fs::write(catalog.join("catalog.js"), include_bytes!("../../src/catalog.legacy.js")).unwrap();
     fs::remove_file(catalog.join("catalog.css")).unwrap();
+    fs::remove_file(catalog.join("favicon.svg")).unwrap();
 
     let status = guides[2].withdraw(true).unwrap();
     assert_eq!(status.withdrawn, Some(true));
@@ -1655,6 +1656,7 @@ fn withdrawing_from_legacy_unthemed_catalog_migrates_theme_assets() {
     fs::write(catalog.join("index.html"), &legacy).unwrap();
     fs::write(catalog.join("catalog.js"), include_bytes!("../../src/catalog.legacy.js")).unwrap();
     fs::remove_file(catalog.join("catalog.css")).unwrap();
+    fs::remove_file(catalog.join("favicon.svg")).unwrap();
 
     let status = guides[1].withdraw(true).unwrap();
     assert_eq!(status.withdrawn, Some(true));
@@ -1662,4 +1664,38 @@ fn withdrawing_from_legacy_unthemed_catalog_migrates_theme_assets() {
     assert!(html.contains("<link rel=\"stylesheet\" href=\"catalog.css\">"));
     assert_eq!(fs::read(catalog.join("catalog.css")).unwrap(), include_bytes!("../../src/reader.css"));
     assert_eq!(fs::read(catalog.join("catalog.js")).unwrap(), include_bytes!("../../src/catalog.js"));
+    assert_eq!(fs::read(catalog.join("favicon.svg")).unwrap(), include_bytes!("../../../public/favicon.svg"));
+}
+
+#[test]
+fn withdrawing_from_prebrand_themed_catalog_migrates_brand_assets() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::open(root.path()).unwrap();
+    let mut guides: Vec<_> = ["Alfa", "Omega"]
+        .into_iter()
+        .map(|title| publish_titled_guide(&archive, title))
+        .collect();
+
+    let catalog = root.path().join("pubblicato/catalogo");
+    let state: Value =
+        serde_json::from_slice(&fs::read(catalog.join("catalog-state.json")).unwrap()).unwrap();
+    let mut prebrand = String::from("<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; connect-src 'none'\"><link rel=\"stylesheet\" href=\"catalog.css\"><title>Catalogo</title></head><body><h1>Catalogo</h1><label>Cerca per titolo o tag <input type=\"search\" id=\"search\"></label><ul id=\"guides\">");
+    for (id, guide) in state["guides"].as_object().unwrap() {
+        let title = guide["title"].as_str().unwrap();
+        prebrand.push_str(&format!(
+            "<li data-title=\"{title}\" data-tags=\"assistenza\"><a href=\"guides/{id}/index.html\">{title}</a></li>"
+        ));
+    }
+    prebrand.push_str("</ul><script src=\"catalog.js\" defer></script></body></html>");
+    fs::write(catalog.join("index.html"), &prebrand).unwrap();
+    fs::write(catalog.join("catalog.css"), include_bytes!("../../src/reader.prebrand.css")).unwrap();
+    fs::remove_file(catalog.join("favicon.svg")).unwrap();
+
+    let status = guides[1].withdraw(true).unwrap();
+    assert_eq!(status.withdrawn, Some(true));
+    let html = fs::read_to_string(catalog.join("index.html")).unwrap();
+    assert!(html.contains("<link rel=\"icon\" type=\"image/svg+xml\" href=\"favicon.svg\">"));
+    assert!(html.contains("class=\"brand-mark\""));
+    assert_eq!(fs::read(catalog.join("catalog.css")).unwrap(), include_bytes!("../../src/reader.css"));
+    assert_eq!(fs::read(catalog.join("favicon.svg")).unwrap(), include_bytes!("../../../public/favicon.svg"));
 }

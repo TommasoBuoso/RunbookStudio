@@ -4485,3 +4485,48 @@ test('sticky table tools stop at the table bottom and auto-scroll an occluded ac
   const toolsBoxAtBottom = (await tools.boundingBox())!;
   expect(toolsBoxAtBottom.y + toolsBoxAtBottom.height).toBeLessThanOrEqual(tableBoxAtBottom.y + tableBoxAtBottom.height + 1);
 });
+
+test('editor and published catalog display adaptive P1 logo and favicon in light and dark modes', async ({ page, context }) => {
+  const favicon = page.locator('head link[rel="icon"]');
+  await expect(favicon).toHaveAttribute('type', 'image/svg+xml');
+  await expect(favicon).toHaveAttribute('href', '/favicon.svg');
+
+  const heading = page.getByRole('heading', { name: 'RunbookStudio', exact: true });
+  await expect(heading).toBeVisible();
+  const mark = heading.locator('svg.brand-mark');
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveAttribute('aria-hidden', 'true');
+  await expect(mark.locator('path.bg')).toHaveCSS('fill', 'rgb(255, 255, 255)');
+  await expect(mark.locator('rect.fg')).toHaveCSS('fill', 'rgb(0, 0, 0)');
+
+  const toggle = page.getByRole('button', { name: 'Modalità scura', exact: true });
+  await toggle.click();
+  await expect(mark.locator('path.bg')).toHaveCSS('fill', 'rgb(0, 0, 0)');
+  await expect(mark.locator('rect.fg')).toHaveCSS('fill', 'rgb(255, 255, 255)');
+
+  const stdout = await runPublisherExample('publish_sample');
+  const catalog = stdout.trim();
+  const temporary = dirname(dirname(catalog));
+  try {
+    await context.setOffline(true);
+    await page.goto(pathToFileURL(catalog).href);
+    await expect(page.locator('head link[rel="icon"]')).toHaveAttribute('href', 'favicon.svg');
+    const catalogHeading = page.getByRole('heading', { name: 'Catalogo', exact: true });
+    await expect(catalogHeading).toBeVisible();
+    const catalogMark = catalogHeading.locator('svg.brand-mark');
+    await expect(catalogMark).toBeVisible();
+    await expect(catalogMark).toHaveAttribute('aria-hidden', 'true');
+    await expect(catalogMark.locator('path.bg')).toHaveCSS('fill', 'rgb(255, 255, 255)');
+    await expect(catalogMark.locator('rect.fg')).toHaveCSS('fill', 'rgb(0, 0, 0)');
+
+    await page.getByRole('button', { name: 'Modalità scura', exact: true }).click();
+    await expect(catalogMark.locator('path.bg')).toHaveCSS('fill', 'rgb(0, 0, 0)');
+    await expect(catalogMark.locator('rect.fg')).toHaveCSS('fill', 'rgb(255, 255, 255)');
+
+    await page.locator('#guides a').first().click();
+    await expect(page.locator('head link[rel="icon"]')).toHaveAttribute('href', 'favicon.svg');
+    await expect(page.locator('svg.brand-mark')).toHaveCount(0);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
