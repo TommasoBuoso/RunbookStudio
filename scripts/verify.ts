@@ -1,3 +1,12 @@
+import { resolve } from 'node:path';
+import {
+  computeStepFingerprint,
+  hashWorkspaceFiles,
+  readVerifyCache,
+  requiredOutputsExist,
+  writeVerifyCache,
+  type VerifyCacheData,
+} from './verify-cache';
 import {
   buildVerifyPlan,
   mergeChangedFileSources,
@@ -13,6 +22,7 @@ interface StepResult {
   durationMs: number;
   stdout: string;
   stderr: string;
+  cached?: boolean;
 }
 
 interface GitOutput {
@@ -72,6 +82,20 @@ function parseMode(argv: string[]): VerifyMode {
   return argv.includes('--changed') ? 'changed' : 'full';
 }
 
+function isCacheEnabled(argv: string[]): boolean {
+  if (argv.includes('--no-cache')) return false;
+  if (process.env.VERIFY_NO_CACHE === '1' || process.env.VERIFY_NO_CACHE === 'true') return false;
+  return true;
+}
+
+async function listWorkspaceFiles(): Promise<string[]> {
+  const result = await runGit(['ls-files', '--cached', '--others', '--exclude-standard']);
+  if (result.exitCode !== 0) return [];
+  return splitLines(result.stdout)
+    .map((item) => item.replaceAll('\\', '/'))
+    .sort();
+}
+
 function formatDuration(durationMs: number): string {
   return `${(durationMs / 1000).toFixed(2)}s`;
 }
@@ -126,6 +150,8 @@ function printSummary(plan: VerifyPlan, results: Map<VerifyStepId, StepResult>, 
     const label = step.id.padEnd(maxLabel);
     if (!result) {
       console.log(`  SKIP  ${label}  -`);
+    } else if (result.cached) {
+      console.log(`  CACHE ${label}  ${formatDuration(result.durationMs)}`);
     } else if (result.exitCode === 0) {
       console.log(`  PASS  ${label}  ${formatDuration(result.durationMs)}`);
     } else {
@@ -135,8 +161,20 @@ function printSummary(plan: VerifyPlan, results: Map<VerifyStepId, StepResult>, 
   console.log(`Total: ${formatDuration(totalMs)}`);
 }
 
-async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
+async function executeVerifyPlan(plan: VerifyPlan, useCache: boolean): Promise<number> {
   const totalStart = performance.now();
+  const rootDir = process.cwd();
+  const cachePath = resolve(rootDir, 'node_modules', '.cache', 'runbook-verify-cache.json');
+  const cache: VerifyCacheData = useCache ? readVerifyCache(cachePath) : {};
+  const fingerprints = new Map<VerifyStepId, string>();
+  if (useCache && plan.steps.length > 0) {
+    const workspaceFiles = await listWorkspaceFiles();
+    const fileHashes = hashWorkspaceFiles(rootDir, workspaceFiles);
+    for (const step of plan.steps) {
+      fingerprints.set(step.id, computeStepFingerprint(step, workspaceFiles, fileHashes, process.env));
+    }
+  }
+  let cacheDirty = false;
   const pending = new Map<VerifyStepId, VerifyStep>(plan.steps.map((step) => [step.id, step]));
   const completed = new Set<VerifyStepId>();
   const results = new Map<VerifyStepId, StepResult>();
@@ -145,11 +183,23 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
 
   const scheduleReady = (): void => {
     if (failed.length > 0) return;
-    for (const [id, step] of pending) {
-      if (step.dependsOn.every((dep) => completed.has(dep))) {
-        pending.delete(id);
-        console.log(`[verify] start ${step.id}`);
-        running.set(id, runStep(step));
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const [id, step] of pending) {
+        if (step.dependsOn.every((dep) => completed.has(dep))) {
+          pending.delete(id);
+          const fp = fingerprints.get(id);
+          if (useCache && fp && cache[id] === fp && requiredOutputsExist(id, rootDir, process.env)) {
+            completed.add(id);
+            results.set(id, { step, exitCode: 0, durationMs: 0, stdout: '', stderr: '', cached: true });
+            console.log(`[verify] cache ${step.id} (0.00s)`);
+            progressed = true;
+            continue;
+          }
+          console.log(`[verify] start ${step.id}`);
+          running.set(id, runStep(step));
+        }
       }
     }
   };
@@ -157,7 +207,7 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
   if (plan.fallbackReason) {
     console.log(`[verify] fallback to full: ${plan.fallbackReason}`);
   }
-  console.log(`[verify] mode: ${plan.mode} (${plan.steps.length} steps)`);
+  console.log(`[verify] mode: ${plan.mode} (${plan.steps.length} steps${useCache ? '' : ', no-cache'})`);
   if (plan.steps.length === 0) {
     console.log('[verify] no impacted verification steps');
     printSummary(plan, results, performance.now() - totalStart);
@@ -172,6 +222,11 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
 
     if (finished.exitCode === 0) {
       completed.add(finished.step.id);
+      const fp = fingerprints.get(finished.step.id);
+      if (useCache && fp) {
+        cache[finished.step.id] = fp;
+        cacheDirty = true;
+      }
       console.log(`[verify] pass  ${finished.step.id} (${formatDuration(finished.durationMs)})`);
       scheduleReady();
     } else {
@@ -180,6 +235,10 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
         `[verify] fail  ${finished.step.id} (${formatDuration(finished.durationMs)}, exit ${finished.exitCode})`
       );
     }
+  }
+
+  if (cacheDirty) {
+    writeVerifyCache(cachePath, cache);
   }
 
   const totalMs = performance.now() - totalStart;
@@ -205,7 +264,9 @@ async function executeVerifyPlan(plan: VerifyPlan): Promise<number> {
   return 0;
 }
 
-const requestedMode = parseMode(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const requestedMode = parseMode(argv);
+const useCache = isCacheEnabled(argv);
 const plan =
   requestedMode === 'changed'
     ? await (async () => {
@@ -218,5 +279,5 @@ const plan =
       })()
     : buildVerifyPlan({ mode: 'full' });
 
-const exitCode = await executeVerifyPlan(plan);
+const exitCode = await executeVerifyPlan(plan, useCache);
 process.exit(exitCode);

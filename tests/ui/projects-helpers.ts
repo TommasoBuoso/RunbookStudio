@@ -180,6 +180,7 @@ export async function setupProjectsMock(page: Page) {
   await page.exposeFunction('__nativeCanClose', () => !nativeDirty);
   await page.addInitScript(() => {
     (globalThis as any).isTauri = true;
+    (globalThis as any).__TEST_AUTOSAVE_MS__ = 30;
     const stored = JSON.parse(sessionStorage.getItem('mock-projects') || '{"projects":[],"opened":"","recovery":null}');
     const projects = new Map<string, any>(stored.projects);
     let opened = stored.opened;
@@ -564,7 +565,7 @@ export async function setupProjectsMock(page: Page) {
         if (command === 'test_save_held') { return Boolean(releaseSave); }
         if (command === 'test_release_save') { holdSave = false; const release = releaseSave; releaseSave = null; release?.(); return; }
         if (command === 'save_project') {
-          await new Promise(resolve => setTimeout(resolve, 150));
+          await new Promise(resolve => setTimeout(resolve, 100));
           if (holdSave) await new Promise<void>(resolve => releaseSave = resolve);
           if (conflict) { recovery = structuredClone(args.project); persist(); throw new Error('Conflitto: nessuna sovrascrittura'); }
           if (fail) { recovery = structuredClone(args.project); persist(); throw new Error('Disco non scrivibile'); }

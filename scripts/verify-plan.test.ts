@@ -15,8 +15,8 @@ test('full verify plan includes all verification steps', () => {
     'lint:comments',
     'test:unit',
     'build',
-    'lint:rust',
     'build:examples',
+    'lint:rust',
     'test:rust',
     'test:ui',
   ]);
@@ -29,12 +29,12 @@ test('cargo steps are strictly serialized while frontend runs in parallel', () =
   const buildExamples = stepById(plan.steps, 'build:examples');
   const testRust = stepById(plan.steps, 'test:rust');
 
-  expect(lintRust.lane).toBe('cargo');
-  expect(lintRust.dependsOn).toEqual([]);
   expect(buildExamples.lane).toBe('cargo');
-  expect(buildExamples.dependsOn).toEqual(['lint:rust']);
+  expect(buildExamples.dependsOn).toEqual([]);
+  expect(lintRust.lane).toBe('cargo');
+  expect(lintRust.dependsOn).toEqual(['build:examples']);
   expect(testRust.lane).toBe('cargo');
-  expect(testRust.dependsOn).toEqual(['build:examples']);
+  expect(testRust.dependsOn).toEqual(['lint:rust']);
 
   const frontendSteps = plan.steps.filter((step) => step.lane === 'frontend');
   expect(frontendSteps.map((step) => step.id)).toEqual(['lint:comments', 'test:unit', 'build']);
@@ -43,13 +43,13 @@ test('cargo steps are strictly serialized while frontend runs in parallel', () =
   }
 });
 
-test('playwright UI suite waits for cargo test so Playwright timeouts never compete with cargo for CPU', () => {
+test('playwright UI suite runs as soon as build and publisher examples are ready', () => {
   const plan = buildVerifyPlan();
 
   const testUi = stepById(plan.steps, 'test:ui');
   const testRust = stepById(plan.steps, 'test:rust');
 
-  expect(testUi.dependsOn).toEqual(['build', 'build:examples', 'test:rust']);
+  expect(testUi.dependsOn).toEqual(['build', 'build:examples']);
   expect(testUi.command).toContain('--reporter=dot');
   expect(testRust.dependsOn).not.toContain('test:ui');
 });

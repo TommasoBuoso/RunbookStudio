@@ -1,12 +1,16 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["bun"]
+    "types": ["bun"],
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.test.tsbuildinfo"
   },
   "include": [
     "src/**/*.test.ts",
     "scripts/verify.ts",
     "scripts/verify-plan.ts",
+    "scripts/verify-cache.ts",
+    "scripts/verify-cache.test.ts",
     "scripts/verify-plan.test.ts",
     "scripts/third-party-notices.ts",
     "scripts/third-party-notices.test.ts",

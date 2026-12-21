@@ -658,7 +658,7 @@
     catch { error = 'Cache frontend non disponibile: attendere il salvataggio prima del reload'; }
     protectClose(true);
     clearTimeout(timer);
-    timer = setTimeout(save, 400);
+    timer = setTimeout(save, Number((globalThis as { __TEST_AUTOSAVE_MS__?: number }).__TEST_AUTOSAVE_MS__) || 400);
   }
 
   function history(redo: boolean) {
@@ -1288,7 +1288,7 @@
       } finally {
         saving = false;
         savePromise = null;
-        if (dirty && !error) timer = setTimeout(save, 400);
+        if (dirty && !error) timer = setTimeout(save, Number((globalThis as { __TEST_AUTOSAVE_MS__?: number }).__TEST_AUTOSAVE_MS__) || 400);
       }
     })();
     savePromise = run;

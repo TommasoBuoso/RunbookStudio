@@ -1007,48 +1007,58 @@ fn withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_
         }
         panic!("withdrawal should have been interrupted");
     }
-    for (variable, boundary) in [
-        ("RUNBOOK_PUBLISHER_TEST_FAIL", "controls"),
-        ("RUNBOOK_PUBLISHER_TEST_FAIL", "complete-controls"),
-        ("RUNBOOK_PUBLISHER_TEST_ABORT", "controls"),
-        ("RUNBOOK_PUBLISHER_TEST_ABORT", "complete-controls"),
-        ("RUNBOOK_PUBLISHER_TEST_ABORT", "pending"),
-    ] {
-        let root = tempfile::tempdir().unwrap();
-        let archive = Archive::open(root.path()).unwrap();
-        legacy(root.path(), "sample");
-        let mut opened = archive.open_project("offline-sample").unwrap();
-        opened.publish().unwrap();
-        opened.publish().unwrap();
-        let before = tree(root.path());
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "projects::withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_on_reopen", "--nocapture"])
-            .env("RUNBOOK_WITHDRAWAL_CHILD", root.path()).env(variable, boundary).output().unwrap();
-        assert_eq!(
-            child.status.success(),
-            variable.ends_with("FAIL"),
-            "{}",
-            String::from_utf8_lossy(&child.stderr)
-        );
-        if variable.ends_with("ABORT") && boundary == "controls" {
-            let index = root.path().join("pubblicato/catalogo/index.html");
-            let old = fs::read(&index).unwrap();
-            fs::write(&index, b"external control edit").unwrap();
-            let tampered = tree(root.path());
-            assert!(Archive::open(root.path()).is_err());
-            assert_eq!(tree(root.path()), tampered);
-            fs::write(index, old).unwrap();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = [
+            ("RUNBOOK_PUBLISHER_TEST_FAIL", "controls"),
+            ("RUNBOOK_PUBLISHER_TEST_FAIL", "complete-controls"),
+            ("RUNBOOK_PUBLISHER_TEST_ABORT", "controls"),
+            ("RUNBOOK_PUBLISHER_TEST_ABORT", "complete-controls"),
+            ("RUNBOOK_PUBLISHER_TEST_ABORT", "pending"),
+        ]
+        .into_iter()
+        .map(|(variable, boundary)| {
+            scope.spawn(move || {
+                let root = tempfile::tempdir().unwrap();
+                let archive = Archive::open(root.path()).unwrap();
+                legacy(root.path(), "sample");
+                let mut opened = archive.open_project("offline-sample").unwrap();
+                opened.publish().unwrap();
+                opened.publish().unwrap();
+                let before = tree(root.path());
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "projects::withdrawal_errors_and_interruptions_recover_the_previous_operational_catalog_on_reopen", "--nocapture"])
+                    .env("RUNBOOK_WITHDRAWAL_CHILD", root.path()).env(variable, boundary).output().unwrap();
+                assert_eq!(
+                    child.status.success(),
+                    variable.ends_with("FAIL"),
+                    "{}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+                if variable.ends_with("ABORT") && boundary == "controls" {
+                    let index = root.path().join("pubblicato/catalogo/index.html");
+                    let old = fs::read(&index).unwrap();
+                    fs::write(&index, b"external control edit").unwrap();
+                    let tampered = tree(root.path());
+                    assert!(Archive::open(root.path()).is_err());
+                    assert_eq!(tree(root.path()), tampered);
+                    fs::write(index, old).unwrap();
+                }
+                let reopened = Archive::open(root.path()).unwrap();
+                assert_eq!(tree(root.path()), before, "{variable} {boundary}");
+                let mut restored = reopened.open_project("offline-sample").unwrap();
+                assert_eq!(
+                    restored.publication_status().unwrap().withdrawn,
+                    Some(false)
+                );
+                restored.withdraw(true).unwrap();
+                assert!(restored.publish().unwrap().published);
+            })
+        })
+        .collect();
+        for handle in handles {
+            handle.join().unwrap();
         }
-        let reopened = Archive::open(root.path()).unwrap();
-        assert_eq!(tree(root.path()), before, "{variable} {boundary}");
-        let mut restored = reopened.open_project("offline-sample").unwrap();
-        assert_eq!(
-            restored.publication_status().unwrap().withdrawn,
-            Some(false)
-        );
-        restored.withdraw(true).unwrap();
-        assert!(restored.publish().unwrap().published);
-    }
+    });
 }
 
 #[test]
@@ -1146,40 +1156,50 @@ fn interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery() {
             .unwrap();
         panic!("republication should have been interrupted");
     }
-    for boundary in ["copy", "controls", "pending"] {
-        let root = tempfile::tempdir().unwrap();
-        let archive = Archive::open(root.path()).unwrap();
-        let source = legacy(root.path(), "sample");
-        let mut opened = archive.open_project("offline-sample").unwrap();
-        opened.publish().unwrap();
-        opened.withdraw(true).unwrap();
-        let json = fs::read(source.join("progetto.json")).unwrap();
-        let first = root
-            .path()
-            .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
-        let retained = tree(&first);
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "projects::interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery",
-                "--nocapture",
-            ])
-            .env("RUNBOOK_REPUBLISH_WITHDRAWN_CHILD", root.path())
-            .env("RUNBOOK_PUBLISHER_TEST_ABORT", boundary)
-            .output()
-            .unwrap();
-        assert!(!child.status.success());
-        let reopened = Archive::open(root.path()).unwrap();
-        assert_eq!(tree(&first), retained);
-        assert_eq!(fs::read(source.join("progetto.json")).unwrap(), json);
-        let mut project = reopened.open_project("offline-sample").unwrap();
-        assert_eq!(
-            project.publication_status().unwrap().withdrawn,
-            Some(boundary == "copy")
-        );
-        assert!(project.publish().unwrap().published);
-        assert_eq!(project.publication_status().unwrap().withdrawn, Some(false));
-    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ["copy", "controls", "pending"]
+            .into_iter()
+            .map(|boundary| {
+                scope.spawn(move || {
+                    let root = tempfile::tempdir().unwrap();
+                    let archive = Archive::open(root.path()).unwrap();
+                    let source = legacy(root.path(), "sample");
+                    let mut opened = archive.open_project("offline-sample").unwrap();
+                    opened.publish().unwrap();
+                    opened.withdraw(true).unwrap();
+                    let json = fs::read(source.join("progetto.json")).unwrap();
+                    let first = root
+                        .path()
+                        .join("pubblicato/catalogo/guides/offline-sample/versions/r1-v1");
+                    let retained = tree(&first);
+                    let child = std::process::Command::new(std::env::current_exe().unwrap())
+                        .args([
+                            "--exact",
+                            "projects::interrupted_republication_of_a_withdrawn_guide_reuses_existing_recovery",
+                            "--nocapture",
+                        ])
+                        .env("RUNBOOK_REPUBLISH_WITHDRAWN_CHILD", root.path())
+                        .env("RUNBOOK_PUBLISHER_TEST_ABORT", boundary)
+                        .output()
+                        .unwrap();
+                    assert!(!child.status.success());
+                    let reopened = Archive::open(root.path()).unwrap();
+                    assert_eq!(tree(&first), retained);
+                    assert_eq!(fs::read(source.join("progetto.json")).unwrap(), json);
+                    let mut project = reopened.open_project("offline-sample").unwrap();
+                    assert_eq!(
+                        project.publication_status().unwrap().withdrawn,
+                        Some(boundary == "copy")
+                    );
+                    assert!(project.publish().unwrap().published);
+                    assert_eq!(project.publication_status().unwrap().withdrawn, Some(false));
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
 }
 
 #[test]

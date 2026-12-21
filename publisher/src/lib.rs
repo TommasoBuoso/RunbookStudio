@@ -946,7 +946,7 @@ fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>, has
             && destination.components().any(|part| part.as_os_str() == "versions") {
             file.write_all(&bytes[..bytes.len() / 2])?;
             file.sync_all()?;
-            std::process::abort();
+            std::process::exit(134);
         }
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -961,7 +961,7 @@ fn copy_artifacts(destination: &Path, artifacts: &BTreeMap<String, Vec<u8>>, has
         #[cfg(debug_assertions)]
         if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("copy"))
             && destination.components().any(|part| part.as_os_str() == "versions") {
-            std::process::abort();
+            std::process::exit(134);
         }
     }
     Ok(())
@@ -1585,7 +1585,7 @@ fn publish_catalog_state(catalog: &Path, p: Project, prepared: PreparedPublicati
         if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("script")) {
             script.write_all(&include_bytes!("catalog.js")[..include_bytes!("catalog.js").len() / 2])?;
             script.sync_all()?;
-            std::process::abort();
+            std::process::exit(134);
         }
         script.write_all(include_bytes!("catalog.js"))?;
         script.sync_all()?;
@@ -1830,7 +1830,7 @@ fn apply_controls(updates: &[ControlUpdate], applied: &mut usize) -> Result<(), 
             || (*applied == updates.len() && std::env::var_os("RUNBOOK_PUBLISHER_TEST_FAIL").as_deref() == Some(std::ffi::OsStr::new("complete-controls"))) { return Err("Errore operativo simulato".into()); }
         #[cfg(debug_assertions)]
         if (*applied == 1 && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("controls")))
-            || (*applied == updates.len() && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("complete-controls"))) { std::process::abort(); }
+            || (*applied == updates.len() && std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("complete-controls"))) { std::process::exit(134); }
     }
     Ok(())
 }
@@ -2447,7 +2447,7 @@ fn cleanup_inner(catalog: &Path, guide_id: &str, confirmed: bool) -> Result<(), 
                 remove_publication_file(&path)?;
                 #[cfg(debug_assertions)]
                 if std::env::var_os("RUNBOOK_PUBLISHER_TEST_ABORT").as_deref() == Some(std::ffi::OsStr::new("cleanup")) {
-                    std::process::abort();
+                    std::process::exit(134);
                 }
             }
         }
@@ -2588,7 +2588,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Err
             && path.file_name() == Some(std::ffi::OsStr::new("catalog-state.json"))) {
             file.write_all(&bytes[..bytes.len() / 2])?;
             file.sync_all()?;
-            std::process::abort();
+            std::process::exit(134);
         }
         file.write_all(bytes)?;
         file.sync_all()?;

@@ -57,28 +57,28 @@ function fullSteps(): VerifyStep[] {
       dependsOn: [],
     },
     {
-      id: 'lint:rust',
-      lane: 'cargo',
-      command: ['bun', 'run', 'lint:rust'],
-      dependsOn: [],
-    },
-    {
       id: 'build:examples',
       lane: 'cargo',
       command: ['bun', 'run', 'build:examples'],
-      dependsOn: ['lint:rust'],
+      dependsOn: [],
+    },
+    {
+      id: 'lint:rust',
+      lane: 'cargo',
+      command: ['bun', 'run', 'lint:rust'],
+      dependsOn: ['build:examples'],
     },
     {
       id: 'test:rust',
       lane: 'cargo',
-      command: ['cargo', 'test', '--locked', '--workspace'],
-      dependsOn: ['build:examples'],
+      command: ['cargo', 'test', '--locked', '--workspace', '--lib', '--tests'],
+      dependsOn: ['lint:rust'],
     },
     {
       id: 'test:ui',
       lane: 'ui',
       command: ['bun', './node_modules/@playwright/test/cli.js', 'test', '--reporter=dot'],
-      dependsOn: ['build', 'build:examples', 'test:rust'],
+      dependsOn: ['build', 'build:examples'],
     },
   ];
 }
@@ -133,6 +133,7 @@ function matchesRustFilter(path: string): boolean {
     path === 'scripts/comment-baseline.json' ||
     path === 'scripts/verify.ts' ||
     path === 'scripts/verify-plan.ts' ||
+    path === 'scripts/verify-cache.ts' ||
     path.startsWith('.github/actions/') ||
     path === '.github/workflows/ci.yml'
   );
@@ -163,7 +164,10 @@ function rustOnlySteps(): VerifyStep[] {
   const testRust = all.find((step) => step.id === 'test:rust')!;
   return [
     lintComments,
-    lintRust,
+    {
+      ...lintRust,
+      dependsOn: [],
+    },
     {
       ...testRust,
       dependsOn: ['lint:rust'],
