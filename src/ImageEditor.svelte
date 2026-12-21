@@ -1140,8 +1140,8 @@
     max-width: none;
     max-height: none;
     padding: 0;
-    border: 1px solid var(--border, #3a3f4b);
-    border-radius: 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
     overflow: hidden;
     background: var(--surface, #1d2026);
     color: var(--text, #f1f3f5);
@@ -1161,9 +1161,9 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.35rem;
-    padding: 0.45rem 0.65rem;
-    border-bottom: 1px solid rgba(128, 136, 152, 0.3);
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-bottom: 1px solid var(--border);
     background: var(--surface, #f5f6f8);
     flex: 0 0 auto;
   }
@@ -1171,15 +1171,11 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem;
+    gap: var(--space-1);
   }
   .editor-toolbar button {
-    padding: 0.28rem 0.52rem;
-    border-radius: 6px;
-    border: 1px solid rgba(128, 136, 152, 0.45);
-    cursor: pointer;
-    font: inherit;
-    font-size: 0.84rem;
+    padding: var(--control-compact-pad);
+    font-size: var(--control-compact-size);
     white-space: nowrap;
   }
   .editor-toolbar button[aria-pressed='true'] {
@@ -1356,7 +1352,7 @@
   }
   .badge-editor-error {
     padding: 0.18rem 0.45rem;
-    border-radius: 4px;
+    border-radius: var(--radius);
     background: #7f1d1d;
     color: #ffffff;
     font-size: 0.78rem;
@@ -1386,9 +1382,9 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.4rem 0.75rem;
-    border-top: 1px solid rgba(128, 136, 152, 0.3);
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border-top: 1px solid var(--border);
     background: var(--surface, #f5f6f8);
     font-size: 0.82rem;
     opacity: 0.9;

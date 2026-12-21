@@ -187,37 +187,33 @@
 
 <style>
   main {
-    padding: 0.45rem 0.6rem;
+    padding: var(--space-2) var(--space-3);
     min-height: 100vh;
     box-sizing: border-box;
     background: var(--page);
-    font: 13px system-ui, sans-serif;
+    font: var(--control-compact-size)/1.4 system-ui, sans-serif;
     color: var(--text);
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
+    gap: var(--space-2);
   }
   .annotation-bar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.35rem;
-    padding-top: 0.35rem;
-    border-top: 1px solid rgba(128, 136, 152, 0.3);
+    gap: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border);
   }
   .tool-group,
   .action-group {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.25rem;
+    gap: var(--space-1);
   }
   button {
-    font: inherit;
-    padding: 0.26rem 0.5rem;
-    border-radius: 6px;
-    border: 1px solid rgba(128, 136, 152, 0.45);
-    cursor: pointer;
+    padding: var(--control-compact-pad);
     white-space: nowrap;
   }
   button[aria-pressed='true'] {
@@ -236,9 +232,9 @@
   }
   .input-pill {
     margin-left: auto;
-    padding: 0.18rem 0.5rem;
-    border-radius: 999px;
-    font-size: 12px;
+    padding: 0.2rem var(--space-2);
+    border-radius: var(--radius);
+    font-size: 0.78rem;
     font-weight: 600;
     background: rgba(128, 136, 152, 0.16);
     white-space: nowrap;

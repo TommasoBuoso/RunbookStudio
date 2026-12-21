@@ -354,18 +354,72 @@
 </div>
 
 <style>
-  button { font: inherit; padding: .4rem; margin: .15rem; max-width: 100%; box-sizing: border-box; }
   .rich-text { position: relative; }
-  .slash-menu { position: absolute; z-index: 5; max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; max-height: 18rem; overflow: auto; min-width: 12rem; }
-  .slash-menu button { display: block; width: calc(100% - .3rem); text-align: left; }
+  .slash-menu {
+    position: absolute;
+    z-index: 5;
+    max-width: 100%;
+    min-width: 13rem;
+    max-height: 18rem;
+    overflow: auto;
+    padding: var(--space-1);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .slash-menu button {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    border-radius: var(--radius);
+    padding: 0.4rem 0.6rem;
+    background: transparent;
+  }
+  .slash-menu button:hover { background: var(--muted); }
   .slash-menu [aria-selected='true'] { background: var(--selection); }
-  .context-tools { display: none; position: absolute; z-index: 8; transform: translateY(-100%); max-width: 100%; background: var(--surface); border: 1px solid #777; box-shadow: 0 3px 10px #0003; padding: .15rem; }
-  .context-tools button { font-size: .875rem; padding: .25rem .45rem; margin: .1rem; }
+  .slash-menu p { margin: 0; padding: 0.4rem 0.6rem; }
+  .context-tools {
+    display: none;
+    position: absolute;
+    z-index: 8;
+    transform: translateY(-100%);
+    max-width: 100%;
+    padding: var(--space-1);
+    gap: var(--space-1);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .context-tools button {
+    font-size: var(--control-compact-size);
+    padding: var(--control-compact-pad);
+    border-radius: var(--radius);
+  }
   .context-tools.near-top { max-width: calc(100% - 10.5rem); }
-  .rich-text:focus-within .context-tools { display: flex; flex-wrap: wrap; }
-  :global(.rich-text .tiptap) { min-height: 2.5rem; padding: .1rem .6rem; border: 0; background: var(--surface); overflow-wrap: anywhere; white-space: pre-wrap; }
-  :global(.rich-text .tiptap:focus-visible) { outline: 1px solid #176599; }
-  :global(.rich-text table) { border-collapse: collapse; table-layout: fixed; width: 100%; }
-  :global(.rich-text td), :global(.rich-text th) { border: 1px solid #777; padding: .4rem; min-width: 2rem; }
+  .rich-text:focus-within .context-tools { display: flex; flex-wrap: wrap; align-items: center; }
+  .rich-text [role='alert'] { margin: var(--space-2) 0 0; color: var(--error); }
+  :global(.rich-text .tiptap) {
+    min-height: 2.25rem;
+    padding: var(--space-2) var(--space-3);
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--surface);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  :global(.rich-text .tiptap:focus-visible) { outline: 1px solid var(--accent); }
+  :global(.rich-text .tiptap > :first-child) { margin-top: 0; }
+  :global(.rich-text .tiptap > :last-child) { margin-bottom: 0; }
+  :global(.rich-text .tiptap p) { margin: 0 0 var(--space-2); }
+  :global(.rich-text .tiptap h2), :global(.rich-text .tiptap h3) { margin: var(--space-3) 0 var(--space-2); line-height: 1.3; }
+  :global(.rich-text .tiptap ul), :global(.rich-text .tiptap ol) { margin: 0 0 var(--space-2); padding-left: var(--space-5); }
+  :global(.rich-text table) { border-collapse: collapse; table-layout: fixed; width: 100%; margin: var(--space-2) 0; }
+  :global(.rich-text td), :global(.rich-text th) { border: 1px solid var(--border-strong); padding: var(--space-2); min-width: 2rem; }
   :global(.rich-text .selectedCell) { background: var(--selection); }
 </style>

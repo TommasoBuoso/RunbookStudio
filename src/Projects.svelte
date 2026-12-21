@@ -2,7 +2,7 @@
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { Area } from './area-selection';
-  import type { ArchiveView, Project, ProjectSummary, Document, Block, ImageEdit, PublicationStatus, Target, GuideOption } from './projects';
+  import { archiveFolderName, type ArchiveView, type Project, type ProjectSummary, type Document, type Block, type ImageEdit, type PublicationStatus, type Target, type GuideOption } from './projects';
   import RichText from './RichText.svelte';
   import type { EditorAction } from './editor-actions';
   import PathTarget from './PathTarget.svelte';
@@ -1448,87 +1448,109 @@
     }
   }} />
 
-<section aria-label="Progetti della guida">
-  <button disabled={blocked} onclick={() => chooseArchive()}>Scegli archivio</button>
-  {#if !archive}<button disabled={blocked} onclick={() => chooseArchive(true)}>Crea archivio</button>{/if}
-  {#if archive}<button disabled={blocked} onclick={() => open()}>Nuova guida</button>{/if}
+<section class="projects-root" aria-label="Progetti della guida">
+  <div class="archive-bar">
+    <button disabled={blocked} onclick={() => chooseArchive()}>Scegli archivio</button>
+    {#if !archive}<button disabled={blocked} onclick={() => chooseArchive(true)}>Crea archivio</button>{/if}
+    {#if archive}
+      <button disabled={blocked} onclick={() => open()}>Nuova guida</button>
+      <span class="archive-selected" title={archive}>Archivio selezionato: {archiveFolderName(archive)}</span>
+    {/if}
+  </div>
   {#if recordingRecoveryError && !recordingRecoveries.length}
     <p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>
   {/if}
   {#if recordingRecoveries.length}
-  <details aria-label="Recupero registrazioni">
+  <details class="panel-card" aria-label="Recupero registrazioni">
     <summary>Registrazioni da recuperare ({recordingRecoveries.length})</summary>
-    <button disabled={busy} onclick={refreshRecordings}>Aggiorna recupero registrazioni</button>
-    {#if recordingRecoveryError}<p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>{/if}
-    {#each recordingRecoveries as item (item.id)}
-      <p>Dati di recupero registrazione: <code>{item.path}</code> · Destinazione originaria: {item.target}</p>
-      <p>{item.finalized ? 'Finalizzata: riprovare l’associazione soltanto alla destinazione originaria invariata, oppure importare questo file nel blocco desiderato.' : 'Finalizzazione non confermata: il filmato potrebbe essere incompleto o assente. Conservare la cartella e destinazione.json; non considerare il file una registrazione riuscita.'}</p>
-      <button disabled={blocked || !item.finalized} onclick={() => retryRecording(item.id)}>Riprova associazione {item.id}</button>
-      <button disabled={blocked} onclick={() => deleteRecording(item.id)}>Elimina recupero {item.id}</button>
-      {#if item.finalized && item.duration_ms}
-        <fieldset disabled={blocked}>
-          <legend>Seleziona un taglio prima dell’associazione (massimo 64 MiB)</legend>
-          <p>Il filmato integrale resta privato fuori dal progetto in {item.path}; nel progetto viene copiato il solo intervallo scelto.</p>
-          <label>Inizio recupero {item.id} (secondi)<input type="number" min="0" step="0.001" bind:value={item.start} /></label>
-          <label>Fine recupero {item.id} (secondi)<input type="number" min="0" max={item.duration_ms / 1000} step="0.001" bind:value={item.end} /></label>
-          <button onclick={() => retryRecording(item.id, item)}>Taglia e associa {item.id}</button>
-        </fieldset>
-      {/if}
-    {/each}
+    <div class="panel-card-body">
+      <div class="button-row">
+        <button disabled={busy} onclick={refreshRecordings}>Aggiorna recupero registrazioni</button>
+      </div>
+      {#if recordingRecoveryError}<p role="alert">Recupero registrazioni non disponibile: {recordingRecoveryError}</p>{/if}
+      {#each recordingRecoveries as item (item.id)}
+        <p>Dati di recupero registrazione: <code>{item.path}</code> · Destinazione originaria: {item.target}</p>
+        <p>{item.finalized ? 'Finalizzata: riprovare l’associazione soltanto alla destinazione originaria invariata, oppure importare questo file nel blocco desiderato.' : 'Finalizzazione non confermata: il filmato potrebbe essere incompleto o assente. Conservare la cartella e destinazione.json; non considerare il file una registrazione riuscita.'}</p>
+        <div class="button-row">
+          <button disabled={blocked || !item.finalized} onclick={() => retryRecording(item.id)}>Riprova associazione {item.id}</button>
+          <button disabled={blocked} onclick={() => deleteRecording(item.id)}>Elimina recupero {item.id}</button>
+        </div>
+        {#if item.finalized && item.duration_ms}
+          <fieldset class="stack-form" disabled={blocked}>
+            <legend>Seleziona un taglio prima dell’associazione (massimo 64 MiB)</legend>
+            <p>Il filmato integrale resta privato fuori dal progetto in {item.path}; nel progetto viene copiato il solo intervallo scelto.</p>
+            <label>Inizio recupero {item.id} (secondi)<input type="number" min="0" step="0.001" bind:value={item.start} /></label>
+            <label>Fine recupero {item.id} (secondi)<input type="number" min="0" max={item.duration_ms / 1000} step="0.001" bind:value={item.end} /></label>
+            <div class="button-row">
+              <button onclick={() => retryRecording(item.id, item)}>Taglia e associa {item.id}</button>
+            </div>
+          </fieldset>
+        {/if}
+      {/each}
+    </div>
   </details>
-  {/if}
-  {#if archive}
-    <p>{archive}</p>
   {/if}
   {@render notification()}
   {#if error && project && dirty && !recovery.conflict}
-    <button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>
+    <div class="button-row">
+      <button disabled={saving || busy} onclick={save}>Riprova salvataggio</button>
+    </div>
   {/if}
   {#if project}
     {#if recovery.available}
-      <section aria-label="Recupero del progetto">
+      <section class="panel-card" aria-label="Recupero del progetto">
         <h3>{recovery.conflict ? 'Conflitto — salvataggi sospesi' : 'Versioni recuperabili'}</h3>
         <p>La bozza locale è conservata con le risorse. Nessuna fusione automatica. Riaprire una versione può sostituire il sorgente: entrambe le versioni saranno conservate prima della sostituzione. Le pubblicazioni non cambiano.</p>
-        <button disabled={busy || saving} onclick={() => resolve(true)}>Riapri versione locale</button>
-        <button disabled={busy || saving} onclick={() => resolve(false)}>Riapri versione archivio</button>
-        <button disabled={busy || saving} onclick={leaveRecovered}>Elenco — conserva recupero</button>
+        <div class="button-row">
+          <button disabled={busy || saving} onclick={() => resolve(true)}>Riapri versione locale</button>
+          <button disabled={busy || saving} onclick={() => resolve(false)}>Riapri versione archivio</button>
+          <button disabled={busy || saving} onclick={leaveRecovered}>Elenco — conserva recupero</button>
+        </div>
       </section>
     {/if}
-    <button disabled={blocked} onclick={list}>Elenco progetti</button>
-    <h3>{project.title || 'Nuova guida — bozza'}</h3>
+    <div class="project-header">
+      <button disabled={blocked} onclick={list}>Elenco progetti</button>
+      <h3>{project.title || 'Nuova guida — bozza'}</h3>
+    </div>
     <div class="publication-status">
       {#if !dirty && publication.published}<p>Versione pubblicata: ogni modifica crea una bozza.</p>{/if}
       {#if publication.cleanup_warning}<p class="cleanup-warning warning" role="note" aria-label="Avviso pulizia automatica">Avviso pulizia automatica: {publication.cleanup_warning}. La guida è stata comunque pubblicata.</p>{/if}
     </div>
-    <details>
+    <details class="panel-card metadata-panel">
       <summary>Contenuti e metadati</summary>
-      <fieldset disabled={editingBlocked}>
+      <fieldset class="stack-form" disabled={editingBlocked}>
         <label>Titolo guida <input value={project.title} oninput={event => { if (project) project.title = event.currentTarget.value; queuePreviewTarget({ kind: 'guide-title' }); changed(); }} /></label>
         <label>Tag (separati da virgola) <input bind:value={tags} oninput={event => { tags = event.currentTarget.value; if (project) project.tags = tags.split(',').map(t => t.trim()).filter(Boolean); changed(); }} /></label>
         <label>Autori (separati da virgola) <input bind:value={authors} oninput={event => { authors = event.currentTarget.value; if (project) project.authors = authors.split(',').map(a => a.trim()).filter(Boolean); changed(); }} /></label>
         <label>Responsabile manutenzione <input value={project.maintainer} oninput={event => { if (project) project.maintainer = event.currentTarget.value; changed(); }} /></label>
       </fieldset>
+      <p><small>Codice guida: {project.id}</small></p>
     </details>
-    <button disabled={busy} onclick={() => void refreshGuides()}>Aggiorna guide destinazione</button>
+    <div class="editor-toolbar">
+      <button disabled={busy} onclick={() => void refreshGuides()}>Aggiorna guide destinazione</button>
+      <button disabled={editingBlocked || !past.length} onclick={() => history(false)}>Annulla</button>
+      <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
+      <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
+      <button disabled={busy} aria-pressed={showPreview} onclick={() => showPreview = !showPreview}>{showPreview ? 'Nascondi anteprima' : 'Mostra anteprima'}</button>
+      {@render editorHelp()}
+    </div>
     {#if guideError}<p role="alert">Catalogo destinazioni non disponibile: {guideError}</p>{/if}
-    <button disabled={editingBlocked || !past.length} onclick={() => history(false)}>Annulla</button>
-    <button disabled={editingBlocked || !future.length} onclick={() => history(true)}>Ripristina</button>
-    <button disabled={busy} aria-pressed={showSteps} onclick={() => showSteps = !showSteps}>{showSteps ? 'Nascondi passaggi' : 'Mostra passaggi'}</button>
-    <button disabled={busy} aria-pressed={showPreview} onclick={() => showPreview = !showPreview}>{showPreview ? 'Nascondi anteprima' : 'Mostra anteprima'}</button>
     <div class="panel-area" class:resizing style:width={workspaceWidth === null ? '100%' : `${workspaceWidth}px`}>
     {@render panelBorder('left', 'Ridimensiona bordo esterno sinistro')}
     <div class="panels" class:resizing style:grid-template-columns={`${showSteps ? `minmax(160px, ${stepsWidth}fr) 0px ` : ''}minmax(240px, ${editorWidth}fr)${showPreview ? ` 0px minmax(160px, ${previewWidth}fr)` : ''}`}>
       {#if showSteps}
-        <nav aria-label="Passaggi">
+        <nav class="steps-panel" aria-label="Passaggi">
           <h3>Passaggi</h3>
           <button disabled={editingBlocked} onclick={addStep}>Aggiungi passaggio</button>
-          <ol>
+          <ol class="steps-list">
             {#each project.steps as item, index (item.id)}
               <li>
-                <button disabled={busy} aria-current={selected === item.id ? 'step' : undefined} onclick={() => { generation++; editingImage = null; selected = item.id; }}>Seleziona {index + 1}: {item.title || 'Senza titolo'}</button>
-                <button aria-label={`Sposta passaggio ${index + 1} su`} disabled={editingBlocked || index === 0} onclick={() => project && move(project.steps, index, -1)}>↑</button>
-                <button aria-label={`Sposta passaggio ${index + 1} giù`} disabled={editingBlocked || index === project.steps.length - 1} onclick={() => project && move(project.steps, index, 1)}>↓</button>
-                <button aria-label={`Elimina passaggio ${index + 1}`} disabled={editingBlocked} onclick={() => deleteStep(index)}>Elimina</button>
+                <button class="step-select" disabled={busy} aria-current={selected === item.id ? 'step' : undefined} onclick={() => { generation++; editingImage = null; selected = item.id; }}>Seleziona {index + 1}: {item.title || 'Senza titolo'}</button>
+                <span class="step-actions">
+                  <button class="compact-button" aria-label={`Sposta passaggio ${index + 1} su`} disabled={editingBlocked || index === 0} onclick={() => project && move(project.steps, index, -1)}>↑</button>
+                  <button class="compact-button" aria-label={`Sposta passaggio ${index + 1} giù`} disabled={editingBlocked || index === project.steps.length - 1} onclick={() => project && move(project.steps, index, 1)}>↓</button>
+                  <button class="compact-button" aria-label={`Elimina passaggio ${index + 1}`} disabled={editingBlocked} onclick={() => deleteStep(index)}>Elimina</button>
+                </span>
               </li>
             {/each}
           </ol>
@@ -1536,9 +1558,8 @@
         {@render panelBorder('steps', 'Ridimensiona passaggi ed editor')}
       {/if}
       <div class="editor" aria-label="Editor guida">
-        {@render editorHelp()}
         <fieldset disabled={editingBlocked}>
-          {#if !showSteps}<button onclick={addStep}>Aggiungi passaggio</button>{/if}
+          {#if !showSteps}<div class="button-row"><button onclick={addStep}>Aggiungi passaggio</button></div>{/if}
           {#if step}
             <section class="writing-surface" aria-label="Passaggio selezionato" onpaste={event => {
               if (!event.clipboardData?.files.length) return;
@@ -1548,7 +1569,7 @@
             }}>
             <input class="step-title" aria-label="Titolo passaggio" value={step.title} oninput={event => { if (step) step.title = event.currentTarget.value; queueStepTitleTarget(); changed(); }} />
             {#each editorEntries as { block, index, draft }, position (block.type === 'text' ? block.id : index)}
-              <article role="group" class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
+              <article role="group" class:structured={block.type !== 'text'} class:image-editing={!draft && editingImage === index} class:warning={block.type === 'warning'} class:media={['image', 'editedimage', 'video', 'editedvideo'].includes(block.type)} data-block-index={index} data-draft={draft} aria-label={draft ? `Inserisci prima del blocco ${index + 1}` : `Blocco ${index + 1}`}>
                 {#if block.type === 'text'}
                   <RichText document={block.document} label={`Azione testuale ${index + 1}`} disabled={editingBlocked}
                     onchange={(document, typing, nodePath) => changeText(index, document, typing, draft, nodePath)} onhistory={history}
@@ -1559,27 +1580,29 @@
                     {#if source}<img class="inline-image" src={source} alt={block.alt} />{:else}<span>Immagine PNG {block.alt}</span>{/if}
                   </button>
                   <div class="media-controls">
-                  <button disabled={flushingAction} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
-                  {#if editingImage === index}
-                    <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
-                      onapply={value => { if (step && project) { invalidateInlineImage(value.path, false); step.blocks[index] = value; project.schema_version = 3; editingImage = null; queueBlockTarget(index); changed(); } }} />
-                  {/if}
-                  <button disabled={flushingAction} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
-                  <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `image-alt-${selected}-${index}`); }} /></label>
+                    <div class="button-row">
+                      <button disabled={flushingAction} onclick={() => editImage(index)}>Modifica immagine {index + 1}</button>
+                      <button disabled={flushingAction} onclick={() => chooseCapture(index, true)}>Cattura per immagine {index + 1}</button>
+                    </div>
+                    {#if editingImage === index}
+                      <ImageEditor {block} projectId={project.id} onbusy={value => busy = value} oncancel={cancelImageEdit}
+                        onapply={value => { if (step && project) { invalidateInlineImage(value.path, false); step.blocks[index] = value; project.schema_version = 3; editingImage = null; queueBlockTarget(index); changed(); } }} />
+                    {/if}
+                    <label>Descrizione immagine {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `image-alt-${selected}-${index}`); }} /></label>
                   </div>
                 {:else if block.type === 'video' || block.type === 'editedvideo'}
                   <button type="button" class="media-trigger" aria-label={`Controlli video ${index + 1}`}>
                     <span>Video MP4 {block.alt}</span>
                   </button>
                   <div class="media-controls">
-                  <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `video-alt-${selected}-${index}`); }} /></label>
-                  <VideoEditor {block} projectId={project.id} disabled={flushingAction} ontrim={(start, end) => trimVideo(index, start, end)} />
+                    <label>Descrizione video {index + 1} <input value={block.alt} oninput={event => { block.alt = event.currentTarget.value; queueBlockTarget(index, { caption: true }); changed(true, `video-alt-${selected}-${index}`); }} /></label>
+                    <VideoEditor {block} projectId={project.id} disabled={flushingAction} ontrim={(start, end) => trimVideo(index, start, end)} />
                   </div>
                 {:else if block.type === 'command'}
                   <h4>Comando</h4>
                   <label>Etichetta comando {index + 1} <input value={block.label} oninput={event => { block.label = event.currentTarget.value; queueBlockTarget(index); changed(true, `label-${selected}-${index}`); }} /></label>
                   <label>Testo comando {index + 1} <textarea class="command" rows="4" value={block.text} oninput={event => { block.text = event.currentTarget.value; queueBlockTarget(index); changed(true, `command-${selected}-${index}`); }}></textarea></label>
-                  <button type="button" onclick={event => copyCommand(event.currentTarget)}>Copia comando</button>
+                  <button class="self-start" type="button" onclick={event => copyCommand(event.currentTarget)}>Copia comando</button>
                   <p role="status"></p>
                 {:else if block.type === 'warning'}
                   <h4>Avviso</h4>
@@ -1587,15 +1610,17 @@
                 {:else if block.type === 'choice'}
                   <h4>Scelta condizionale — decide il lettore</h4>
                   {#each block.alternatives as alternative, position}
-                    <div aria-label={`Alternativa ${position + 1}`}>
+                    <div class="choice-alternative" aria-label={`Alternativa ${position + 1}`}>
                       <label>Etichetta alternativa {position + 1} <input value={alternative.label} oninput={event => { alternative.label = event.currentTarget.value; queueBlockTarget(index); changed(true, `choice-${selected}-${index}-${position}`); }} /></label>
                       <PathTarget target={alternative.target} label={`Alternativa ${position + 1}`} steps={project.steps} {guides} onchange={target => { alternative.target = target; queueBlockTarget(index); changed(); }} />
-                      <button aria-label={`Sposta alternativa ${position + 1} su`} disabled={position === 0} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, -1); }}>↑</button>
-                      <button aria-label={`Sposta alternativa ${position + 1} giù`} disabled={position === block.alternatives.length - 1} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, 1); }}>↓</button>
-                      <button aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); queueBlockTarget(index); changed(); }}>Elimina alternativa</button>
+                      <div class="choice-actions">
+                        <button class="compact-button" aria-label={`Sposta alternativa ${position + 1} su`} disabled={position === 0} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, -1); }}>↑</button>
+                        <button class="compact-button" aria-label={`Sposta alternativa ${position + 1} giù`} disabled={position === block.alternatives.length - 1} onclick={() => { queueBlockTarget(index); move(block.alternatives, position, 1); }}>↓</button>
+                        <button class="compact-button" aria-label={`Elimina alternativa ${position + 1}`} onclick={() => { block.alternatives.splice(position, 1); queueBlockTarget(index); changed(); }}>Elimina alternativa</button>
+                      </div>
                     </div>
                   {/each}
-                  <button class:choice-add-empty={block.alternatives.length === 0} onclick={() => { block.alternatives.push({ label: '', target: null }); queueBlockTarget(index); changed(); }}>Aggiungi alternativa</button>
+                  <button class="self-start" class:choice-add-empty={block.alternatives.length === 0} onclick={() => { block.alternatives.push({ label: '', target: null }); queueBlockTarget(index); changed(); }}>Aggiungi alternativa</button>
                 {:else if block.type === 'errorpath'}
                   <h4>Percorso di errore</h4>
                   <PathTarget target={step.error_path} label="Percorso di errore" steps={project.steps} {guides} onchange={target => { materializeErrorPath(); step.error_path = target; queueBlockTarget(index); changed(); }} />
@@ -1615,9 +1640,9 @@
                 {/if}
                 {#if !draft}
                 <div class="block-controls">
-                  <button aria-label={`Sposta blocco ${index + 1} su`} disabled={index === 0} onclick={() => move(step.blocks, index, -1)}>↑</button>
-                  <button aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === stepBlocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
-                  <button aria-label={`Elimina blocco ${index + 1}`} onclick={() => deleteBlock(index)}>Elimina</button>
+                  <button class="compact-button" aria-label={`Sposta blocco ${index + 1} su`} disabled={index === 0} onclick={() => move(step.blocks, index, -1)}>↑</button>
+                  <button class="compact-button" aria-label={`Sposta blocco ${index + 1} giù`} disabled={index === stepBlocks.length - 1} onclick={() => move(step.blocks, index, 1)}>↓</button>
+                  <button class="compact-button" aria-label={`Elimina blocco ${index + 1}`} onclick={() => deleteBlock(index)}>Elimina</button>
                 </div>
                 {/if}
               </article>
@@ -1630,7 +1655,7 @@
       </div>
       {#if showPreview}
         {@render panelBorder('preview', 'Ridimensiona editor e anteprima')}
-        <aside aria-label="Anteprima">
+        <aside class="preview-panel" aria-label="Anteprima">
           <h3>Anteprima</h3>
           {#if previewError}<p role="alert">Anteprima non disponibile: {previewError}</p>{/if}
           <iframe title="Anteprima guida" sandbox="allow-same-origin" srcdoc={preview} bind:this={frame} onload={onPreviewLoad}></iframe>
@@ -1639,30 +1664,32 @@
     </div>
     {@render panelBorder('right', 'Ridimensiona bordo esterno destro')}
     </div>
-    <div aria-label="Azioni pubblicazione">
+    <div class="button-row" aria-label="Azioni pubblicazione">
       <button disabled={actionBlocked || !publicationReady || (dirty && !!error)} onclick={publish}>Pubblica</button>
       <button disabled={blocked || publication.withdrawn !== false} onclick={withdraw}>Ritira guida</button>
       <button disabled={actionBlocked || !publication.previous_versions} onclick={cleanup}>Pulisci versioni precedenti</button>
     </div>
     {#if publishProblems.length}
-      <section aria-label="Problemi di pubblicazione">
+      <section class="panel-card" aria-label="Problemi di pubblicazione">
         <h3>Problemi di pubblicazione — bozza salvabile</h3>
         <ul>{#each publishProblems as problem}<li>{problem}</li>{/each}</ul>
       </section>
     {/if}
     {#if pathProblems.length}
-      <section aria-label="Problemi dei percorsi">
+      <section class="panel-card" aria-label="Problemi dei percorsi">
         <h3>Percorsi da completare — bozza salvabile</h3>
         <ul>{#each pathProblems as ref}<li>{ref.source}: {ref.label || 'Etichetta mancante'} — etichetta o destinazione mancante/ritirata {ref.target?.id || ''}</li>{/each}</ul>
       </section>
     {/if}
   {:else if archive}
-    <h3>Progetti</h3>
-    <button disabled={busy} onclick={list}>Aggiorna elenco</button>
+    <div class="project-list-header">
+      <h3>Progetti</h3>
+      <button disabled={busy} onclick={list}>Aggiorna elenco</button>
+    </div>
     {#if projects.length === 0}<p>Nessun progetto. Scegli Nuova guida.</p>{/if}
-    <ul>
+    <ul class="project-list">
       {#each projects as item (item.id)}
-        <li><button disabled={busy || (!!item.error && !item.recovery)} onclick={() => open(item.id)}>{item.recovery ? 'Recupera bozza: ' : ''}{item.title || 'Guida senza titolo'}</button> <small>{item.id}</small>
+        <li><button disabled={busy || (!!item.error && !item.recovery)} onclick={() => open(item.id)}>{item.recovery ? 'Recupera bozza: ' : ''}{item.title || 'Guida senza titolo'}</button>
           {#if item.error}<p role="alert">{item.error} — sorgente conservato, nessuna modifica.</p>{/if}
         </li>
       {/each}
@@ -1713,23 +1740,25 @@
   {/if}
 {/snippet}
 
-<dialog bind:this={recordingDialog} aria-label="Registra video nel passaggio" oncancel={event => event.preventDefault()}>
+<dialog class="modal-dialog" bind:this={recordingDialog} aria-label="Registra video nel passaggio" oncancel={event => event.preventDefault()}>
   {#if recordingTarget}
     <p>Destinazione: {recordingTarget.project} · {recordingTarget.step} · posizione {recordingTarget.index + 1}. Termina e salva inserisce automaticamente il video qui. Gli originali restano conservati.</p>
     <Recording target={{ projectId: recordingTarget.project, revision: recordingTarget.revision, stepId: recordingTarget.step, index: recordingTarget.index }} oncomplete={recorded} onclose={closeRecording} />
   {/if}
 </dialog>
-<dialog bind:this={captureDialog} aria-label="Cattura immagine" oncancel={event => { event.preventDefault(); if (!captureRunning) void closeCapture(); }}>
+<dialog class="modal-dialog" bind:this={captureDialog} aria-label="Cattura immagine" oncancel={event => { event.preventDefault(); if (!captureRunning) void closeCapture(); }}>
   <h3>Cattura immagine</h3>
   <p>Acquisisce il monitor o un’area in pixel fisici, senza editor e numeri dei monitor. Include eventuali dati sensibili visibili.</p>
-  <fieldset disabled={captureRunning}>
+  <fieldset class="stack-form" disabled={captureRunning}>
     <label>Monitor <select aria-label="Monitor" bind:value={captureMonitorId}>
       {#each captureMonitors as monitor, index}<option value={monitor.id}>Monitor {index + 1} · {monitor.width}×{monitor.height} · scala {monitor.scale_factor}</option>{/each}
     </select></label>
-    <button aria-pressed={captureIdentifying} onclick={identifyCapture}>{captureIdentifying ? 'Nascondi numeri' : 'Identifica monitor'}</button>
-    <button onclick={() => captureScreenshot(false)}>Cattura monitor</button>
-    <button onclick={() => captureScreenshot(true)}>Seleziona e cattura area</button>
-    <button onclick={closeCapture}>Annulla cattura</button>
+    <div class="button-row">
+      <button aria-pressed={captureIdentifying} onclick={identifyCapture}>{captureIdentifying ? 'Nascondi numeri' : 'Identifica monitor'}</button>
+      <button onclick={() => captureScreenshot(false)}>Cattura monitor</button>
+      <button onclick={() => captureScreenshot(true)}>Seleziona e cattura area</button>
+      <button onclick={closeCapture}>Annulla cattura</button>
+    </div>
   </fieldset>
   {#if captureRunning}<p role="status">Cattura in corso… Esc annulla la selezione area.</p>{/if}
 </dialog>
@@ -1746,50 +1775,228 @@
 <input type="file" accept="image/png,.png" hidden bind:this={imageInput} onchange={event => { void importImage(event.currentTarget.files?.[0], imageTarget); imageTarget = null; }} />
 
 <style>
-  section { padding-bottom: 2rem; }
-  .publication-status { min-height: 1.5rem; margin: .25rem 0; }
-  .publication-status p { margin: 0; line-height: 1.5rem; }
-  .publication-status .cleanup-warning { margin-top: .35rem; padding: .4rem .6rem; }
-  .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: 1rem; background: var(--surface); color: var(--text); }
-  .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .75rem; }
+  .projects-root {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding-bottom: var(--space-6);
+  }
+  .archive-bar,
+  .button-row,
+  .editor-toolbar,
+  .project-header,
+  .project-list-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .project-header h3,
+  .project-list-header h3,
+  .steps-panel h3,
+  .preview-panel h3,
+  .panel-card h3 {
+    margin: 0;
+  }
+  .panel-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .panel-card > summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .panel-card-body,
+  .stack-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .metadata-panel > fieldset {
+    margin-top: var(--space-3);
+  }
+  .metadata-panel > p {
+    margin: var(--space-2) 0 0;
+  }
+  .panel-card p { margin: 0; }
+  .panel-card ul { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); }
+  .publication-status { min-height: 1.5rem; }
+  .publication-status p { margin: 0; line-height: 1.5; }
+  .publication-status .cleanup-warning { margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius); }
+  .modal-dialog {
+    max-width: min(44rem, calc(100vw - var(--space-6)));
+  }
+  .modal-dialog h3 { margin: 0 0 var(--space-2); }
+  .modal-dialog p { margin: 0 0 var(--space-3); }
+  .preview-lightbox { max-width: 92vw; max-height: 90vh; padding: var(--space-4); background: var(--surface); color: var(--text); }
+  .preview-lightbox-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-3); }
   .preview-lightbox img { display: block; max-width: 88vw; max-height: 78vh; object-fit: contain; }
-  .notification { position: fixed; bottom: 1rem; right: 1rem; z-index: 1; max-width: min(32rem, calc(100vw - 4rem)); max-height: 50vh; overflow-y: auto; white-space: pre-line; padding: 1rem; border: 1px solid currentColor; background: var(--surface); color: var(--text); box-shadow: 0 .2rem .8rem #0003; }
+  .notification {
+    position: fixed;
+    bottom: var(--space-4);
+    right: var(--space-4);
+    z-index: 1;
+    max-width: min(32rem, calc(100vw - var(--space-6)));
+    max-height: 50vh;
+    overflow-y: auto;
+    white-space: pre-line;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid currentColor;
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow);
+  }
   .panel-area { position: relative; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 16px); }
   .panels { display: grid; overflow-x: auto; }
-  .panels > :not(.panel-border) { min-width: 0; max-height: 75vh; overflow: auto; border: 1px solid #aaa; padding: .5rem; }
+  .panels > :not(.panel-border) {
+    min-width: 0;
+    max-height: 75vh;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: var(--space-3);
+    background: var(--surface);
+  }
   .panel-border { width: 8px; margin: 0 -4px; padding: 0; border: 0; border-radius: 0; background: transparent; cursor: col-resize; touch-action: none; z-index: 1; }
   .outer-left, .outer-right { position: absolute; top: 0; bottom: 0; }
   .outer-left { left: 0; }
   .outer-right { right: 0; }
-  .panel-border:hover:not(:disabled), .panel-border:focus-visible { background: #176599; }
+  .panel-border:hover:not(:disabled), .panel-border:focus-visible { background: var(--accent); }
   .resizing { cursor: col-resize; user-select: none; }
   .resizing iframe { pointer-events: none; }
-  fieldset { border: 0; padding: 0; min-width: 0; }
-  label { display: grid; gap: .35rem; margin: 1rem 0; }
-  input, textarea { font: inherit; padding: .6rem; min-width: 0; width: 100%; box-sizing: border-box; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  label { display: grid; gap: var(--space-1); margin: 0; }
+  input, textarea, select { min-width: 0; width: 100%; }
   textarea { resize: vertical; }
-  button { font: inherit; padding: .5rem; margin: .2rem; overflow-wrap: anywhere; }
-  ol { padding-left: 1.25rem; }
-  [aria-current='step'] { font-weight: bold; border: 2px solid #176599; }
-  article { position: relative; border: 0; padding: .1rem 0; }
-  .writing-surface { position: relative; background: var(--surface); padding: 1rem; margin-top: 1rem; border: 1px solid #aaa; }
-  .step-title { width: calc(100% - 2rem); border: 0; font-size: 1.5rem; font-weight: bold; }
-  .editor-help { position: fixed; top: 4rem; right: 1rem; z-index: 10; }
-  .editor-help summary { cursor: pointer; padding: .25rem .5rem; }
-  .editor-help div { position: absolute; right: 0; background: var(--surface); padding: .75rem; border: 1px solid #777; width: min(22rem, 65vw); }
-  .editor { position: relative; }
+  button { overflow-wrap: anywhere; }
+  .compact-button { font-size: var(--control-compact-size); padding: var(--control-compact-pad); border-radius: var(--radius); }
+  .self-start { align-self: flex-start; }
+  .steps-panel { display: flex; flex-direction: column; gap: var(--space-3); }
+  .steps-panel > button { align-self: flex-start; }
+  .steps-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+  .steps-list li { display: flex; align-items: center; gap: var(--space-1); }
+  .step-select { flex: 1 1 auto; min-width: 0; text-align: left; }
+  .step-actions { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
+  [aria-current='step'] { font-weight: 700; border: 2px solid var(--accent); }
+  .project-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+  .project-list li { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+  .project-list p { margin: 0; }
+  .preview-panel { display: flex; flex-direction: column; gap: var(--space-2); }
+  article { position: relative; border: 0; padding: 0; }
+  .writing-surface {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    background: var(--surface);
+    padding: var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .writing-surface article.structured {
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .writing-surface article.structured h4 { margin: 0; font-size: 0.95rem; }
+  .writing-surface article.structured p { margin: 0; }
+  .choice-alternative {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .choice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+  .step-title {
+    width: 100%;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    padding: var(--space-1) 0 var(--space-2);
+    font-size: 1.4rem;
+    font-weight: 700;
+  }
+  .editor-help { margin-left: auto; position: relative; z-index: 10; }
+  .editor-help summary {
+    list-style: none;
+    cursor: pointer;
+    padding: var(--control-pad);
+    min-width: 2.35rem;
+    line-height: 1.35;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    font-weight: 700;
+  }
+  .editor-help summary::-webkit-details-marker { display: none; }
+  .editor-help div {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    right: 0;
+    background: var(--surface);
+    padding: var(--space-3);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    width: min(24rem, 70vw);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .editor-help p { margin: 0; }
+  .editor { position: relative; display: flex; flex-direction: column; gap: var(--space-3); }
   .inline-image { display: block; max-width: 100%; max-height: 28rem; object-fit: contain; }
-  .media-trigger { display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-  .media-trigger span { display: block; font-weight: bold; }
-  .media-trigger:focus-visible { outline: 2px solid #176599; }
+  .media-trigger { display: block; width: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+  .media-trigger span { display: block; font-weight: 700; }
+  .media-trigger:focus-visible { outline: 2px solid var(--accent); }
   .block-controls, .media-controls { display: none; }
-  .block-controls { position: absolute; bottom: 100%; right: 0; z-index: 7; background: var(--surface); border: 1px solid #aaa; box-shadow: 0 2px 6px #0002; }
-  .media-controls { position: absolute; top: 100%; left: 0; right: 0; z-index: 6; background: var(--surface); border: 1px solid #777; padding: .5rem; box-shadow: 0 3px 10px #0003; }
+  .block-controls {
+    position: absolute;
+    bottom: 100%;
+    right: 0;
+    z-index: 7;
+    padding: var(--space-1);
+    gap: var(--space-1);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+  }
+  .media-controls {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 6;
+    flex-direction: column;
+    gap: var(--space-2);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    padding: var(--space-3);
+    box-shadow: var(--shadow);
+  }
   .writing-surface article:not(:focus-within):not(.image-editing) :is(button:not(.media-trigger):not(.choice-add-empty), [role='status']) { display: none; }
   article:focus-within > .block-controls { display: flex; align-items: center; }
-  article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: block; }
-  .media { background: var(--muted); padding: .5rem; min-height: 2.5rem; }
-  .warning { border: 2px solid #805000; border-left-width: .5rem; background: var(--warning-bg); color: var(--warning-text); }
+  article:focus-within > .media-controls, article.image-editing > .media-controls, .media-controls:has(:global([role='alert'])) { display: flex; }
+  .writing-surface article.media { background: var(--muted); min-height: 2.5rem; }
+  .writing-surface article.warning, .warning { border: 2px solid #805000; border-left-width: 0.45rem; background: var(--warning-bg); color: var(--warning-text); }
   .command { font-family: monospace; white-space: pre-wrap; }
   iframe { width: 100%; height: 62vh; border: 0; background: var(--surface); }
   [role='status'] { font-weight: 700; }

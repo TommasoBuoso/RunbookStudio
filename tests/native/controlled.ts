@@ -60,7 +60,7 @@ try {
   console.log('Connected to isolated native WebView2', page.url());
   await button(page, 'Scegli archivio').click();
   await promisify(execFile)('powershell.exe', ['-NoProfile', '-File', resolve('tests/native/pick-folder.ps1'), '-AppProcess', String(app.pid), '-Folder', archive], { timeout: 15000 });
-  await expect(page.getByText(archive, { exact: false })).toBeVisible();
+  await expect(page.getByText('Archivio selezionato: archive', { exact: true })).toBeVisible();
   console.log('Native folder picker selected isolated real archive');
   await button(page, 'Nuova guida').click();
   await page.getByLabel('Titolo guida', { exact: true }).fill('Ciclo completo sei blocchi');

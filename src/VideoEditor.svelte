@@ -32,6 +32,7 @@
   });
 </script>
 
+<div class="video-editor">
 {#if source}
   <video controls preload="metadata" src={source} aria-label={block.alt || 'Video senza descrizione'} onerror={() => error = 'Riproduzione non disponibile in questo browser o media non decodificabile'}>
     <track kind="captions" />
@@ -45,9 +46,13 @@
 <p>Intervallo selezionato: {block.type === 'editedvideo' ? `${block.start_ms / 1000}–${block.end_ms / 1000}` : 'intero originale'} secondi</p>
 <button disabled={disabled || loading || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > duration}
   onclick={() => ontrim(Math.round(start * 1000), Math.round(end * 1000))}>Applica taglio</button>
+</div>
 
 <style>
+  .video-editor { display: flex; flex-direction: column; gap: var(--space-2); }
   video { width: 100%; max-height: 24rem; }
-  label { display: grid; margin: .5rem 0; }
-  input, button { font: inherit; padding: .5rem; }
+  p { margin: 0; }
+  label { display: grid; gap: var(--space-1); margin: 0; }
+  button { align-self: flex-start; }
+  [role='alert'] { color: var(--error); }
 </style>

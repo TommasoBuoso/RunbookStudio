@@ -57,7 +57,21 @@
 <style>
   :global(html:has(.area-selection)), :global(body:has(.area-selection)), :global(#app:has(.area-selection)) { margin: 0; width: 100%; height: 100%; background: transparent !important; overflow: hidden; }
   svg { position: fixed; inset: 0; cursor: crosshair; touch-action: none; user-select: none; }
-  .instructions { position: fixed; top: 1rem; left: 50%; transform: translateX(-50%); background: #172b4d; color: white; padding: .7rem 1rem; border-radius: .4rem; font: 16px system-ui; }
-  button { margin-left: .5rem; font: inherit; }
-  p { margin: .5rem 0 0; }
+  .instructions {
+    position: fixed;
+    top: var(--space-4);
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    background: #172b4d;
+    color: white;
+    padding: var(--space-2) var(--space-4);
+    border-radius: var(--radius);
+    font: 0.95rem/1.4 system-ui, sans-serif;
+  }
+  button { font-size: var(--control-compact-size); padding: var(--control-compact-pad); }
+  p { margin: 0; flex-basis: 100%; }
 </style>

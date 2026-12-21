@@ -184,14 +184,17 @@
 </section>
 
 <style>
-  section { font: 16px system-ui, sans-serif; color: var(--text); }
-  fieldset { margin: 1rem 0; display: grid; gap: .7rem; }
-  label { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-  input, select, button { font: inherit; }
+  section { display: flex; flex-direction: column; gap: var(--space-3); font: 1rem/1.5 system-ui, sans-serif; color: var(--text); }
+  section.compact { gap: var(--space-2); font-size: var(--control-compact-size); }
+  h2, p { margin: 0; }
+  fieldset { margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); display: grid; gap: var(--space-3); }
+  legend { padding: 0 var(--space-1); font-weight: 600; }
+  label { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
   input[type='number'] { width: 8rem; }
-  button { padding: .45rem .7rem; cursor: pointer; }
-  .area, .controls { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; }
+  button { justify-self: start; }
+  .compact button { font-size: var(--control-compact-size); padding: var(--control-compact-pad); }
+  .area, .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+  .area { margin-top: var(--space-2); }
   [role='alert'] { color: var(--error); overflow-wrap: anywhere; }
   code { overflow-wrap: anywhere; }
-  .compact p { margin: .3rem 0; }
 </style>

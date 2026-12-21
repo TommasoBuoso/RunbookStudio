@@ -34,7 +34,7 @@
 {/if}
 
 <style>
-  label { display: grid; gap: .35rem; margin: .7rem 0; }
-  select { font: inherit; padding: .6rem; max-width: 100%; }
-  [role='alert'] { color: var(--error); }
+  label { display: grid; gap: var(--space-1); margin: 0; }
+  select { width: 100%; max-width: 100%; }
+  [role='alert'] { margin: 0; color: var(--error); }
 </style>

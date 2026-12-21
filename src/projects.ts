@@ -48,3 +48,10 @@ export type Project = {
 export type ProjectSummary = { id: string; title: string; error: string | null; recovery: boolean };
 export type PublicationStatus = { withdrawn: boolean | null; previous_versions: boolean; published: boolean; error: string | null; path: string | null; cleanup_warning?: string | null };
 export type ArchiveView = { root: string; projects: ProjectSummary[] };
+
+export function archiveFolderName(root: string): string {
+  const trimmed = root.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return root.trim();
+  const segments = trimmed.split(/[\\/]+/).filter(Boolean);
+  return segments[segments.length - 1] ?? trimmed;
+}

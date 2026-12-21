@@ -30,8 +30,16 @@ for (const local of [true, false]) test(`conflict suspends writes and reopens ex
 test('choose archive, create, autosave metadata and text, reopen with stable identity', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Nuova guida', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Scegli archivio' }).click();
-  await expect(page.getByText('C:\\Archivio', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Nuova guida', exact: true }).click();
+  const newGuideButton = page.getByRole('button', { name: 'Nuova guida', exact: true });
+  const selectedArchive = page.getByText('Archivio selezionato: Archivio', { exact: true });
+  await expect(selectedArchive).toBeVisible();
+  await expect(page.getByText('C:\\Archivio', { exact: true })).toHaveCount(0);
+  const buttonBox = await newGuideButton.boundingBox();
+  const labelBox = await selectedArchive.boundingBox();
+  expect(buttonBox && labelBox && labelBox.x >= buttonBox.x + buttonBox.width && Math.abs((labelBox.y + labelBox.height / 2) - (buttonBox.y + buttonBox.height / 2)) < 8).toBe(true);
+  await page.reload();
+  await expect(selectedArchive).toBeVisible();
+  await newGuideButton.click();
   await openMetadata(page);
   await page.getByLabel('Titolo guida', { exact: true }).fill('Guida <script>alert(1)</script>');
   await page.getByLabel('Tag (separati da virgola)').fill('assistenza, ripristino');
@@ -42,11 +50,14 @@ test('choose archive, create, autosave metadata and text, reopen with stable ide
   await expect(page.getByRole('status').filter({ hasText: 'Salvataggio' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Elenco progetti', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Elenco progetti', exact: true }).click();
+  await expect(page.getByText('guida-1')).toHaveCount(0);
   await page.getByRole('button', { name: 'Guida <script>alert(1)</script>', exact: true }).click();
+  const metadata = await openMetadata(page);
   await expect(page.getByLabel('Titolo guida', { exact: true })).toHaveValue('Guida <script>alert(1)</script>');
   await expect(page.getByLabel('Tag (separati da virgola)')).toHaveValue('assistenza, ripristino');
   await expect(page.getByLabel('Autori (separati da virgola)')).toHaveValue('mario, anna');
   await expect(page.getByLabel('Responsabile manutenzione')).toHaveValue('anna');
+  await expect(metadata.locator('> :last-child')).toHaveText('Codice guida: guida-1');
   await expect(page.getByLabel('Titolo passaggio', { exact: true })).toHaveValue('Controlla');
   await expect(page.getByLabel('Azione testuale 1', { exact: true }).locator('p')).toHaveText(['Apri la console', 'Non eseguire comandi.']);
   await expect(page.getByText('ID: guida-1 · Passaggio: primo', { exact: true })).toHaveCount(0);
