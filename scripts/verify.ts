@@ -96,14 +96,26 @@ async function runStep(step: VerifyStep): Promise<StepResult> {
   };
 }
 
+const MAX_FAILURE_OUTPUT_CHARS = 12000;
+
 function printFailureOutput(result: StepResult): void {
   console.error(`\n--- ${result.step.id} failed (exit ${result.exitCode}) ---`);
+  const parts: string[] = [];
   if (result.stdout.trim().length > 0) {
-    console.error(result.stdout.trimEnd());
+    parts.push(result.stdout.trimEnd());
   }
   if (result.stderr.trim().length > 0) {
-    console.error(result.stderr.trimEnd());
+    parts.push(result.stderr.trimEnd());
   }
+  const combined = parts.join('\n');
+  if (combined.length === 0) return;
+  if (combined.length > MAX_FAILURE_OUTPUT_CHARS) {
+    const omitted = combined.length - MAX_FAILURE_OUTPUT_CHARS;
+    console.error(`[verify] ... omitted ${omitted} leading chars ...`);
+    console.error(combined.slice(-MAX_FAILURE_OUTPUT_CHARS));
+    return;
+  }
+  console.error(combined);
 }
 
 function printSummary(plan: VerifyPlan, results: Map<VerifyStepId, StepResult>, totalMs: number): void {

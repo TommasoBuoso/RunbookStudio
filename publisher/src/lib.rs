@@ -1860,7 +1860,7 @@ fn append_catalog_asset_migration(catalog: &Path, updates: &mut Vec<ControlUpdat
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CatalogMigration {
     None,
     LegacyUnthemedToThemed,
@@ -2601,4 +2601,279 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Err
         fs::remove_file(pending)?;
     }
     result
+}
+
+#[cfg(test)]
+mod adr0003_tests {
+    use super::*;
+
+    fn write_test_project(root: &Path, id: &str, revision: u32, title: &str) -> PathBuf {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let data = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "revision": revision,
+            "title": title,
+            "tags": ["assistenza", "offline"],
+            "authors": ["autore"],
+            "maintainer": "manutentore",
+            "steps": [{
+                "id": "inizio",
+                "title": "Prima di procedere",
+                "blocks": [{
+                    "type": "text",
+                    "document": {
+                        "type": "doc",
+                        "content": [{
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "Leggere le istruzioni."}]
+                        }]
+                    }
+                }],
+                "expected": "Istruzioni comprese."
+            }]
+        });
+        fs::write(dir.join("progetto.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+        dir
+    }
+
+    fn normalize_eol(text: &str, ending: &str) -> Vec<u8> {
+        text.replace("\r\n", "\n").replace('\n', ending).into_bytes()
+    }
+
+    #[test]
+    fn legacy_five_entry_unthemed_to_themed_journal_resumes_and_migrates() {
+        for ending in ["\n", "\r\n"] {
+            let root = tempfile::tempdir().unwrap();
+            let source = write_test_project(root.path(), "guida-a", 1, "Versione uno");
+            let catalog = root.path().join("catalogo");
+            publish_to_catalog(&source, &catalog).unwrap();
+            let canonical_catalog = checked_existing(&catalog).unwrap();
+
+            let before_state: CatalogState = serde_json::from_slice(
+                &fs::read(canonical_catalog.join("catalog-state.json")).unwrap(),
+            )
+            .unwrap();
+            let old_pointer = pointer("r1-v1").into_bytes();
+            let old_index =
+                sorted_catalog_html(&before_state, CatalogHtmlVariant::LegacyUnthemed).into_bytes();
+            let old_state_bytes = serde_json::to_vec_pretty(&before_state).unwrap();
+            let old_js = normalize_eol(include_str!("catalog.legacy.js"), ending);
+
+            fs::write(canonical_catalog.join("index.html"), &old_index).unwrap();
+            fs::write(canonical_catalog.join("catalog-state.json"), &old_state_bytes).unwrap();
+            fs::write(canonical_catalog.join("catalog.js"), &old_js).unwrap();
+            fs::remove_file(canonical_catalog.join("catalog.css")).unwrap();
+            fs::remove_file(canonical_catalog.join("favicon.svg")).unwrap();
+
+            write_test_project(root.path(), "guida-a", 2, "Versione due");
+            let (_, prepared) = prepare(&source, true).unwrap();
+            let version = "r2-v2".to_string();
+            let revision_dir = canonical_catalog
+                .join("guides/guida-a/versions")
+                .join(&version);
+            fs::create_dir(&revision_dir).unwrap();
+            copy_artifacts(&revision_dir, &prepared.artifacts, false).unwrap();
+
+            let mut after_state = before_state.clone();
+            let guide = after_state.guides.get_mut("guida-a").unwrap();
+            guide.title = "Versione due".into();
+            guide.current = version.clone();
+            guide.versions.push(version.clone());
+
+            let new_pointer = pointer(&version).into_bytes();
+            let new_index =
+                sorted_catalog_html(&after_state, CatalogHtmlVariant::LegacyThemed).into_bytes();
+            let new_state_bytes = serde_json::to_vec_pretty(&after_state).unwrap();
+            let new_js = normalize_eol(include_str!("catalog.js"), ending);
+            let new_css = normalize_eol(include_str!("reader.prebrand.css"), ending);
+
+            let record = Operation {
+                catalog: canonical_catalog.clone(),
+                guide: "guida-a".into(),
+                version: version.clone(),
+                old: vec![
+                    Some(old_pointer),
+                    Some(old_index),
+                    Some(old_state_bytes),
+                    Some(old_js),
+                    None,
+                ],
+                new: vec![
+                    new_pointer.clone(),
+                    new_index.clone(),
+                    new_state_bytes.clone(),
+                    new_js.clone(),
+                    new_css.clone(),
+                ],
+                artifacts: prepared.artifacts,
+                withdrawal: false,
+                media: Vec::new(),
+                created_media: Vec::new(),
+            };
+            assert_eq!(
+                catalog_migration(&record),
+                Some(CatalogMigration::LegacyUnthemedToThemed)
+            );
+
+            let journal = write_operation(&record).unwrap();
+            fs::write(
+                canonical_catalog.join("guides/guida-a/index.html"),
+                &new_pointer,
+            )
+            .unwrap();
+
+            recover_catalog(&canonical_catalog).unwrap();
+            assert!(!journal.exists());
+            assert_eq!(
+                fs::read(canonical_catalog.join("guides/guida-a/index.html")).unwrap(),
+                new_pointer
+            );
+            assert_eq!(fs::read(canonical_catalog.join("index.html")).unwrap(), new_index);
+            assert_eq!(
+                fs::read(canonical_catalog.join("catalog-state.json")).unwrap(),
+                new_state_bytes
+            );
+            assert_eq!(fs::read(canonical_catalog.join("catalog.js")).unwrap(), new_js);
+            assert_eq!(fs::read(canonical_catalog.join("catalog.css")).unwrap(), new_css);
+            assert!(!canonical_catalog.join("favicon.svg").exists());
+
+            cleanup_previous(&canonical_catalog, "guida-a", true).unwrap();
+            assert!(!canonical_catalog.join("guides/guida-a/versions/r1-v1").exists());
+            assert!(canonical_catalog.join("guides/guida-a/versions/r2-v2/index.html").is_file());
+
+            publish_to_catalog(&source, &canonical_catalog).unwrap();
+            assert_eq!(
+                fs::read(canonical_catalog.join("favicon.svg")).unwrap(),
+                include_bytes!("../../public/favicon.svg")
+            );
+            assert_eq!(
+                fs::read(canonical_catalog.join("catalog.css")).unwrap(),
+                include_bytes!("reader.css")
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_five_entry_journal_refuses_externally_modified_control_file() {
+        let root = tempfile::tempdir().unwrap();
+        let source = write_test_project(root.path(), "guida-a", 1, "Versione uno");
+        let catalog = root.path().join("catalogo");
+        publish_to_catalog(&source, &catalog).unwrap();
+        let canonical_catalog = checked_existing(&catalog).unwrap();
+
+        let before_state: CatalogState = serde_json::from_slice(
+            &fs::read(canonical_catalog.join("catalog-state.json")).unwrap(),
+        )
+        .unwrap();
+        let old_pointer = pointer("r1-v1").into_bytes();
+        let old_index =
+            sorted_catalog_html(&before_state, CatalogHtmlVariant::LegacyUnthemed).into_bytes();
+        let old_state_bytes = serde_json::to_vec_pretty(&before_state).unwrap();
+        let old_js = include_bytes!("catalog.legacy.js").to_vec();
+
+        fs::write(canonical_catalog.join("index.html"), b"external modification").unwrap();
+        fs::write(canonical_catalog.join("catalog-state.json"), &old_state_bytes).unwrap();
+        fs::write(canonical_catalog.join("catalog.js"), &old_js).unwrap();
+        fs::remove_file(canonical_catalog.join("catalog.css")).unwrap();
+        fs::remove_file(canonical_catalog.join("favicon.svg")).unwrap();
+
+        write_test_project(root.path(), "guida-a", 2, "Versione due");
+        let (_, prepared) = prepare(&source, true).unwrap();
+        let version = "r2-v2".to_string();
+        let revision_dir = canonical_catalog
+            .join("guides/guida-a/versions")
+            .join(&version);
+        fs::create_dir(&revision_dir).unwrap();
+        copy_artifacts(&revision_dir, &prepared.artifacts, false).unwrap();
+
+        let mut after_state = before_state.clone();
+        let guide = after_state.guides.get_mut("guida-a").unwrap();
+        guide.title = "Versione due".into();
+        guide.current = version.clone();
+        guide.versions.push(version.clone());
+
+        let record = Operation {
+            catalog: canonical_catalog.clone(),
+            guide: "guida-a".into(),
+            version: version.clone(),
+            old: vec![
+                Some(old_pointer),
+                Some(old_index),
+                Some(old_state_bytes),
+                Some(old_js),
+                None,
+            ],
+            new: vec![
+                pointer(&version).into_bytes(),
+                sorted_catalog_html(&after_state, CatalogHtmlVariant::LegacyThemed).into_bytes(),
+                serde_json::to_vec_pretty(&after_state).unwrap(),
+                include_bytes!("catalog.js").to_vec(),
+                include_bytes!("reader.prebrand.css").to_vec(),
+            ],
+            artifacts: prepared.artifacts,
+            withdrawal: false,
+            media: Vec::new(),
+            created_media: Vec::new(),
+        };
+        let journal = write_operation(&record).unwrap();
+        let result = recover_catalog(&canonical_catalog);
+        let _ = fs::remove_file(&journal);
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read(canonical_catalog.join("index.html")).unwrap(),
+            b"external modification"
+        );
+    }
+
+    #[test]
+    fn cleanup_recognizes_previous_reader_snapshots_across_lf_and_crlf_and_rejects_mixed_pairs() {
+        let valid_pairs = [
+            (include_str!("reader.js"), include_str!("reader.prebrand.css")),
+            (include_str!("reader.legacy.js"), include_str!("reader.legacy.css")),
+            (include_str!("reader.theme.js"), include_str!("reader.theme.css")),
+        ];
+        for (script, style) in valid_pairs {
+            for (js_eol, css_eol) in [("\n", "\n"), ("\r\n", "\r\n"), ("\n", "\r\n"), ("\r\n", "\n")] {
+                let root = tempfile::tempdir().unwrap();
+                let source = write_test_project(root.path(), "guida-a", 1, "Guida");
+                let catalog = root.path().join("catalogo");
+                publish_to_catalog(&source, &catalog).unwrap();
+                publish_to_catalog(&source, &catalog).unwrap();
+
+                let prior_dir = catalog.join("guides/guida-a/versions/r1-v1");
+                let current_dir = catalog.join("guides/guida-a/versions/r1-v2");
+                assert!(prior_dir.is_dir());
+                assert!(current_dir.is_dir());
+
+                fs::write(current_dir.join("reader.js"), normalize_eol(script, js_eol)).unwrap();
+                fs::write(current_dir.join("reader.css"), normalize_eol(style, css_eol)).unwrap();
+
+                cleanup_previous(&catalog, "guida-a", true).unwrap();
+                assert!(!prior_dir.exists());
+                assert!(current_dir.join("index.html").is_file());
+            }
+        }
+
+        let invalid_pairs = [
+            (include_str!("reader.legacy.js"), include_str!("reader.prebrand.css")),
+            (include_str!("reader.theme.js"), include_str!("reader.prebrand.css")),
+        ];
+        for (script, style) in invalid_pairs {
+            let root = tempfile::tempdir().unwrap();
+            let source = write_test_project(root.path(), "guida-a", 1, "Guida");
+            let catalog = root.path().join("catalogo");
+            publish_to_catalog(&source, &catalog).unwrap();
+            publish_to_catalog(&source, &catalog).unwrap();
+
+            let prior_dir = catalog.join("guides/guida-a/versions/r1-v1");
+            let current_dir = catalog.join("guides/guida-a/versions/r1-v2");
+            fs::write(current_dir.join("reader.js"), normalize_eol(script, "\r\n")).unwrap();
+            fs::write(current_dir.join("reader.css"), normalize_eol(style, "\n")).unwrap();
+
+            assert!(cleanup_previous(&catalog, "guida-a", true).is_err());
+            assert!(prior_dir.join("index.html").is_file());
+        }
+    }
 }

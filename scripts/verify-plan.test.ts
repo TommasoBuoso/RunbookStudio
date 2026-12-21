@@ -50,6 +50,7 @@ test('playwright UI suite waits for cargo test so Playwright timeouts never comp
   const testRust = stepById(plan.steps, 'test:rust');
 
   expect(testUi.dependsOn).toEqual(['build', 'build:examples', 'test:rust']);
+  expect(testUi.command).toContain('--reporter=dot');
   expect(testRust.dependsOn).not.toContain('test:ui');
 });
 

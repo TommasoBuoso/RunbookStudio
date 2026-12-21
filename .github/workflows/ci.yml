@@ -91,6 +91,8 @@ jobs:
         run: bun run lint:comments
       - name: Rust lint (clippy correctness and suspicious)
         run: bun run lint:rust
+      - name: Build publisher examples
+        run: bun run build:examples
       - name: Rust workspace tests
         run: cargo test --locked --workspace
       - name: Verify Cargo.lock unchanged
